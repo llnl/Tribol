@@ -15,6 +15,7 @@
 
 #include "axom/slic/interface/slic_macros.hpp"
 
+#include "shared/infrastructure/Mpi.hpp"
 #include "shared/infrastructure/Profiling.hpp"
 #include "tribol/common/LoopExec.hpp"
 
@@ -354,8 +355,7 @@ shared::ParSparseMat MfemJacobianTransfer::Assemble(
   for ( const auto& contrib : contributions ) {
     local_pairs += contrib.numEntries();
   }
-  int global_pairs = 0;
-  MPI_Allreduce( &local_pairs, &global_pairs, 1, MPI_INT, MPI_SUM, row_surface_fes->GetComm() );
+  const int global_pairs = shared::mpi::allreduceValue( row_surface_fes->GetComm(), local_pairs, MPI_SUM );
 
   // If there are no element pairs anywhere, build an explicit empty matrix on the appropriate surface-space DOF layout.
   shared::ParSparseMat surface_jacobian = [&]() -> shared::ParSparseMat {
@@ -800,7 +800,7 @@ bool MfemMeshData::UpdateMfemMeshData( RealT binning_proximity_scale, int n_rank
     } );
     RealT* h_max_diff = max_diff.HostReadWrite();
     // Allreduce to get global max
-    MPI_Allreduce( MPI_IN_PLACE, h_max_diff, 1, MPI_DOUBLE, MPI_MAX, parent_mesh_.GetComm() );
+    shared::mpi::allreduce( parent_mesh_.GetComm(), h_max_diff, 1, MPI_MAX );
 
     // If max change is greater than threshold, make a new RedecompMesh
     // NOTE: max_diff is the max component diff, i.e. x, y, z components are considered separately

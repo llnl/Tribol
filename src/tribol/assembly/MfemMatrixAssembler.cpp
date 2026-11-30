@@ -109,17 +109,6 @@ MfemMatrixAssembler makeSubmeshFieldJacobianAssembler( const MfemMeshData& mesh_
            num_pairs,
            allocator_id };
 }
-MfemMatrixAssembler makeScalarFieldJacobianAssembler( const MfemMeshData& mesh_data,
-                                                      const MfemSubmeshData& submesh_data,
-                                                      const MfemJacobianData& jacobian_data, MeshData::Viewer mesh1,
-                                                      MeshData::Viewer mesh2, IndexT num_pairs, int allocator_id )
-{
-  if ( submesh_data.GetRedecompFESpace().GetVDim() != 1 || submesh_data.GetSubmeshFESpace().GetVDim() != 1 ) {
-    SLIC_ERROR( "Scalar field Jacobian assembly requires scalar rows." );
-  }
-  return makeSubmeshFieldJacobianAssembler( mesh_data, submesh_data, jacobian_data, mesh1, mesh2, num_pairs,
-                                            allocator_id );
-}
 }  // namespace detail
 
 }  // namespace tribol

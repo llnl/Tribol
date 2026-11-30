@@ -119,9 +119,9 @@ TEST_P( FrictionalSingleMortarPairTest, normal_and_tangential_decomposition_and_
     out.metadata = f_res.gap.metadata;
     constexpr RealT node_area = 0.5 / 3.0;
     for ( IndexT node = 0; node < FrictionalEval::num_nodes1; ++node ) {
-      const RealT kx = f_res.gap.kinematic_gap[node * 3 + 0];
-      const RealT ky = f_res.gap.kinematic_gap[node * 3 + 1];
-      const RealT kz = f_res.gap.kinematic_gap[node * 3 + 2];
+      const RealT kx = f_res.gap.gaps[node * 3 + 0];
+      const RealT ky = f_res.gap.gaps[node * 3 + 1];
+      const RealT kz = f_res.gap.gaps[node * 3 + 2];
       out.max_normal_gap_error = largestDifference( out.max_normal_gap_error, kz - fl_res.gap.gaps[node] );
       out.max_tangential_slip_error = largestDifference( out.max_tangential_slip_error, kx - slip_x * node_area );
       out.max_tangential_slip_error = largestDifference( out.max_tangential_slip_error, ky - slip_y * node_area );
@@ -207,7 +207,7 @@ TEST_P( FrictionalSingleMortarPairTest, residual_balance_and_derivatives )
       const auto m = evaluator.evaluateGapsWithWeights( minus1.view(), minus2.view(), prev_coords1.view(),
                                                         prev_coords2.view(), normals.view(), weights );
       for ( IndexT row = 0; row < Evaluator::size_geom1_coords; ++row ) {
-        const RealT derivative = ( p.kinematic_gap[row] - m.kinematic_gap[row] ) / ( 2.0 * step );
+        const RealT derivative = ( p.gaps[row] - m.gaps[row] ) / ( 2.0 * step );
         out.frozen_gap_error =
             largestDifference( out.frozen_gap_error, derivative - base.gap.frozen_gap_jacobian( row, column ) );
       }
@@ -217,8 +217,7 @@ TEST_P( FrictionalSingleMortarPairTest, residual_balance_and_derivatives )
       const auto exact_minus = evaluator.evaluateResiduals( minus1.view(), minus2.view(), prev_coords1.view(),
                                                             prev_coords2.view(), normals.view(), multipliers.view() );
       for ( IndexT row = 0; row < Evaluator::size_geom1_coords; ++row ) {
-        const RealT derivative =
-            ( exact_plus.gap.kinematic_gap[row] - exact_minus.gap.kinematic_gap[row] ) / ( 2.0 * step );
+        const RealT derivative = ( exact_plus.gap.gaps[row] - exact_minus.gap.gaps[row] ) / ( 2.0 * step );
         out.coordinate_error = largestDifference( out.coordinate_error, derivative - partials.gap_dx( row, column ) );
       }
       for ( IndexT row = 0; row < Evaluator::size_coords; ++row ) {
@@ -238,7 +237,7 @@ TEST_P( FrictionalSingleMortarPairTest, residual_balance_and_derivatives )
       const auto m = evaluator.evaluateResiduals( coords1.view(), coords2.view(), prev_coords1.view(),
                                                   prev_coords2.view(), minus.view(), multipliers.view() );
       for ( IndexT row = 0; row < Evaluator::size_geom1_coords; ++row ) {
-        const RealT derivative = ( p.gap.kinematic_gap[row] - m.gap.kinematic_gap[row] ) / ( 2.0 * step );
+        const RealT derivative = ( p.gap.gaps[row] - m.gap.gaps[row] ) / ( 2.0 * step );
         out.normal_error = largestDifference( out.normal_error, derivative - partials.gap_dn( row, column ) );
       }
     }

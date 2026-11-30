@@ -19,13 +19,7 @@
 
 namespace tribol::detail {
 
-/** @brief Owned normal field on Redecomp and on linear surface true DOFs (without dn_dx). */
-struct AssembledEdgeAveragedNodalNormalField {
-  mfem::GridFunction redecomp_normals;  ///< Field read by pair kernels. Its FE space belongs to MfemMeshData.
-  shared::ParVector surface_normals;    ///< Normalized nodal normals on linear surface true DOFs.
-};
-
-/** @brief Owned normal field and its coordinate derivative on linear surface true DOFs. */
+/** @brief Owned normal field and optional coordinate derivative on linear surface true DOFs. */
 struct AssembledEdgeAveragedNodalNormals {
   mfem::GridFunction redecomp_normals;          ///< Field read by pair kernels. Its FE space belongs to MfemMeshData.
   shared::ParVector surface_normals;            ///< Normalized nodal normals on linear surface true DOFs.
@@ -164,36 +158,21 @@ OwnedEdgeAveragedNodalNormalState assembleOwnedEdgeAveragedNodalNormals( MeshDat
 }
 
 /**
- * @brief Assemble edge-averaged nodal normals on Redecomp without computing their coordinate derivative.
+ * @brief Assemble edge-averaged nodal normals on Redecomp and linear surface true DOFs (without dn_dx).
  * @tparam Exec Execution mode of the element kernels.
  * @tparam NumNodes Number of nodes per linear surface element.
  * @param mesh1 Current non-mortar mesh with registered reference coordinates.
  * @param mesh_data Current Redecomp FE space and element map.
  * @param jacobian_data Initialized surface and parent transfer paths.
- * @return Normalized nodal normal field on Redecomp.
+ * @return Normalized nodal normals on Redecomp and on linear surface true DOFs (dn_dx is null).
  */
 template <ExecutionMode Exec, IndexT NumNodes>
-mfem::GridFunction assembleEdgeAveragedNodalNormals( MeshData::Viewer mesh1, const MfemMeshData& mesh_data,
-                                                     const MfemJacobianData& jacobian_data )
-{
-  return assembleOwnedEdgeAveragedNodalNormals<Exec, NumNodes>( mesh1, mesh_data, jacobian_data ).redecomp_normals;
-}
-
-/**
- * @brief Assemble edge-averaged nodal normals on both Redecomp and linear surface true DOFs.
- * @tparam Exec Execution mode of the element kernels.
- * @tparam NumNodes Number of nodes per linear surface element.
- * @param mesh1 Current non-mortar mesh with registered reference coordinates.
- * @param mesh_data Current Redecomp FE space and element map.
- * @param jacobian_data Initialized surface and parent transfer paths.
- * @return Normalized nodal normals on Redecomp and on linear surface true DOFs.
- */
-template <ExecutionMode Exec, IndexT NumNodes>
-AssembledEdgeAveragedNodalNormalField assembleEdgeAveragedNodalNormalsWithSurface(
-    MeshData::Viewer mesh1, const MfemMeshData& mesh_data, const MfemJacobianData& jacobian_data )
+AssembledEdgeAveragedNodalNormals assembleEdgeAveragedNodalNormals( MeshData::Viewer mesh1,
+                                                                    const MfemMeshData& mesh_data,
+                                                                    const MfemJacobianData& jacobian_data )
 {
   auto state = assembleOwnedEdgeAveragedNodalNormals<Exec, NumNodes>( mesh1, mesh_data, jacobian_data );
-  return { std::move( state.redecomp_normals ), std::move( state.surface_normals ) };
+  return { std::move( state.redecomp_normals ), std::move( state.surface_normals ), nullptr };
 }
 
 #ifdef TRIBOL_USE_ENZYME
@@ -314,16 +293,11 @@ inline DualEdgeAveragedNodalNormals transferEdgeAveragedNodalNormalsToDualSpace(
     shared::detail::HypreMemoryLocationGuard guard( shared::ParVectorMemory::Host );
     mfem::HypreParMatrix norm_jac_par( dual_fes.GetComm(), dual_fes.GlobalTrueVSize(),
                                        const_cast<HYPRE_BigInt*>( dual_fes.GetTrueDofOffsets() ), &local_norm_jac );
-    if ( uses_lor ) {
-      const auto raw_dual_dn_dx =
-          *lor_to_dual * shared::ParSparseMatView( const_cast<mfem::HypreParMatrix*>( surface_dn_dx ) );
-      auto normalized_dual_dn_dx = shared::ParSparseMatView( &norm_jac_par ) * raw_dual_dn_dx;
-      dual_dn_dx.reset( normalized_dual_dn_dx.release() );
-    } else {
-      auto normalized_dual_dn_dx = shared::ParSparseMatView( &norm_jac_par ) *
-                                   shared::ParSparseMatView( const_cast<mfem::HypreParMatrix*>( surface_dn_dx ) );
-      dual_dn_dx.reset( normalized_dual_dn_dx.release() );
-    }
+    const shared::ParSparseMatView surface_dn_dx_view( const_cast<mfem::HypreParMatrix*>( surface_dn_dx ) );
+    auto normalized_dual_dn_dx =
+        uses_lor ? ( shared::ParSparseMatView( &norm_jac_par ) * ( *lor_to_dual * surface_dn_dx_view ) )
+                 : ( shared::ParSparseMatView( &norm_jac_par ) * surface_dn_dx_view );
+    dual_dn_dx.reset( normalized_dual_dn_dx.release() );
   }
   return { std::unique_ptr<mfem::HypreParVector>( dual_normals.release() ), std::move( dual_dn_dx ) };
 }

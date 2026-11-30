@@ -224,20 +224,6 @@ namespace detail {
 MfemMatrixAssembler makeResidualJacobianAssembler( const MfemMeshData& mesh_data, const MfemJacobianData& jacobian_data,
                                                    MeshData::Viewer mesh1, MeshData::Viewer mesh2, IndexT num_pairs,
                                                    int allocator_id );
-/** @brief Configure a scalar nodal field's coordinate Jacobian with submesh field rows and parent coordinate columns.
- * @param mesh_data Displacement spaces and element maps; must outlive the returned assembler.
- * @param submesh_data Scalar field spaces for the current decomposition; must outlive the returned assembler.
- * @param jacobian_data Initialized scalar and parent-coordinate transfer paths.
- * @param mesh1 Geometry carrying scalar rows. @param mesh2 Second geometry contributing coordinate columns.
- * @param num_pairs Number of contributing pairs.
- * @param allocator_id Execution-accessible allocator for element blocks.
- * @return Matrix assembler with scalar submesh rows and parent displacement columns.
- * @note Reports a SLIC error if field spaces are not scalar or geometry dimensions do not match the coordinate space.
- * @note Reports a SLIC error if required storage exceeds the supported index range. */
-MfemMatrixAssembler makeScalarFieldJacobianAssembler( const MfemMeshData& mesh_data,
-                                                      const MfemSubmeshData& submesh_data,
-                                                      const MfemJacobianData& jacobian_data, MeshData::Viewer mesh1,
-                                                      MeshData::Viewer mesh2, IndexT num_pairs, int allocator_id );
 /** @brief Configure a nodal submesh field's coordinate Jacobian (scalar or vector) with submesh rows and parent
  * coordinate columns.
  * @param mesh_data Displacement spaces and element maps; must outlive the returned assembler.

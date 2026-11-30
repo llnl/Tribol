@@ -17,6 +17,7 @@
 #include "axom/slic/interface/slic_macros.hpp"
 
 // Tribol includes
+#include "shared/infrastructure/Mpi.hpp"
 #include "tribol/common/ExecModel.hpp"
 #include "tribol/common/LoopExec.hpp"
 #include "tribol/common/Atomics.hpp"
@@ -1175,10 +1176,8 @@ int CouplingScheme::apply( int cycle, RealT t, RealT& dt )
   // collective even when some ranks have zero local active pairs.
   if ( m_contactMethod == COMMON_PLANE && m_parameters.enable_timestep_vote ) {
 #ifdef TRIBOL_USE_MPI
-    int mpi_initialized = 0;
-    MPI_Initialized( &mpi_initialized );
-    if ( mpi_initialized ) {
-      MPI_Allreduce( MPI_IN_PLACE, &err, 1, MPI_INT, MPI_MAX, getProblemComm() );
+    if ( shared::mpi::isInitialized() ) {
+      err = shared::mpi::allreduceValue( getProblemComm(), err, MPI_MAX );
     }
 #endif
     if ( err == 0 ) {
@@ -1759,15 +1758,14 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
 
 #ifdef TRIBOL_USE_MPI
   if ( settings.use_mpi ) {
-    MPI_Allreduce( MPI_IN_PLACE, invalid_cfl_host.data(), invalid_cfl_host.size(), MPI_INT, MPI_MAX,
-                   settings.communicator );
+    shared::mpi::allreduce( settings.communicator, invalid_cfl_host, MPI_MAX );
     if ( use_surface_penalty_cfl ) {
       RealT bounds[2]{ global_stiffness_bound, global_damping_bound };
-      MPI_Allreduce( MPI_IN_PLACE, bounds, 2, MPI_DOUBLE, MPI_SUM, settings.communicator );
+      shared::mpi::allreduce( settings.communicator, bounds, 2, MPI_SUM );
       global_stiffness_bound = bounds[0];
       global_damping_bound = bounds[1];
     }
-    MPI_Allreduce( MPI_IN_PLACE, &global_dt, 1, MPI_DOUBLE, MPI_MIN, settings.communicator );
+    global_dt = shared::mpi::allreduceValue( settings.communicator, global_dt, MPI_MIN );
   }
 #endif
 
@@ -1834,10 +1832,8 @@ void CouplingScheme::computeCommonPlaneTimeStep( RealT& dt )
   settings.pen_frac = m_parameters.timestep_pen_frac;
   settings.explicit_integrator_stability_factor = m_parameters.explicit_integrator_stability_factor;
 #ifdef TRIBOL_USE_MPI
-  int mpi_initialized = 0;
-  MPI_Initialized( &mpi_initialized );
   settings.communicator = getProblemComm();
-  settings.use_mpi = ( mpi_initialized != 0 );
+  settings.use_mpi = shared::mpi::isInitialized();
 #endif
 
   const TimestepCalculator calculator( settings );

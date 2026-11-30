@@ -16,6 +16,7 @@
 #include "axom/core.hpp"
 #include "axom/slic.hpp"
 
+#include "shared/infrastructure/Mpi.hpp"
 #include "redecomp/utils/BisecTree.hpp"
 
 namespace redecomp {
@@ -335,7 +336,10 @@ class MPIUtility {
    * @return MPI_Datatype corresponding to T
    */
   template <typename T>
-  MPI_Datatype GetMPIType() const;
+  MPI_Datatype GetMPIType() const
+  {
+    return shared::mpi::datatype<T>();
+  }
 
   /**
    * @brief Sends data to other ranks once it has been received from SendAll
@@ -354,20 +358,19 @@ class MPIUtility {
 template <typename T>
 T MPIUtility::AllreduceValue( T local_value, MPI_Op op ) const
 {
-  MPI_Allreduce( MPI_IN_PLACE, &local_value, 1, GetMPIType<T>(), op, comm_ );
-  return local_value;
+  return shared::mpi::allreduceValue( comm_, local_value, op );
 }
 
 template <typename T>
 void MPIUtility::Allreduce( T* container, MPI_Op op ) const
 {
-  Allreduce( container->data(), container->size(), op );
+  shared::mpi::allreduce( comm_, *container, op );
 }
 
 template <typename T>
 void MPIUtility::Allreduce( T* data, int size, MPI_Op op ) const
 {
-  MPI_Allreduce( MPI_IN_PLACE, data, size, GetMPIDatatype( data ), op, comm_ );
+  shared::mpi::allreduce( comm_, data, size, op );
 }
 
 template <typename T>

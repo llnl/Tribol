@@ -19,36 +19,6 @@ MPIUtility::Request::Request( std::unique_ptr<MPI_Request> request ) : request_{
 
 void MPIUtility::Request::Wait() { MPI_Wait( request_.get(), &status_ ); }
 
-template <>
-MPI_Datatype MPIUtility::GetMPIType<bool>() const
-{
-  return MPI_C_BOOL;
-}
-
-template <>
-MPI_Datatype MPIUtility::GetMPIType<double>() const
-{
-  return MPI_DOUBLE;
-}
-
-template <>
-MPI_Datatype MPIUtility::GetMPIType<int>() const
-{
-  return MPI_INT;
-}
-
-template <>
-MPI_Datatype MPIUtility::GetMPIType<long long>() const
-{
-  return MPI_LONG_LONG;
-}
-
-template <>
-MPI_Datatype MPIUtility::GetMPIType<long>() const
-{
-  return MPI_LONG;
-}
-
 void MPIUtility::Send( const mfem::Vector& container, int dest, int tag ) const
 {
   const void* data = nullptr;

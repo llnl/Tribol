@@ -14,6 +14,7 @@
 #include "tribol/common/MdArray.hpp"
 #include "tribol/integ/QuadratureCommon.hpp"
 #include "tribol/physics/integrals/PairIntegrals.hpp"
+#include "tribol/physics/integrals/SingleMortarPairEvaluator.hpp"
 
 namespace tribol::detail {
 
@@ -55,26 +56,14 @@ class FrictionalSingleMortarPairEvaluator {
   using Multipliers = Coords1;                                                  ///< Geometry1 3D multipliers [node][d].
   using FrozenGapJacobian = MdArray<RealT, size_geom1_coords, size_coords>;     ///< 3D dual rows and coord columns.
 
-  /** @brief Pair 3D kinematic gaps (normal gap + tangential incremental slip) and frozen-geometry Jacobian. */
-  struct GapEvaluation {
-    MdArray<RealT, size_geom1_coords> kinematic_gap{};  ///< 3D kinematic gap k_a in [node * spatial_dim + d] order.
-    FrozenGapJacobian frozen_gap_jacobian{};            ///< Coordinate derivative holding weights and normals fixed.
-    QuadratureMetadata metadata{};                      ///< Status and point count; invalid/empty rules give zeros.
-  };
-
-  /** @brief Pair 3D kinematic gaps, frozen-geometry Jacobian, and nodal residuals. */
-  struct ResidualEvaluation {
-    GapEvaluation gap{};                      ///< 3D kinematic gaps, frozen gap Jacobian, and quadrature metadata.
-    MdArray<RealT, size_coords> residuals{};  ///< Nodal residuals ordered as geometry1 followed by geometry2.
-  };
+  /// Pair 3D kinematic gaps (normal gap + tangential incremental slip) and frozen-geometry Jacobian.
+  using GapEvaluation = MortarGapEvaluation<size_geom1_coords, size_coords>;
+  /// Pair 3D kinematic gaps, frozen-geometry Jacobian, and nodal residuals.
+  using ResidualEvaluation = MortarResidualEvaluation<size_geom1_coords, size_coords>;
 
 #ifdef TRIBOL_USE_ENZYME
-  /** @brief 3D kinematic gaps together with coordinate and normal partials from one differentiated weight call. */
-  struct GapEvaluationAndPartials {
-    GapEvaluation evaluation{};                                     ///< Primal 3D kinematic gaps and frozen Jacobian.
-    MdArray<RealT, size_geom1_coords, size_coords> gap_dx{};        ///< Gap coordinate partials with fixed normals.
-    MdArray<RealT, size_geom1_coords, size_geom1_coords> gap_dn{};  ///< Gap normal partials with fixed coordinates.
-  };
+  /// 3D kinematic gaps together with coordinate and normal partials from one differentiated weight call.
+  using GapEvaluationAndPartials = MortarGapEvaluationAndPartials<size_geom1_coords, size_geom1_coords, size_coords>;
 
   /** @brief 3D kinematic gaps, residuals, and their coordinate and normal partials from one differentiated call. */
   struct ResidualEvaluationAndPartials {
@@ -161,7 +150,7 @@ class FrictionalSingleMortarPairEvaluator {
           const IndexT row = multiplier_basis_index * spatial_dim + d;
           const IndexT column = basis_index * spatial_dim + d;
           result.frozen_gap_jacobian( row, column ) = -geom1_weight;
-          result.kinematic_gap[row] -= geom1_weight * ( coords1( basis_index, d ) - prev_coords1( basis_index, d ) );
+          result.gaps[row] -= geom1_weight * ( coords1( basis_index, d ) - prev_coords1( basis_index, d ) );
           normal_dot_prev_gap -= geom1_weight * normals1( multiplier_basis_index, d ) * prev_coords1( basis_index, d );
         }
       }
@@ -171,12 +160,12 @@ class FrictionalSingleMortarPairEvaluator {
           const IndexT row = multiplier_basis_index * spatial_dim + d;
           const IndexT column = size_geom1_coords + basis_index * spatial_dim + d;
           result.frozen_gap_jacobian( row, column ) = geom2_weight;
-          result.kinematic_gap[row] += geom2_weight * ( coords2( basis_index, d ) - prev_coords2( basis_index, d ) );
+          result.gaps[row] += geom2_weight * ( coords2( basis_index, d ) - prev_coords2( basis_index, d ) );
           normal_dot_prev_gap += geom2_weight * normals1( multiplier_basis_index, d ) * prev_coords2( basis_index, d );
         }
       }
       for ( IndexT d = 0; d < spatial_dim; ++d ) {
-        result.kinematic_gap[multiplier_basis_index * spatial_dim + d] +=
+        result.gaps[multiplier_basis_index * spatial_dim + d] +=
             normal_dot_prev_gap * normals1( multiplier_basis_index, d );
       }
     }
@@ -204,21 +193,7 @@ class FrictionalSingleMortarPairEvaluator {
     if ( result.gap.metadata.status != QuadratureStatus::Success || !weights.has_active_points ) {
       return result;
     }
-    for ( IndexT multiplier_basis_index = 0; multiplier_basis_index < num_nodes1; ++multiplier_basis_index ) {
-      for ( IndexT basis_index = 0; basis_index < num_nodes1; ++basis_index ) {
-        const RealT geom1_weight = weights.geometry1( multiplier_basis_index, basis_index );
-        for ( IndexT d = 0; d < spatial_dim; ++d ) {
-          result.residuals[basis_index * spatial_dim + d] -= geom1_weight * multipliers1( multiplier_basis_index, d );
-        }
-      }
-      for ( IndexT basis_index = 0; basis_index < num_nodes2; ++basis_index ) {
-        const RealT geom2_weight = weights.geometry2( multiplier_basis_index, basis_index );
-        for ( IndexT d = 0; d < spatial_dim; ++d ) {
-          result.residuals[size_geom1_coords + basis_index * spatial_dim + d] +=
-              geom2_weight * multipliers1( multiplier_basis_index, d );
-        }
-      }
-    }
+    result.residuals = contractMortarTractionResiduals<num_nodes1, num_nodes2, spatial_dim>( weights, multipliers1 );
     return result;
   }
 
@@ -284,28 +259,8 @@ class FrictionalSingleMortarPairEvaluator {
                          result.evaluation.gap, result.gap_dx, result.gap_dn );
 
     // Residual coordinate partials (df / dx); independent of nodal normals because multipliers are global Cartesian.
-    for ( IndexT multiplier_basis_index = 0; multiplier_basis_index < num_nodes1; ++multiplier_basis_index ) {
-      for ( IndexT basis_index = 0; basis_index < num_nodes1; ++basis_index ) {
-        const IndexT weight_row = Weights::geometry1Index( multiplier_basis_index, basis_index );
-        for ( IndexT d = 0; d < spatial_dim; ++d ) {
-          const IndexT residual_row = basis_index * spatial_dim + d;
-          const RealT lambda = multipliers1( multiplier_basis_index, d );
-          for ( IndexT column = 0; column < size_coords; ++column ) {
-            result.residual_dx( residual_row, column ) -= lambda * weight_jacobian.jacobian( weight_row, column );
-          }
-        }
-      }
-      for ( IndexT basis_index = 0; basis_index < num_nodes2; ++basis_index ) {
-        const IndexT weight_row = Weights::geometry2Index( multiplier_basis_index, basis_index );
-        for ( IndexT d = 0; d < spatial_dim; ++d ) {
-          const IndexT residual_row = size_geom1_coords + basis_index * spatial_dim + d;
-          const RealT lambda = multipliers1( multiplier_basis_index, d );
-          for ( IndexT column = 0; column < size_coords; ++column ) {
-            result.residual_dx( residual_row, column ) += lambda * weight_jacobian.jacobian( weight_row, column );
-          }
-        }
-      }
-    }
+    result.residual_dx =
+        contractMortarTractionResidualDx<num_nodes1, num_nodes2, spatial_dim, Weights>( weight_jacobian, multipliers1 );
     return result;
   }
 #endif

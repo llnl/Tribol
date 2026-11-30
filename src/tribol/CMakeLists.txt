@@ -90,7 +90,6 @@ set(tribol_headers
     physics/CommonPlaneFormulation.hpp
     physics/ContactFormulation.hpp
     physics/ContactFormulationFactory.hpp
-    physics/FrictionalSingleMortarFormulation.hpp
     physics/Mortar.hpp
     physics/NodalEnergyMortar.hpp
     physics/QuadraturePointEnergyMortar.hpp

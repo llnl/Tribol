@@ -15,6 +15,7 @@
 #include <array>
 #include <cstdint>
 #include <utility>
+#include "shared/infrastructure/Mpi.hpp"
 #include "tribol/assembly/MfemVectorAssembler.hpp"
 #include "tribol/assembly/MfemMatrixAssembler.hpp"
 #include "tribol/physics/ContactFormulation.hpp"
@@ -62,10 +63,13 @@ std::array<AssembledField, NumFields> assembleNodalValuesAndJacobians(
   std::vector<MfemMatrixAssembler> matrices;
   vectors.reserve( NumFields );
   matrices.reserve( NumFields );
+  if ( submesh_data.GetRedecompFESpace().GetVDim() != 1 || submesh_data.GetSubmeshFESpace().GetVDim() != 1 ) {
+    SLIC_ERROR( "Scalar field Jacobian assembly requires scalar rows." );
+  }
   for ( IndexT field = 0; field < NumFields; ++field ) {
     vectors.push_back( makeScalarFieldVectorAssembler( submesh_data, mesh1 ) );
-    matrices.push_back( makeScalarFieldJacobianAssembler( mesh_data, submesh_data, jacobian_data, mesh1, mesh2,
-                                                          pairs.size(), pairs.getAllocatorID() ) );
+    matrices.push_back( makeSubmeshFieldJacobianAssembler( mesh_data, submesh_data, jacobian_data, mesh1, mesh2,
+                                                           pairs.size(), pairs.getAllocatorID() ) );
   }
   MdArray<MfemVectorAssemblyView<1>, NumFields> value_views{};
   MdArray<MfemMatrixAssemblyView<NumNodes, size_geom_coords, 2>, NumFields> matrix_views{};
@@ -255,15 +259,13 @@ bool forEachPairChecked( const ArrayT<InterfacePair>& pairs, MeshData::Viewer me
   // Report diagnostics on the coupling scheme's root after all ranks have finished evaluating pairs.
   const auto overflow = static_cast<std::uint64_t>( insufficient_capacity.get() );
   MdArray<std::uint64_t, 2> quadrature_counts{ overflow, num_invalid_projections.get() };
-  MPI_Allreduce( MPI_IN_PLACE, quadrature_counts.data(), quadrature_counts.size(), MPI_UINT64_T, MPI_SUM, comm );
+  shared::mpi::allreduce( comm, quadrature_counts, MPI_SUM );
   if ( quadrature_counts[0] > 0 ) {
     reportQuadratureFailure( QuadratureStatus::InsufficientCapacity );
     return false;
   }
   if ( quadrature_counts[1] > 0 ) {
-    int rank = 0;
-    MPI_Comm_rank( comm, &rank );
-    if ( rank == 0 ) {
+    if ( shared::mpi::rank( comm ) == 0 ) {
       SLIC_WARNING( "Contact pair evaluation skipped " << quadrature_counts[1]
                                                        << " pair evaluations with invalid projected geometry." );
     }

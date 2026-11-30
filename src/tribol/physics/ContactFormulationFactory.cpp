@@ -19,7 +19,6 @@
 #include "tribol/geom/CommonPlaneQuadraticEdgeProjection.hpp"
 #include "tribol/geom/LinearQuadGeometry.hpp"
 #include "tribol/geom/MortarFaceMapping.hpp"
-#include "tribol/physics/FrictionalSingleMortarFormulation.hpp"
 #include "tribol/physics/SingleMortarFormulation.hpp"
 #include "tribol/geom/LinearTriangleGeometry.hpp"
 #include "tribol/geom/QuadraticEdgeGeometry.hpp"
@@ -27,6 +26,7 @@
 
 #include <utility>
 #include <cmath>
+#include "shared/infrastructure/Mpi.hpp"
 #include "axom/slic/interface/slic.hpp"
 #include "axom/slic/interface/slic_macros.hpp"
 #include "tribol/geom/OffsetGap.hpp"
@@ -57,7 +57,7 @@ InterfaceElementType resolve3DSurfaceElementType( const MfemMeshData& data )
       has_types[2] = 1;
     }
   }
-  MPI_Allreduce( MPI_IN_PLACE, has_types, 3, MPI_INT, MPI_MAX, data.GetParentCoords().ParFESpace()->GetComm() );
+  shared::mpi::allreduce( data.GetParentCoords().ParFESpace()->GetComm(), has_types, 3, MPI_MAX );
   if ( has_types[2] != 0 || ( has_types[0] != 0 && has_types[1] != 0 ) ) {
     return UNDEFINED_ELEMENT;
   }
@@ -309,37 +309,26 @@ std::unique_ptr<ContactFormulation> createSingleMortarForGeometry( CouplingSchem
         PairListBuilder pairs( createCoarseSearch( cs->spatialDim(), cs->getBinningMethod(), Exec,
                                                    cs->getEffectiveBinningProximityScale(), 0.0 ),
                                std::make_unique<ProjectedFaceSearch>( Exec, false ) );
+        auto make_formulation = [&]<typename JacobianMode>() -> std::unique_ptr<ContactFormulation> {
+          return std::make_unique<SingleMortarFormulation<Exec, decltype( rule_generator ), JacobianMode>>(
+              rule_generator,
+              JacobianMode{ *cs->getMfemMeshData(), *cs->getMfemSubmeshData(), *cs->getMfemJacobianData() },
+              std::move( pairs ) );
+        };
         if ( cs->getContactModel() == FRICTION_COULOMB ) {
 #ifdef TRIBOL_USE_ENZYME
           if ( params.single_mortar_exact_jacobian ) {
-            return std::make_unique<FrictionalSingleMortarFormulation<Exec, decltype( rule_generator ),
-                                                                      FrictionalSingleMortarExactJacobian>>(
-                rule_generator,
-                FrictionalSingleMortarExactJacobian{ *cs->getMfemMeshData(), *cs->getMfemSubmeshData(),
-                                                     *cs->getMfemJacobianData() },
-                std::move( pairs ) );
+            return make_formulation.template operator()<FrictionalSingleMortarExactJacobian>();
           }
 #endif
-          return std::make_unique<FrictionalSingleMortarFormulation<Exec, decltype( rule_generator ),
-                                                                    FrictionalSingleMortarFrozenJacobian>>(
-              rule_generator,
-              FrictionalSingleMortarFrozenJacobian{ *cs->getMfemMeshData(), *cs->getMfemSubmeshData(),
-                                                    *cs->getMfemJacobianData() },
-              std::move( pairs ) );
+          return make_formulation.template operator()<FrictionalSingleMortarFrozenJacobian>();
         }
 #ifdef TRIBOL_USE_ENZYME
         if ( params.single_mortar_exact_jacobian ) {
-          return std::make_unique<SingleMortarFormulation<Exec, decltype( rule_generator ), SingleMortarExactJacobian>>(
-              rule_generator,
-              SingleMortarExactJacobian{ *cs->getMfemMeshData(), *cs->getMfemSubmeshData(),
-                                         *cs->getMfemJacobianData() },
-              std::move( pairs ) );
+          return make_formulation.template operator()<SingleMortarExactJacobian>();
         }
 #endif
-        return std::make_unique<SingleMortarFormulation<Exec, decltype( rule_generator ), SingleMortarFrozenJacobian>>(
-            rule_generator,
-            SingleMortarFrozenJacobian{ *cs->getMfemMeshData(), *cs->getMfemSubmeshData(), *cs->getMfemJacobianData() },
-            std::move( pairs ) );
+        return make_formulation.template operator()<SingleMortarFrozenJacobian>();
       } );
 }
 
@@ -409,6 +398,24 @@ std::unique_ptr<ContactFormulation> createCommonPlaneForRuleGenerator( CouplingS
 }
 
 /**
+ * @brief Construct 3D Common Plane for the selected linear surface geometry.
+ * @tparam Exec Concrete execution mode for search, evaluation, and assembly.
+ * @tparam Geometry Linear surface geometry for both elements in a pair.
+ * @param cs Validated scheme owning MFEM transfer data and search settings.
+ * @param penalty Effective constant penalty stiffness.
+ * @return Configured 3D Common Plane formulation.
+ */
+template <ExecutionMode Exec, typename Geometry>
+std::unique_ptr<ContactFormulation> createCommonPlane3DForGeometry( CouplingScheme* cs, RealT penalty )
+{
+  return createWithQuadratureRuleGenerator( cs->getParameters().quadrature_order, CommonPlaneFaceMapping<Geometry>{},
+                                            [&]( auto rule_generator ) -> std::unique_ptr<ContactFormulation> {
+                                              return createCommonPlaneForRuleGenerator<Exec, typename Geometry::Basis>(
+                                                  cs, std::move( rule_generator ), penalty );
+                                            } );
+}
+
+/**
  * @brief Build Common Plane with the requested residual evaluation and current search settings.
  * @tparam Exec Concrete execution mode for the searches and evaluator kernels.
  * @param cs Validated scheme owning displacement and Jacobian-transfer data.
@@ -432,21 +439,10 @@ std::unique_ptr<ContactFormulation> createCommonPlane( CouplingScheme* cs )
       detail::checkedPenaltyStiffness( SeriesPenaltyStiffness{}.computeEffectiveStiffness( penalty1, penalty2 ) );
   const int spatial_dim = data.GetParentCoords().ParFESpace()->GetParMesh()->SpaceDimension();
   if ( spatial_dim == 3 ) {
-    const InterfaceElementType face_type = resolve3DSurfaceElementType( data );
-    if ( face_type == TRIANGLE ) {
-      return createWithQuadratureRuleGenerator(
-          cs->getParameters().quadrature_order, CommonPlaneFaceMapping<LinearTriangleGeometry>{},
-          [&]( auto rule_generator ) -> std::unique_ptr<ContactFormulation> {
-            return createCommonPlaneForRuleGenerator<Exec, BasisFunction<TRIANGLE, LINEAR_LAGRANGE>>(
-                cs, std::move( rule_generator ), penalty );
-          } );
+    if ( resolve3DSurfaceElementType( data ) == TRIANGLE ) {
+      return createCommonPlane3DForGeometry<Exec, LinearTriangleGeometry>( cs, penalty );
     }
-    return createWithQuadratureRuleGenerator(
-        cs->getParameters().quadrature_order, CommonPlaneFaceMapping<LinearQuadGeometry>{},
-        [&]( auto rule_generator ) -> std::unique_ptr<ContactFormulation> {
-          return createCommonPlaneForRuleGenerator<Exec, BasisFunction<QUAD, LINEAR_LAGRANGE>>(
-              cs, std::move( rule_generator ), penalty );
-        } );
+    return createCommonPlane3DForGeometry<Exec, LinearQuadGeometry>( cs, penalty );
   }
   const int coordinate_order = data.GetParentCoords().ParFESpace()->FEColl()->GetOrder();
   const bool uses_quadratic_subdivision = coordinate_order == 2 && cs->getParameters().use_quadrature_subdivision;
