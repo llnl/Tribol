@@ -1260,6 +1260,26 @@ TEST( MfemCommonPlaneTimestepTest, computes_composable_cfl_and_velocity_timestep
   // dt_cfl = 2.0 / sqrt(1.0) = 2.0.
   EXPECT_NEAR( dt, 2.0, 1.0e-10 );
 
+  // Direct ContactFormulation calls control timestep calculation per call via
+  // ContactFormulationInputs::compute_time_step.
+  {
+    auto& scheme = CouplingSchemeManager::getInstance().at( coupling_scheme_id );
+    const auto* formulation = scheme.getContactFormulation();
+    ASSERT_NE( formulation, nullptr );
+    const auto skipped_result =
+        formulation->computeNodalResiduals( scheme.getMesh1().getView(), scheme.getMesh2().getView(), {} );
+    ASSERT_NE( skipped_result.residual, nullptr );
+    EXPECT_FALSE( skipped_result.time_step.has_value() );
+
+    ContactFormulationInputs requested_inputs;
+    requested_inputs.compute_time_step = true;
+    requested_inputs.dt = 0.5;
+    const auto requested_result = formulation->computeNodalResiduals( scheme.getMesh1().getView(),
+                                                                      scheme.getMesh2().getView(), requested_inputs );
+    ASSERT_TRUE( requested_result.time_step.has_value() );
+    EXPECT_NEAR( *requested_result.time_step, 2.0, 1.0e-10 );
+  }
+
   // Switch to pair_spring_mass_cfl only: each 2-node edge has total mass = 2 * (1/0.25) = 8.0 -> inv_m = 0.125.
   // stiffness_bound = 4.0 * 1.0 * (0.125 + 0.125) = 1.0 -> dt = 2.0 / sqrt(1.0) = 2.0.
   setTimestepCriteria( coupling_scheme_id, TimestepCriteria{ false, false, false, true } );
@@ -1284,11 +1304,18 @@ TEST( MfemCommonPlaneTimestepTest, computes_composable_cfl_and_velocity_timestep
   // Element thickness is ~1.01 on both blocks; relative closing speed is 20.0 -> dt_vel = 0.3 * 1.01 / 20.0 = 0.01515.
   EXPECT_NEAR( dt, 0.3 * 1.01 / 20.0, 1.0e-3 );
 
-  // Verify disabling timestep voting leaves dt unchanged.
+  // Verify disabling timestep voting leaves dt unchanged and rejects direct compute_time_step requests.
   enableTimestepVote( coupling_scheme_id, false );
   dt = 10.0;
   ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
   EXPECT_EQ( dt, 10.0 );
+  {
+    auto& scheme = CouplingSchemeManager::getInstance().at( coupling_scheme_id );
+    ContactFormulationInputs requested_inputs;
+    requested_inputs.compute_time_step = true;
+    EXPECT_SLIC_ERROR( scheme.getContactFormulation()->computeNodalResiduals(
+        scheme.getMesh1().getView(), scheme.getMesh2().getView(), requested_inputs ) );
+  }
 
   finalize();
 }
@@ -1356,9 +1383,17 @@ TEST_P( MfemCommonPlaneLorCflTest, computes_penalty_cfl_on_parent_true_dofs )
   const auto& scheme = CouplingSchemeManager::getInstance().at( coupling_scheme_id );
   EXPECT_EQ( scheme.getContactFormulationResult().df_dx, nullptr );
 
+  // pair_spring_mass_cfl is rejected on LOR meshes for both CommonPlaneFormulation and legacy COMMON_PLANE.
+  setTimestepCriteria( coupling_scheme_id, TimestepCriteria{ false, false, false, true } );
+  dt = 10.0;
+  EXPECT_SLIC_ERROR( update( 0, 0.0, dt ) );
+
   // The legacy single-point rule integrates the dominant row sum exactly on each aligned LOR interval.
   setMfemUseCommonPlaneFormulation( coupling_scheme_id, false );
   updateMfemParallelDecomposition( 1, true );
+  dt = 10.0;
+  EXPECT_SLIC_ERROR( update( 1, 0.0, dt ) );
+  setTimestepCriteria( coupling_scheme_id, TimestepCriteria{ false, false, true, false } );
   dt = 10.0;
   ASSERT_EQ( update( 1, 0.0, dt ), 0 );
   EXPECT_NEAR( dt, stability_factor / std::sqrt( expected_bound ), 1.0e-10 );
@@ -1374,6 +1409,15 @@ TEST_P( MfemCommonPlaneLorCflTest, computes_penalty_cfl_on_parent_true_dofs )
                              ( std::sqrt( lower_inverse_mass ) + std::sqrt( upper_inverse_mass ) );
   EXPECT_NEAR( dt, stability_factor / std::sqrt( native_bound ), 1.0e-10 );
   EXPECT_TRUE( scheme.hasMfemJacobianData() );
+
+  // With LOR bypassed by native quadratic subdivision, pair_spring_mass_cfl uses the 3-node quadratic edges directly.
+  setTimestepCriteria( coupling_scheme_id, TimestepCriteria{ false, false, false, true } );
+  dt = 10.0;
+  ASSERT_EQ( update( 2, 0.0, dt ), 0 );
+  constexpr RealT native_pair_inv_mass = lower_inverse_mass / 3.0 + upper_inverse_mass / 3.0;
+  constexpr RealT native_pair_bound = 4.0 * 1.0 * native_pair_inv_mass;
+  EXPECT_NEAR( dt, stability_factor / std::sqrt( native_pair_bound ), 1.0e-10 );
+  setTimestepCriteria( coupling_scheme_id, TimestepCriteria{ false, false, true, false } );
 
   // With every parent DOF fixed, the mass-normalized operator is zero and the CFL criterion gives no finite vote.
   inverse_mass = 0.0;

@@ -12,10 +12,11 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
   `CommonPlaneFormulation`), including an assembled nodal penalty CFL bound (enabled by default) and an optional
   pair-local spring-mass CFL estimate. Added `TimestepCriteria`, `setTimestepCriteria()`,
   `setExplicitIntegratorStabilityFactor()`, `registerNodalInverseMass()`, and `registerMfemInverseMass()`, and enabled
-  timestep voting for `CommonPlaneFormulation` via `ContactFormulationInputs::dt` and
-  `ContactFormulationResult::time_step`.
+  timestep voting for `CommonPlaneFormulation` via `ContactFormulationInputs::compute_time_step`,
+  `ContactFormulationInputs::dt`, and `ContactFormulationResult::time_step`.
 - MFEM Common Plane calculates the nodal penalty CFL limit on parent true DOFs for both the formulation and legacy
-  methods. A vote requires parent inverse diagonal masses. The legacy MFEM damped limit supports edges and
+  methods. A vote requires parent inverse diagonal masses. `pair_spring_mass_cfl` is not supported on MFEM LOR meshes
+  and reports a SLIC error directing callers to `nodal_penalty_cfl`. The legacy MFEM damped limit supports edges and
   quadrilateral faces with matching velocity interpolation and force basis weights at the overlap centroid.
   Unsupported or incomplete inputs report a SLIC error with instructions to disable the affected criterion through
   `setTimestepCriteria()`.

@@ -170,10 +170,10 @@ class CommonPlaneFormulation final : public ContactFormulation {
   }
 
   /**
-   * @brief Compute the Common Plane residual outputs selected by the policy, plus an allowable timestep when enabled.
+   * @brief Compute the Common Plane residual outputs selected by the policy, plus an allowable timestep when requested.
    * @param mesh1 Current first mesh.
    * @param mesh2 Current second mesh.
-   * @param inputs Optional incoming simulation timestep used by velocity-projection voting.
+   * @param inputs Per-call timestep request and optional incoming simulation timestep for velocity-projection voting.
    * @return Owned residual outputs selected by ResidualOutputs and optional time_step; other outputs are absent.
    */
   ContactFormulationResult computeNodalResiduals( MeshData::Viewer mesh1, MeshData::Viewer mesh2,
@@ -181,10 +181,16 @@ class CommonPlaneFormulation final : public ContactFormulation {
   {
     const auto pairs = pair_builder_.build( mesh1, mesh2 );
     auto result = residual_outputs_.template computeResidual<Exec>( pairs, mesh1, mesh2, pair_integral_ );
-    if ( timestep_settings_.has_value() ) {
-      result.time_step = TimestepCalculator( *timestep_settings_ )
-                             .template compute<Exec>( pairs, mesh1, mesh2, pair_integral_, inputs.dt,
-                                                      parent_cfl_data_ ? &*parent_cfl_data_ : nullptr );
+    if ( inputs.compute_time_step ) {
+      if ( !timestep_settings_.has_value() ) {
+        SLIC_ERROR(
+            "CommonPlaneFormulation::computeNodalResiduals(): compute_time_step requires timestep settings. "
+            "Enable timestep voting via enableTimestepVote() before constructing the formulation." );
+      } else {
+        result.time_step = TimestepCalculator( *timestep_settings_ )
+                               .template compute<Exec>( pairs, mesh1, mesh2, pair_integral_, inputs.dt,
+                                                        parent_cfl_data_ ? &*parent_cfl_data_ : nullptr );
+      }
     }
     return result;
   }

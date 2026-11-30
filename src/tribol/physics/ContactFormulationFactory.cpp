@@ -165,6 +165,7 @@ std::unique_ptr<ContactFormulation> createCommonPlaneForRuleGenerator( CouplingS
     settings.explicit_integrator_stability_factor = cs->getParameters().explicit_integrator_stability_factor;
     settings.communicator = cs->getMfemMeshData()->GetParentCoords().ParFESpace()->GetComm();
     settings.use_mpi = true;
+    settings.uses_lor_mesh = ( cs->getMfemMeshData()->GetLORMesh() != nullptr );
     timestep_settings = settings;
     if ( settings.active_criteria.nodal_penalty_cfl && cs->getMfemMeshData()->HasRedecompMesh() ) {
       parent_cfl_data.emplace( detail::prepareMfemParentPenaltyCfl( *cs ) );

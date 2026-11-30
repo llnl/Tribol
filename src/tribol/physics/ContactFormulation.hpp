@@ -49,6 +49,8 @@ struct ContactFormulationResult {
  * Formulations read these values during the call and retain none of them. A formulation ignores inputs it does not use.
  */
 struct ContactFormulationInputs {
+  /// True to calculate an allowable timestep during computeNodalResiduals().
+  bool compute_time_step = false;
   /// Current simulation timestep used by velocity-projection timestep voting, when provided.
   std::optional<RealT> dt;
 #ifdef BUILD_REDECOMP

@@ -34,6 +34,7 @@ struct TimestepSettings {
   RealT explicit_integrator_stability_factor{ 2.0 };  ///< Explicit integrator stability factor (2.0 for central diff).
   CommT communicator{ TRIBOL_COMM_WORLD };            ///< Communicator used for collective timestep reductions.
   bool use_mpi{ false };                              ///< True to perform MPI_Allreduce across communicator.
+  bool uses_lor_mesh{ false };                        ///< True when surface elements come from an MFEM LOR mesh.
 };
 
 /**
