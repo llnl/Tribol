@@ -17,6 +17,7 @@
 #include <string>
 
 #include "axom/slic/interface/slic_macros.hpp"
+#include "shared/infrastructure/Mpi.hpp"
 #include "tribol/common/ArrayTypes.hpp"
 #include "tribol/common/Atomics.hpp"
 #include "tribol/common/BasicTypes.hpp"
@@ -183,7 +184,7 @@ class TimestepCalculator {
         invalid_stability_factor ? 1 : 0 };
 #ifdef TRIBOL_USE_MPI
     if ( settings_.use_mpi ) {
-      MPI_Allreduce( MPI_IN_PLACE, missing, 4, MPI_INT, MPI_MAX, settings_.communicator );
+      shared::mpi::allreduce( settings_.communicator, missing, 4, MPI_MAX );
     }
 #endif
     if ( missing[0] == 0 && missing[1] == 0 && missing[2] == 0 && missing[3] == 0 ) {
@@ -247,7 +248,7 @@ class TimestepCalculator {
                         : 0,
                     parent_cfl_data && !parent_cfl_data->mesh_data.HasInverseMass() ? 1 : 0 };
     if ( settings_.use_mpi ) {
-      MPI_Allreduce( MPI_IN_PLACE, missing, 2, MPI_INT, MPI_MAX, settings_.communicator );
+      shared::mpi::allreduce( settings_.communicator, missing, 2, MPI_MAX );
     }
     if ( missing[0] == 0 && missing[1] == 0 ) {
       return true;
@@ -514,8 +515,9 @@ class TimestepCalculator {
 
 #ifdef TRIBOL_USE_MPI
     if ( settings_.use_mpi ) {
-      MPI_Allreduce( MPI_IN_PLACE, &global_invalid_pair_mass, 1, MPI_INT, MPI_MAX, settings_.communicator );
-      MPI_Allreduce( MPI_IN_PLACE, &global_dt, 1, MPI_DOUBLE, MPI_MIN, settings_.communicator );
+      global_invalid_pair_mass =
+          shared::mpi::allreduceValue( settings_.communicator, global_invalid_pair_mass, MPI_MAX );
+      global_dt = shared::mpi::allreduceValue( settings_.communicator, global_dt, MPI_MIN );
     }
 #endif
 

@@ -8,6 +8,14 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
 ## [Unreleased] - Release date YYYY-MM-DD
 
 ### Added
+- Added opt-in MFEM 3D vector-LM frictional single mortar (`ContactModel::FRICTION_COULOMB` with `SINGLE_MORTAR`)
+  through `setMfemUseSingleMortarFormulation()` for linear and LOR-subdivided higher-order triangle and quadrilateral
+  contact surfaces. Callers register previous-step converged coordinates via `registerMfemPreviousCoords()` (or
+  `registerNodalPreviousCoords()`) and supply global Cartesian 3D multipliers on the vector dual submesh (`vdim = 3`)
+  via `getMfemContactPressure()`. `getMfemContactGap()` returns the 3D kinematic gap (normal weighted gap plus
+  tangential incremental slip), and `getMfemNodalNormals()` and `getMfemDnDx()` return unit dual-space nodal normals
+  and their coordinate derivative (transferred and renormalized on the higher-order dual submesh when LOR is active).
+  Both frozen-geometry and Enzyme exact Jacobian modes are supported.
 - Added opt-in MFEM 3D single mortar through `setMfemUseSingleMortarFormulation()` for linear triangle and
   quadrilateral contact surfaces, including LOR transfer for higher-order parent meshes. Register the non-mortar
   integration surface as mesh1 and initialize the nodal pressure through `getMfemContactPressure()`. Approximate

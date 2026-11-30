@@ -8,6 +8,7 @@ set(shared_headers
 
     common/BasicTypes.hpp
     common/ExecModel.hpp
+    infrastructure/Mpi.hpp
     infrastructure/Profiling.hpp
     math/ParSparseMat.hpp
     math/ParVector.hpp

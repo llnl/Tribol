@@ -78,6 +78,7 @@ set(tribol_headers
     mesh/MethodCouplingData.hpp
     mesh/MfemData.hpp
 
+    physics/integrals/FrictionalSingleMortarPairEvaluator.hpp
     physics/integrals/PairIntegrals.hpp
     physics/integrals/SingleMortarPairEvaluator.hpp
 
