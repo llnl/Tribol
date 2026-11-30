@@ -281,6 +281,26 @@ TEST( TimestepCalculatorTest, enabled_nodal_cfl_requires_parent_data )
                     .has_value() );
 }
 
+// pair_spring_mass_cfl must report a SLIC error on LOR meshes even when a rank has no candidate pairs.
+TEST( TimestepCalculatorTest, pair_spring_mass_cfl_rejects_lor_mesh )
+{
+  using namespace tribol;
+  using RuleGenerator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<1>>;
+  using Basis = BasisFunction<EDGE, LINEAR_LAGRANGE>;
+  const PairTractionIntegral<RuleGenerator, CommonPlanePenaltyTraction<>, Basis> integral( RuleGenerator{}, { 1.0 } );
+  MeshData mesh( 0, 0, 0, nullptr, EDGE, LINEAR_LAGRANGE, nullptr, nullptr, nullptr, MemorySpace::Host );
+  const ArrayT<InterfacePair> pairs;
+  TimestepSettings settings;
+  settings.active_criteria = { false, false, false, true };
+  settings.uses_lor_mesh = true;
+  EXPECT_SLIC_ERROR( TimestepCalculator( settings )
+                         .compute<ExecutionMode::Sequential>( pairs, mesh.getView(), mesh.getView(), integral ) );
+  settings.uses_lor_mesh = false;
+  EXPECT_FALSE( TimestepCalculator( settings )
+                    .compute<ExecutionMode::Sequential>( pairs, mesh.getView(), mesh.getView(), integral )
+                    .has_value() );
+}
+
 }  // namespace
 
 namespace test_detail {

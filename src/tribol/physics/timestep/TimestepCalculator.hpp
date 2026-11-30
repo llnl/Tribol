@@ -176,17 +176,18 @@ class TimestepCalculator {
     const RealT stability_factor = settings_.explicit_integrator_stability_factor;
     const bool invalid_stability_factor =
         criteria.requiresInverseMass() && ( stability_factor <= 0.0 || !std::isfinite( stability_factor ) );
-    int missing[4]{
+    const bool unsupported_pair_cfl_lor = criteria.pair_spring_mass_cfl && settings_.uses_lor_mesh;
+    int missing[5]{
         ( has_elements && isMissingVelocity( mesh1, mesh2 ) ) ? 1 : 0,
         ( has_elements && isMissingElementThickness( mesh1, mesh2 ) ) ? 1 : 0,
         ( has_elements && needs_surface_mass && ( !mesh1.hasInverseMass() || !mesh2.hasInverseMass() ) ) ? 1 : 0,
-        invalid_stability_factor ? 1 : 0 };
+        invalid_stability_factor ? 1 : 0, unsupported_pair_cfl_lor ? 1 : 0 };
 #ifdef TRIBOL_USE_MPI
     if ( settings_.use_mpi ) {
-      MPI_Allreduce( MPI_IN_PLACE, missing, 4, MPI_INT, MPI_MAX, settings_.communicator );
+      MPI_Allreduce( MPI_IN_PLACE, missing, 5, MPI_INT, MPI_MAX, settings_.communicator );
     }
 #endif
-    if ( missing[0] == 0 && missing[1] == 0 && missing[2] == 0 && missing[3] == 0 ) {
+    if ( missing[0] == 0 && missing[1] == 0 && missing[2] == 0 && missing[3] == 0 && missing[4] == 0 ) {
       return true;
     }
 
@@ -228,6 +229,15 @@ class TimestepCalculator {
           "or disable ";
       error += cflCriteriaNames( criteria.nodal_penalty_cfl, criteria.pair_spring_mass_cfl );
       error += " via setTimestepCriteria().";
+    }
+    if ( missing[4] != 0 ) {
+      if ( !error.empty() ) {
+        error += " ";
+      }
+      error +=
+          "pair_spring_mass_cfl is not supported on MFEM LOR meshes because LOR sub-elements do not preserve "
+          "parent face overlap and mass scaling. Use nodal_penalty_cfl (computed on parent true DOFs) or disable "
+          "pair_spring_mass_cfl via setTimestepCriteria().";
     }
     SLIC_ERROR( error );
     return false;

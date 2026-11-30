@@ -1054,6 +1054,7 @@ int CouplingScheme::apply( int cycle, RealT t, RealT& dt )
     }
     // The formulation performs the search and gap calculations needed to compute the residual from the current mesh.
     ContactFormulationInputs inputs;
+    inputs.compute_time_step = m_parameters.enable_timestep_vote;
     inputs.dt = dt;
 #ifdef BUILD_REDECOMP
     inputs.multiplier = m_contact_multiplier.get();
@@ -1818,6 +1819,10 @@ void CouplingScheme::computeCommonPlaneTimeStep( RealT& dt )
   MPI_Initialized( &mpi_initialized );
   settings.communicator = getProblemComm();
   settings.use_mpi = ( mpi_initialized != 0 );
+#endif
+
+#ifdef BUILD_REDECOMP
+  settings.uses_lor_mesh = hasMfemData() && ( getMfemMeshData()->GetLORMesh() != nullptr );
 #endif
 
   const TimestepCalculator calculator( settings );
