@@ -24,6 +24,20 @@ namespace tribol {
 
 namespace {
 
+/**
+ * @brief Drop both mesh views before replacing the MFEM storage that backs their inverse masses.
+ * @param mesh_data Supplies the IDs of the two registered meshes.
+ */
+void clearRegisteredInverseMass( const MfemMeshData& mesh_data )
+{
+  auto& meshes = MeshManager::getInstance();
+  for ( const auto mesh_id : { mesh_data.GetMesh1ID(), mesh_data.GetMesh2ID() } ) {
+    if ( auto* mesh = meshes.findData( mesh_id ) ) {
+      mesh->clearInverseMass();
+    }
+  }
+}
+
 mfem::Array<int> BuildSolverOffsets( int max_block, int primary_size, int dual_size )
 {
   // Compatibility helper: map Tribol's current hard-coded 2x2 solver block layout (primary/dual) into
@@ -615,28 +629,26 @@ void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v )
 void registerMfemInverseMass( IndexT cs_id, const mfem::ParGridFunction& inverse_mass )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
-  SLIC_ERROR_ROOT_IF(
-      !cs, axom::fmt::format( "Coupling scheme cs_id={0} does not exist. Call tribol::registerMfemCouplingScheme() "
-                              "to create a coupling scheme with this cs_id.",
-                              cs_id ) );
-  SLIC_ERROR_ROOT_IF( !cs->hasMfemData(),
-                      "Coupling scheme does not contain MFEM data. "
-                      "Create the coupling scheme using registerMfemCouplingScheme() to register inverse mass." );
-  cs->getMfemMeshData()->SetParentInverseMass( inverse_mass );
+  if ( !cs || !cs->hasMfemData() ) {
+    SLIC_ERROR_ROOT( "Call registerMfemCouplingScheme() before registering inverse mass for scheme " << cs_id << "." );
+    return;
+  }
+  auto& mesh_data = *cs->getMfemMeshData();
+  clearRegisteredInverseMass( mesh_data );
+  mesh_data.SetParentInverseMass( inverse_mass );
 }
 
 void registerMfemInverseMassOperator( IndexT cs_id, const mfem::Operator& inverse_mass_operator )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
-  SLIC_ERROR_ROOT_IF(
-      !cs, axom::fmt::format( "Coupling scheme cs_id={0} does not exist. Call tribol::registerMfemCouplingScheme() "
-                              "to create a coupling scheme with this cs_id.",
-                              cs_id ) );
-  SLIC_ERROR_ROOT_IF( !cs->hasMfemData(),
-                      "Coupling scheme does not contain MFEM data. "
-                      "Create the coupling scheme using registerMfemCouplingScheme() to register an inverse mass "
-                      "operator." );
-  cs->getMfemMeshData()->SetParentInverseMassOperator( inverse_mass_operator );
+  if ( !cs || !cs->hasMfemData() ) {
+    SLIC_ERROR_ROOT( "Call registerMfemCouplingScheme() before registering an inverse mass operator for scheme "
+                     << cs_id << "." );
+    return;
+  }
+  auto& mesh_data = *cs->getMfemMeshData();
+  clearRegisteredInverseMass( mesh_data );
+  mesh_data.SetParentInverseMassOperator( inverse_mass_operator );
 }
 
 void registerMfemReferenceCoords( IndexT cs_id, const mfem::ParGridFunction& reference_coords )

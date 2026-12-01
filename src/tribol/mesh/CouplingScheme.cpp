@@ -1043,6 +1043,11 @@ void CouplingScheme::performBinning()
 //------------------------------------------------------------------------------
 int CouplingScheme::apply( int cycle, RealT t, RealT& dt )
 {
+  const RealT current_dt = dt;
+  if ( m_parameters.enable_timestep_vote ) {
+    // A scheme can return without voting, including when its contact method has no timestep calculation.
+    dt = std::numeric_limits<RealT>::infinity();
+  }
   if ( usesContactFormulation() && !m_formulation ) {
     SLIC_ERROR_ROOT( "Contact formulation is not ready; call update() after changing its configuration." );
     return 1;
@@ -1055,7 +1060,7 @@ int CouplingScheme::apply( int cycle, RealT t, RealT& dt )
     // The formulation performs the search and gap calculations needed to compute the residual from the current mesh.
     ContactFormulationInputs inputs;
     inputs.compute_time_step = m_parameters.enable_timestep_vote;
-    inputs.dt = dt;
+    inputs.dt = current_dt;
 #ifdef BUILD_REDECOMP
     inputs.multiplier = m_contact_multiplier.get();
 #endif
@@ -1068,17 +1073,15 @@ int CouplingScheme::apply( int cycle, RealT t, RealT& dt )
 
   auto& params = m_parameters;
 
-#ifdef BUILD_REDECOMP
-  if ( m_contactMethod == COMMON_PLANE && hasMfemData() && params.enable_timestep_vote &&
-       params.timestep_criteria.nodal_penalty_cfl && getMesh1().getElementType() == TRIANGLE &&
+  if ( m_contactMethod == COMMON_PLANE && params.enable_timestep_vote && params.timestep_criteria.nodal_penalty_cfl &&
+       getMesh1().getElementType() == TRIANGLE &&
        ( m_enforcementOptions.penalty_options.constraint_type == KINEMATIC_AND_RATE ||
          m_contactModel == VISCOUS_TANGENTIAL ) ) {
     SLIC_ERROR(
-        "Legacy MFEM Common Plane nodal_penalty_cfl does not support damping on triangular faces. "
+        "Legacy Common Plane nodal_penalty_cfl does not support damping on triangular faces. "
         "Set nodal_penalty_cfl = false via setTimestepCriteria() to disable this criterion." );
     return 1;
   }
-#endif
 
   // loop over number of interface pairs
   IndexT numPairs = m_interface_pairs.size();
@@ -1165,13 +1168,13 @@ int CouplingScheme::apply( int cycle, RealT t, RealT& dt )
   // collective even when some ranks have zero local active pairs.
   if ( m_contactMethod == COMMON_PLANE && m_parameters.enable_timestep_vote ) {
 #ifdef TRIBOL_USE_MPI
-    int mpi_initialized = 0;
-    MPI_Initialized( &mpi_initialized );
-    if ( mpi_initialized ) {
-      MPI_Allreduce( MPI_IN_PLACE, &err, 1, MPI_INT, MPI_MAX, getProblemComm() );
+    const auto timestep_settings = detail::makeTimestepSettings( *this );
+    if ( timestep_settings.use_mpi ) {
+      MPI_Allreduce( MPI_IN_PLACE, &err, 1, MPI_INT, MPI_MAX, timestep_settings.communicator );
     }
 #endif
     if ( err == 0 ) {
+      dt = current_dt;
       computeTimeStep( dt );
     }
   }
@@ -1443,97 +1446,149 @@ void CouplingScheme::computeTimeStep( RealT& dt )
 }
 
 namespace detail {
-
-#ifdef BUILD_REDECOMP
 namespace {
 
-/** @brief Frozen force coefficients for an active legacy Common Plane pair. */
-struct LegacyCommonPlaneCflPoint {
+/**
+ * @brief Interpolate a surface element's nodal velocity at the projected overlap centroid.
+ * @param mesh Registered mesh containing the element coordinates and velocity.
+ * @param element Surface element index in the mesh.
+ * @param point Projected centroid on the element in spatial coordinates.
+ * @param spatial_dim Spatial dimension.
+ * @return Interpolated velocity, with zero z component in two dimensions.
+ */
+TRIBOL_HOST_DEVICE axom::primal::Vector<RealT, 3> interpolateSurfaceVelocity(
+    const MeshData::Viewer& mesh, IndexT element, const axom::primal::Point<RealT, 3>& point, int spatial_dim )
+{
+  constexpr int size_values = 3 * CommonPlanePairBasis::max_num_nodes;
+  MdArray<RealT, size_values> coords{};
+  MdArray<RealT, size_values> nodal_velocity{};
+  mesh.getFaceCoords( element, coords.data() );
+  mesh.getFaceVelocities( element, nodal_velocity.data() );
+  const int num_nodes = mesh.numberOfNodesPerElement();
+  axom::primal::Vector<RealT, 3> velocity{};
+  for ( int basis_index = 0; basis_index < num_nodes; ++basis_index ) {
+    RealT basis_value = 0.0;
+    EvalBasis( coords.data(), point[0], point[1], point[2], num_nodes, basis_index, basis_value );
+    for ( int d = 0; d < spatial_dim; ++d ) {
+      velocity[d] += basis_value * nodal_velocity[basis_index * spatial_dim + d];
+    }
+  }
+  return velocity;
+}
+
+#ifdef BUILD_REDECOMP
+
+/** @brief Force coefficients for one legacy contact plane with the geometry held fixed. */
+struct LegacyCflCoefficients {
   CommonPlanePairBasis force_basis;         ///< Basis used to distribute the contact force.
-  CommonPlanePairBasis velocity_basis;      ///< Basis used to interpolate velocity for damping.
   axom::primal::Vector<RealT, 3> normal{};  ///< Contact plane unit normal.
-  RealT weighted_stiffness{ 0.0 };          ///< Normal penalty stiffness times overlap measure.
+  RealT weighted_penalty{ 0.0 };            ///< Normal penalty stiffness times overlap measure.
   RealT weighted_rate_penalty{ 0.0 };       ///< Active gap-rate penalty times overlap measure.
   RealT tangential_damping{ 0.0 };          ///< Viscous coefficient applied directly to tangential velocity.
 };
 
 /**
- * @brief Assemble a legacy frozen penalty or damping matrix on MFEM parent true DOFs.
+ * @brief Read entries of a pair matrix with the contact plane and basis values held fixed.
+ * @tparam Dim Spatial dimension.
+ * @tparam NumNodes Number of finite-element nodes per surface element.
+ */
+template <int Dim, int NumNodes>
+struct LegacyCflMatrixEntry {
+  ArrayViewT<const LegacyCflCoefficients> points;  ///< Coefficients indexed by contact plane.
+  bool damping;                                    ///< Read damping entries when true, penalty entries otherwise.
+
+  /**
+   * @brief Evaluate one entry in geometry1-then-geometry2 DOF order.
+   * @param pair_index Contact plane index.
+   * @param row Pair-local row DOF index.
+   * @param column Pair-local column DOF index.
+   * @return Pair matrix entry before assembly.
+   */
+  TRIBOL_HOST_DEVICE RealT operator()( IndexT pair_index, IndexT row, IndexT column ) const
+  {
+    constexpr int size_geom_dofs = NumNodes * Dim;
+    const auto& point = points[pair_index];
+    const IndexT row_basis_index = ( row % size_geom_dofs ) / Dim;
+    const IndexT column_basis_index = ( column % size_geom_dofs ) / Dim;
+    const RealT row_value = row < size_geom_dofs ? point.force_basis.geometry1[row_basis_index]
+                                                 : -point.force_basis.geometry2[row_basis_index];
+    const RealT column_value = column < size_geom_dofs ? point.force_basis.geometry1[column_basis_index]
+                                                       : -point.force_basis.geometry2[column_basis_index];
+    const RealT normal_product = point.normal[row % Dim] * point.normal[column % Dim];
+    if ( !damping ) {
+      return row_value * point.weighted_penalty * normal_product * column_value;
+    }
+
+    // The normal component uses n*n^T. Tangential damping applies to the remaining components, I - n*n^T.
+    const RealT tangential_projection = ( row % Dim == column % Dim ? 1.0 : 0.0 ) - normal_product;
+    return row_value *
+           ( point.weighted_rate_penalty * normal_product + point.tangential_damping * tangential_projection ) *
+           column_value;
+  }
+};
+
+/**
+ * @brief Assemble the legacy penalty or damping matrix on MFEM parent true DOFs with contact geometry fixed.
  * @tparam Exec Concrete execution mode for packing the element blocks.
  * @tparam Dim Spatial dimension.
  * @tparam NumNodes Number of nodes per element on each mesh.
  * @param cs_view Provides the element IDs of the legacy contact planes.
- * @param points Frozen force coefficients indexed by contact plane.
+ * @param points Force coefficients indexed by contact plane.
  * @param data MFEM mesh and matrix transfer data.
  * @param damping True to assemble the damping matrix, false to assemble the normal penalty matrix.
  * @return The assembled matrix on the parent true DOFs.
  */
 template <ExecutionMode Exec, int Dim, int NumNodes>
 shared::ParSparseMat assembleLegacyCommonPlaneCflMatrix( CouplingScheme::Viewer cs_view,
-                                                         ArrayViewT<const LegacyCommonPlaneCflPoint> points,
+                                                         ArrayViewT<const LegacyCflCoefficients> points,
                                                          const MfemParentPenaltyCflData& data, bool damping )
 {
   constexpr int size_geom_dofs = NumNodes * Dim;
   auto assembler = makeResidualJacobianAssembler( data.mesh_data, data.transfer_data, cs_view.getMesh1View(),
                                                   cs_view.getMesh2View(), points.size(), points.getAllocatorID() );
   const auto matrix_view = assembler.template view<size_geom_dofs, size_geom_dofs, 4>();
+  const LegacyCflMatrixEntry<Dim, NumNodes> read_entry{ points, damping };
   forAllExec<Exec>( points.size(), [=] TRIBOL_HOST_DEVICE( IndexT pair_index ) {
     const auto& plane = cs_view.getCompGeomView().getCommonPlane( pair_index );
-    matrix_view.packPair(
-        pair_index, { plane.getCpElementId1(), plane.getCpElementId2() },
-        [=] TRIBOL_HOST_DEVICE( IndexT point_index, IndexT row, IndexT column ) {
-          const auto& point = points[point_index];
-          const auto& column_basis = damping ? point.velocity_basis : point.force_basis;
-          const IndexT row_basis_index = ( row % size_geom_dofs ) / Dim;
-          const IndexT column_basis_index = ( column % size_geom_dofs ) / Dim;
-          const RealT row_value = row < size_geom_dofs ? point.force_basis.geometry1[row_basis_index]
-                                                       : -point.force_basis.geometry2[row_basis_index];
-          const RealT column_value = column < size_geom_dofs ? column_basis.geometry1[column_basis_index]
-                                                             : -column_basis.geometry2[column_basis_index];
-          const RealT normal_product = point.normal[row % Dim] * point.normal[column % Dim];
-          const RealT coefficient =
-              damping ? point.weighted_rate_penalty * normal_product +
-                            point.tangential_damping * ( ( row % Dim == column % Dim ? 1.0 : 0.0 ) - normal_product )
-                      : point.weighted_stiffness * normal_product;
-          return row_value * coefficient * column_value;
-        } );
+    matrix_view.packPair( pair_index, { plane.getCpElementId1(), plane.getCpElementId2() }, read_entry );
   } );
   return assembler.assemble();
 }
 
-}  // namespace
 #endif  // BUILD_REDECOMP
 
+}  // namespace
+
 /**
- * @brief Evaluate active timestep criteria across Common Plane contact pairs on execution mode Exec.
+ * @brief Evaluate enabled timestep criteria on the legacy Common Plane contact planes.
  * @tparam Exec Concrete execution mode for the pair and row-sum reduction kernels.
- * @param cs_view Coupling scheme device view supplying CompGeom common planes and mesh views.
+ * @param cs_view Coupling scheme view supplying contact planes and mesh views.
  * @param calculator Timestep calculator holding active criteria and parameters.
- * @param dt_in Incoming simulation timestep for velocity projection (<= 0 disables velocity projection).
- * @param num_pairs Number of active Common Plane pairs.
- * @param num_dofs Number of local DOF slots for nodal penalty CFL row-sum accumulation.
+ * @param current_dt Incoming simulation timestep for velocity projection (<= 0 disables velocity projection).
+ * @param num_planes Number of contact planes, including planes without active penalty contact.
+ * @param size_row_sums Number of local DOF slots for nodal penalty CFL row-sum accumulation.
  * @param allocator_id Umpire allocator ID matching the execution space.
- * @param dim Spatial dimension (2 or 3).
+ * @param spatial_dim Spatial dimension (2 or 3).
  * @param include_damping True when rate penalty or tangential viscous damping is active.
  * @param include_tangential_damping True when tangential viscous damping is active.
- * @param second_dof_offset Offset into row-sum arrays for mesh2 DOFs (0 when meshes share DOFs).
+ * @param mesh2_dof_offset Offset into row-sum arrays for mesh2 DOFs (0 when meshes share DOFs).
  * @param parent_cfl_data MFEM transfer and parent inverse mass for the nodal CFL vote, when using MFEM.
  * @return Unclamped global allowable timestep, or +infinity when no criterion votes or after reporting invalid input.
  */
 template <ExecutionMode Exec>
-RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const TimestepCalculator& calculator, RealT dt_in,
-                                  IndexT num_pairs, IndexT num_dofs, int allocator_id, int dim, bool include_damping,
-                                  bool include_tangential_damping, IndexT second_dof_offset,
-                                  const MfemParentPenaltyCflData* parent_cfl_data )
+RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const TimestepCalculator& calculator,
+                                  RealT current_dt, IndexT num_planes, IndexT size_row_sums, int allocator_id,
+                                  int spatial_dim, bool include_damping, bool include_tangential_damping,
+                                  IndexT mesh2_dof_offset, const MfemParentPenaltyCflData* parent_cfl_data )
 {
   const TimestepSettings& settings = calculator.settings();
   const TimestepCriteria criteria = settings.active_criteria;
 
   const bool use_parent_penalty_cfl = parent_cfl_data != nullptr;
   const bool use_surface_penalty_cfl = criteria.nodal_penalty_cfl && !use_parent_penalty_cfl;
-  const bool compute_local_surface_row_sums = use_surface_penalty_cfl && num_pairs > 0;
+  const bool compute_local_surface_row_sums = use_surface_penalty_cfl && num_planes > 0;
   const IndexT size_penalty_row_sums =
-      compute_local_surface_row_sums ? axom::utilities::max( static_cast<IndexT>( 1 ), num_dofs ) : 0;
+      compute_local_surface_row_sums ? axom::utilities::max( static_cast<IndexT>( 1 ), size_row_sums ) : 0;
   const IndexT size_damping_row_sums =
       ( compute_local_surface_row_sums && include_damping ) ? size_penalty_row_sums : 0;
 
@@ -1546,88 +1601,63 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
   ArrayT<int> invalid_cfl_data( { 0, 0, 0 }, allocator_id );
   auto invalid_surface_nodal_data = invalid_cfl_data.view().subspan( 0, 1 );
   auto invalid_pair_mass = invalid_cfl_data.view().subspan( 1, 1 );
+  const auto invalid_coefficients = invalid_cfl_data.view().subspan( 2, 1 );
 #ifdef BUILD_REDECOMP
-  auto unsupported_parent_matrix = invalid_cfl_data.view().subspan( 2, 1 );
-  const IndexT num_parent_points = use_parent_penalty_cfl ? num_pairs : 0;
-  ArrayT<LegacyCommonPlaneCflPoint> parent_points( num_parent_points, num_parent_points, allocator_id );
-  auto parent_points_view = parent_points.view();
+  const IndexT num_parent_planes = use_parent_penalty_cfl ? num_planes : 0;
+  ArrayT<LegacyCflCoefficients> parent_coefficients( num_parent_planes, num_parent_planes, allocator_id );
+  auto parent_coefficients_view = parent_coefficients.view();
 #endif
 
   constexpr RealT no_timestep_vote = std::numeric_limits<RealT>::max();
   ReduceMin<Exec, RealT> min_dt( no_timestep_vote );
 
-  forAllExec<Exec>( num_pairs, [=] TRIBOL_HOST_DEVICE( IndexT i ) {
-    auto& cg_view = cs_view.getCompGeomView();
-    auto& plane = cg_view.getCommonPlane( i );
+  forAllExec<Exec>( num_planes, [=] TRIBOL_HOST_DEVICE( IndexT plane_index ) {
+    const auto& plane = cs_view.getCompGeomView().getCommonPlane( plane_index );
 
-    const auto& m1 = cs_view.getMesh1View();
-    const auto& m2 = cs_view.getMesh2View();
+    const auto& mesh1 = cs_view.getMesh1View();
+    const auto& mesh2 = cs_view.getMesh2View();
 
-    const IndexT index1 = plane.getCpElementId1();
-    const IndexT index2 = plane.getCpElementId2();
+    const IndexT element1 = plane.getCpElementId1();
+    const IndexT element2 = plane.getCpElementId2();
 
-    constexpr int max_dim = 3;
-    constexpr int max_nodes_per_elem = 4;
-
-    const axom::primal::Vector<RealT, 3> overlap_normal{ plane.m_nX, plane.m_nY, dim == 3 ? plane.m_nZ : 0.0 };
-
+    const axom::primal::Vector<RealT, 3> overlap_normal{ plane.m_nX, plane.m_nY, spatial_dim == 3 ? plane.m_nZ : 0.0 };
     if ( criteria.requiresVelocity() ) {
-      StackArrayT<RealT, max_dim * max_nodes_per_elem> x1;
-      StackArrayT<RealT, max_dim * max_nodes_per_elem> v1;
-      m1.getFaceCoords( index1, x1 );
-      m1.getFaceVelocities( index1, v1 );
-
-      StackArrayT<RealT, max_dim * max_nodes_per_elem> x2;
-      StackArrayT<RealT, max_dim * max_nodes_per_elem> v2;
-      m2.getFaceCoords( index2, x2 );
-      m2.getFaceVelocities( index2, v2 );
-
-      StackArrayT<RealT, max_dim> vel_f1;
-      StackArrayT<RealT, max_dim> vel_f2;
-      initRealArray( vel_f1, dim, 0.0 );
-      initRealArray( vel_f2, dim, 0.0 );
-
-      const RealT cZf1 = ( dim == 3 ) ? plane.m_cZf1 : 0.0;
-      const RealT cZf2 = ( dim == 3 ) ? plane.m_cZf2 : 0.0;
-      GalerkinEval( x1, plane.m_cXf1, plane.m_cYf1, cZf1, LINEAR_LAGRANGE, PHYSICAL, dim, dim, v1, vel_f1 );
-      GalerkinEval( x2, plane.m_cXf2, plane.m_cYf2, cZf2, LINEAR_LAGRANGE, PHYSICAL, dim, dim, v2, vel_f2 );
-
+      // The two positions are the contact-plane centroid projected onto each surface element.
       TimestepPointData point_data;
-      point_data.point1 = { plane.m_cXf1, plane.m_cYf1, cZf1 };
-      point_data.point2 = { plane.m_cXf2, plane.m_cYf2, cZf2 };
+      point_data.point1 = { plane.m_cXf1, plane.m_cYf1, spatial_dim == 3 ? plane.m_cZf1 : 0.0 };
+      point_data.point2 = { plane.m_cXf2, plane.m_cYf2, spatial_dim == 3 ? plane.m_cZf2 : 0.0 };
       point_data.contact_normal = overlap_normal;
-      for ( int d = 0; d < dim; ++d ) {
-        point_data.vel1[d] = vel_f1[d];
-        point_data.vel2[d] = vel_f2[d];
-      }
-      point_data.thickness1 = m1.getElementData().m_thickness[index1];
-      point_data.thickness2 = m2.getElementData().m_thickness[index2];
-      point_data.in_contact = plane.m_inContact;
+      point_data.velocity1 = interpolateSurfaceVelocity( mesh1, element1, point_data.point1, spatial_dim );
+      point_data.velocity2 = interpolateSurfaceVelocity( mesh2, element2, point_data.point2, spatial_dim );
+      point_data.thickness1 = mesh1.getElementData().m_thickness[element1];
+      point_data.thickness2 = mesh2.getElementData().m_thickness[element2];
+      point_data.penalty_active = plane.m_inContact;
 
-      const RealT dt_point = calculator.evaluatePenetrationCriteria( point_data, dt_in );
+      const RealT dt_point = calculator.evaluatePenetrationCriteria( point_data, current_dt );
       if ( std::isfinite( dt_point ) && dt_point > 0.0 ) {
         min_dt.min( dt_point );
       }
     }
 
     if ( plane.m_inContact && criteria.requiresInverseMass() && plane.m_area > 0.0 ) {
-      RealT penalty_stiff_per_area = 0.0;
+      RealT penalty_stiffness = 0.0;
       const auto& pen_options = cs_view.getEnforcementOptions().penalty_options;
-      detail::computeCommonPlanePenaltyStiffnessPerArea( m1, m2, pen_options, index1, index2, penalty_stiff_per_area );
+      detail::computeCommonPlanePenaltyStiffnessPerArea( mesh1, mesh2, pen_options, element1, element2,
+                                                         penalty_stiffness );
 
       if ( criteria.pair_spring_mass_cfl ) {
         bool local_invalid_mass = false;
         TimestepPairSpringMassData pair_data;
-        pair_data.inv_mass1 =
-            computeSurfaceElementNormalInverseMass( m1, index1, overlap_normal, dim, local_invalid_mass );
-        pair_data.inv_mass2 =
-            computeSurfaceElementNormalInverseMass( m2, index2, overlap_normal, dim, local_invalid_mass );
+        pair_data.inverse_mass1 =
+            computeSurfaceElementNormalInverseMass( mesh1, element1, overlap_normal, spatial_dim, local_invalid_mass );
+        pair_data.inverse_mass2 =
+            computeSurfaceElementNormalInverseMass( mesh2, element2, overlap_normal, spatial_dim, local_invalid_mass );
         if ( local_invalid_mass ) {
           tribol::atomicMax( &invalid_pair_mass[0], 1 );
         } else {
-          pair_data.penalty_stiffness = penalty_stiff_per_area;
+          pair_data.penalty_stiffness = penalty_stiffness;
           pair_data.overlap_measure = plane.m_area;
-          pair_data.in_contact = true;
+          pair_data.penalty_active = true;
           const RealT dt_pair = calculator.evaluatePairSpringMassCfl( pair_data );
           if ( std::isfinite( dt_pair ) && dt_pair > 0.0 ) {
             min_dt.min( dt_pair );
@@ -1636,79 +1666,75 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
       }
 
       if ( criteria.nodal_penalty_cfl ) {
-        const int num_nodes_per_face1 = static_cast<int>( m1.numberOfNodesPerElement() );
-        const int num_nodes_per_face2 = static_cast<int>( m2.numberOfNodesPerElement() );
+        const int num_nodes_per_face1 = static_cast<int>( mesh1.numberOfNodesPerElement() );
+        const int num_nodes_per_face2 = static_cast<int>( mesh2.numberOfNodesPerElement() );
 
-        const auto force_basis = computeCommonPlaneForceBasis( plane, m1, m2 );
+        const auto force_basis = computeCommonPlaneForceBasis( plane, mesh1, mesh2 );
         const RealT rate_penalty =
             pen_options.constraint_type == KINEMATIC_AND_RATE && plane.m_velGap <= 0.0
-                ? computeCommonPlaneRatePenalty( m1, m2, penalty_stiff_per_area, pen_options.rate_calculation )
+                ? computeCommonPlaneRatePenalty( mesh1, mesh2, penalty_stiffness, pen_options.rate_calculation )
                 : 0.0;
         const RealT tangential_damping =
-            include_tangential_damping ? computeCommonPlaneTangentialDamping( m1, m2 ) : 0.0;
-#ifdef BUILD_REDECOMP
-        if ( use_parent_penalty_cfl ) {
-          LegacyCommonPlaneCflPoint point{};
-          // Hold the overlap geometry fixed and use the signed force basis to measure changes in normal separation.
-          point.force_basis = force_basis;
-          point.normal = overlap_normal;
-          point.weighted_stiffness = plane.m_area * penalty_stiff_per_area;
-          point.weighted_rate_penalty = plane.m_area * rate_penalty;
-          point.tangential_damping = tangential_damping;
-          if ( point.weighted_stiffness < 0.0 || !std::isfinite( point.weighted_stiffness ) ||
-               point.weighted_rate_penalty < 0.0 || !std::isfinite( point.weighted_rate_penalty ) ||
-               point.tangential_damping < 0.0 || !std::isfinite( point.tangential_damping ) ) {
-            tribol::atomicMax( &unsupported_parent_matrix[0], 1 );
+            include_tangential_damping ? computeCommonPlaneTangentialDamping( mesh1, mesh2 ) : 0.0;
+        const RealT weighted_penalty = plane.m_area * penalty_stiffness;
+        const RealT weighted_rate_penalty = plane.m_area * rate_penalty;
+        if ( !isFiniteNonnegative( weighted_penalty ) || !isFiniteNonnegative( weighted_rate_penalty ) ||
+             !isFiniteNonnegative( tangential_damping ) ) {
+          tribol::atomicMax( &invalid_coefficients[0], 1 );
+          return;
+        }
+        if ( rate_penalty != 0.0 || tangential_damping != 0.0 ) {
+          // A symmetric damping matrix requires the same basis values for velocity interpolation and force
+          // distribution at the overlap centroid.
+          const int num_velocity_nodes = GetNumFaceNodes( spatial_dim, LINEAR_LAGRANGE );
+          if ( num_nodes_per_face1 != num_velocity_nodes || num_nodes_per_face2 != num_velocity_nodes ) {
+            tribol::atomicMax( &invalid_coefficients[0], 2 );
+            return;
           }
-          if ( rate_penalty != 0.0 || tangential_damping != 0.0 ) {
-            // The damped timestep formula assumes a symmetric, positive semidefinite damping matrix.
-            // Check that the velocity interpolation and the force weights agree at the overlap centroid.
-            const int num_velocity_nodes = GetNumFaceNodes( dim, LINEAR_LAGRANGE );
-            if ( num_nodes_per_face1 != num_velocity_nodes || num_nodes_per_face2 != num_velocity_nodes ) {
-              tribol::atomicMax( &unsupported_parent_matrix[0], 2 );
+          const auto velocity_basis = computeCommonPlaneVelocityBasis( plane, num_velocity_nodes );
+          constexpr RealT basis_tolerance = 1.0e-10;
+          for ( int basis_index = 0; basis_index < num_velocity_nodes; ++basis_index ) {
+            const RealT difference1 = velocity_basis.geometry1[basis_index] - force_basis.geometry1[basis_index];
+            const RealT difference2 = velocity_basis.geometry2[basis_index] - force_basis.geometry2[basis_index];
+            if ( !( std::abs( difference1 ) <= basis_tolerance && std::abs( difference2 ) <= basis_tolerance ) ) {
+              tribol::atomicMax( &invalid_coefficients[0], 2 );
               return;
             }
-            point.velocity_basis = computeCommonPlaneVelocityBasis( plane, num_velocity_nodes );
-            constexpr RealT basis_tolerance = 1.0e-10;
-            for ( int basis_index = 0; basis_index < num_velocity_nodes; ++basis_index ) {
-              const RealT difference1 =
-                  point.velocity_basis.geometry1[basis_index] - force_basis.geometry1[basis_index];
-              const RealT difference2 =
-                  point.velocity_basis.geometry2[basis_index] - force_basis.geometry2[basis_index];
-              if ( !( std::abs( difference1 ) <= basis_tolerance && std::abs( difference2 ) <= basis_tolerance ) ) {
-                tribol::atomicMax( &unsupported_parent_matrix[0], 2 );
-                return;
-              }
-            }
           }
-          parent_points_view[i] = point;
+        }
+#ifdef BUILD_REDECOMP
+        if ( use_parent_penalty_cfl ) {
+          // These coefficients keep the contact geometry fixed during the penalty and damping calculations.
+          const LegacyCflCoefficients point{ force_basis, overlap_normal, weighted_penalty, weighted_rate_penalty,
+                                             tangential_damping };
+          parent_coefficients_view[plane_index] = point;
           return;
         }
 #endif
 
         TimestepNodalPenaltyPointData cfl_point;
         cfl_point.integration_weight = plane.m_area;
-        cfl_point.penalty_stiffness = penalty_stiff_per_area;
+        cfl_point.penalty_stiffness = penalty_stiffness;
         cfl_point.normal_rate_penalty = rate_penalty;
         cfl_point.tangential_viscous_coeff = tangential_damping;
         cfl_point.contact_normal = overlap_normal;
-        cfl_point.spatial_dim = dim;
+        cfl_point.spatial_dim = spatial_dim;
         cfl_point.size_basis[0] = num_nodes_per_face1;
         cfl_point.size_basis[1] = num_nodes_per_face2;
         for ( int a = 0; a < num_nodes_per_face1; ++a ) {
           cfl_point.basis_values[0][a] = force_basis.geometry1[a];
-          const IndexT node_id = m1.getGlobalNodeId( index1, a );
-          for ( int d = 0; d < dim; ++d ) {
-            cfl_point.inverse_mass[0][a][d] = m1.getInverseMass( node_id, d );
-            cfl_point.dof_indices[0][a][d] = node_id * dim + d;
+          const IndexT node_id = mesh1.getGlobalNodeId( element1, a );
+          for ( int d = 0; d < spatial_dim; ++d ) {
+            cfl_point.inverse_mass[0][a][d] = mesh1.getInverseMass( node_id, d );
+            cfl_point.dof_indices[0][a][d] = node_id * spatial_dim + d;
           }
         }
         for ( int b = 0; b < num_nodes_per_face2; ++b ) {
           cfl_point.basis_values[1][b] = force_basis.geometry2[b];
-          const IndexT node_id = m2.getGlobalNodeId( index2, b );
-          for ( int d = 0; d < dim; ++d ) {
-            cfl_point.inverse_mass[1][b][d] = m2.getInverseMass( node_id, d );
-            cfl_point.dof_indices[1][b][d] = second_dof_offset + node_id * dim + d;
+          const IndexT node_id = mesh2.getGlobalNodeId( element2, b );
+          for ( int d = 0; d < spatial_dim; ++d ) {
+            cfl_point.inverse_mass[1][b][d] = mesh2.getInverseMass( node_id, d );
+            cfl_point.dof_indices[1][b][d] = mesh2_dof_offset + node_id * spatial_dim + d;
           }
         }
         calculator.accumulateNodalPenaltyPoint( cfl_point, penalty_row_sums, damping_row_sums,
@@ -1743,6 +1769,7 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
     MPI_Allreduce( MPI_IN_PLACE, invalid_cfl_host.data(), invalid_cfl_host.size(), MPI_INT, MPI_MAX,
                    settings.communicator );
     if ( use_surface_penalty_cfl ) {
+      // Native mesh DOF indices are rank-local. Summing local maxima bounds any row assembled across ranks.
       RealT bounds[2]{ global_penalty_bound, global_damping_bound };
       MPI_Allreduce( MPI_IN_PLACE, bounds, 2, MPI_DOUBLE, MPI_SUM, settings.communicator );
       global_penalty_bound = bounds[0];
@@ -1756,38 +1783,44 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
     return std::numeric_limits<RealT>::infinity();
   }
 
+  if ( invalid_cfl_host[2] != 0 ) {
+    const char* reason = invalid_cfl_host[2] == 2
+                             ? "Legacy Common Plane velocity and force basis values must agree for a symmetric "
+                               "damping matrix."
+                             : "Legacy Common Plane penalty and damping coefficients must be finite and nonnegative.";
+    SLIC_ERROR( reason << " Set nodal_penalty_cfl = false via setTimestepCriteria() to disable this criterion." );
+    return std::numeric_limits<RealT>::infinity();
+  }
+
 #ifdef BUILD_REDECOMP
   if ( use_parent_penalty_cfl ) {
-    if ( invalid_cfl_host[2] != 0 ) {
-      const char* reason = invalid_cfl_host[2] == 2
-                               ? "Legacy Common Plane velocity interpolation and force weights must agree for a "
-                                 "symmetric damping matrix."
-                               : "Legacy Common Plane penalty and damping coefficients must be finite and nonnegative.";
-      SLIC_ERROR( reason << " Set nodal_penalty_cfl = false via setTimestepCriteria() to disable this criterion." );
-      return std::numeric_limits<RealT>::infinity();
-    }
     const auto assemble = [&]( bool damping ) {
-      if ( dim == 2 ) {
-        return assembleLegacyCommonPlaneCflMatrix<Exec, 2, 2>( cs_view, parent_points_view, *parent_cfl_data, damping );
+      if ( spatial_dim == 2 ) {
+        return assembleLegacyCommonPlaneCflMatrix<Exec, 2, 2>( cs_view, parent_coefficients_view, *parent_cfl_data,
+                                                               damping );
       }
       if ( cs_view.getMesh1View().numberOfNodesPerElement() == 3 ) {
-        return assembleLegacyCommonPlaneCflMatrix<Exec, 3, 3>( cs_view, parent_points_view, *parent_cfl_data, damping );
+        return assembleLegacyCommonPlaneCflMatrix<Exec, 3, 3>( cs_view, parent_coefficients_view, *parent_cfl_data,
+                                                               damping );
       }
-      return assembleLegacyCommonPlaneCflMatrix<Exec, 3, 4>( cs_view, parent_points_view, *parent_cfl_data, damping );
+      return assembleLegacyCommonPlaneCflMatrix<Exec, 3, 4>( cs_view, parent_coefficients_view, *parent_cfl_data,
+                                                             damping );
     };
     const auto penalty_matrix = assemble( false );
-    const auto penalty_eig = computeParentPenaltyEigenvalue( penalty_matrix.get(), parent_cfl_data->mesh_data );
+    const auto penalty_eig = computeParentCflEigenvalue( penalty_matrix.get(), parent_cfl_data->mesh_data,
+                                                         criteria.estimate_nodal_penalty_cfl );
     if ( !penalty_eig ) {
       return std::numeric_limits<RealT>::infinity();
     }
-    global_penalty_bound = penalty_eig->eigenvalue;
+    global_penalty_bound = *penalty_eig;
     if ( include_damping ) {
       const auto damping_matrix = assemble( true );
-      const auto damping_eig = computeParentPenaltyEigenvalue( damping_matrix.get(), parent_cfl_data->mesh_data );
+      const auto damping_eig = computeParentCflEigenvalue( damping_matrix.get(), parent_cfl_data->mesh_data,
+                                                           criteria.estimate_nodal_penalty_cfl );
       if ( !damping_eig ) {
         return std::numeric_limits<RealT>::infinity();
       }
-      global_damping_bound = damping_eig->eigenvalue;
+      global_damping_bound = *damping_eig;
     }
   }
 #endif
@@ -1829,27 +1862,27 @@ void CouplingScheme::computeCommonPlaneTimeStep( RealT& dt )
     return;
   }
 
-  const int dim = spatialDim();
+  const int spatial_dim = spatialDim();
   bool meshes_share_dofs = ( m_mesh_id1 == m_mesh_id2 );
 #ifdef BUILD_REDECOMP
   meshes_share_dofs = meshes_share_dofs || hasMfemData();
 #endif
-  const IndexT first_dof_count = mesh1.numberOfNodes() * dim;
-  const IndexT second_dof_count = mesh2.numberOfNodes() * dim;
-  const IndexT second_dof_offset = meshes_share_dofs ? 0 : first_dof_count;
-  const IndexT num_pairs = getNumActivePairs();
-  const IndexT num_dofs = meshes_share_dofs ? axom::utilities::max( first_dof_count, second_dof_count )
-                                            : first_dof_count + second_dof_count;
+  const IndexT first_dof_count = mesh1.numberOfNodes() * spatial_dim;
+  const IndexT second_dof_count = mesh2.numberOfNodes() * spatial_dim;
+  const IndexT mesh2_dof_offset = meshes_share_dofs ? 0 : first_dof_count;
+  const IndexT num_planes = getNumActivePairs();
+  const IndexT size_row_sums = meshes_share_dofs ? axom::utilities::max( first_dof_count, second_dof_count )
+                                                 : first_dof_count + second_dof_count;
   const int allocator_id = getAllocatorId();
-  const RealT dt_in = dt > 0.0 ? dt : 0.0;
+  const RealT current_dt = dt > 0.0 ? dt : 0.0;
   const bool include_damping = ( m_enforcementOptions.penalty_options.constraint_type == KINEMATIC_AND_RATE ) ||
                                ( m_contactModel == VISCOUS_TANGENTIAL );
   const bool include_tangential_damping = ( m_contactModel == VISCOUS_TANGENTIAL );
 
   dt = dispatchExecutionMode( getExecutionMode(), [&]<ExecutionMode Exec>() {
-    return detail::computeCommonPlaneTimeStep<Exec>( getView(), calculator, dt_in, num_pairs, num_dofs, allocator_id,
-                                                     dim, include_damping, include_tangential_damping,
-                                                     second_dof_offset, parent_cfl_data );
+    return detail::computeCommonPlaneTimeStep<Exec>( getView(), calculator, current_dt, num_planes, size_row_sums,
+                                                     allocator_id, spatial_dim, include_damping,
+                                                     include_tangential_damping, mesh2_dof_offset, parent_cfl_data );
   } );
 }
 

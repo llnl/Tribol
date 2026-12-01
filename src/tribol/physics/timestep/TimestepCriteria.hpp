@@ -30,7 +30,7 @@ namespace tribol {
  */
 struct TimestepSettings {
   TimestepCriteria active_criteria{};                 ///< Active timestep criteria selected at runtime.
-  RealT pen_frac{ 0.3 };                              ///< Max allowable interpenetration fraction of element thickness.
+  RealT penetration_fraction{ 0.3 };                  ///< Max allowable interpenetration fraction of element thickness.
   RealT explicit_integrator_stability_factor{ 2.0 };  ///< Explicit integrator stability factor (2.0 for central diff).
   CommT communicator{ TRIBOL_COMM_WORLD };            ///< Communicator used for collective timestep reductions.
   bool use_mpi{ false };                              ///< True to perform MPI_Allreduce across communicator.
@@ -45,23 +45,23 @@ struct TimestepSettings {
 struct TimestepPointData {
   axom::primal::Point<RealT, 3> point1{};           ///< Physical point on geometry1.
   axom::primal::Point<RealT, 3> point2{};           ///< Physical point on geometry2.
-  axom::primal::Vector<RealT, 3> vel1{};            ///< Interpolated velocity at point1.
-  axom::primal::Vector<RealT, 3> vel2{};            ///< Interpolated velocity at point2.
-  axom::primal::Vector<RealT, 3> contact_normal{};  ///< Unit contact normal pointing from geometry1 toward geometry2.
+  axom::primal::Vector<RealT, 3> velocity1{};       ///< Interpolated velocity at point1.
+  axom::primal::Vector<RealT, 3> velocity2{};       ///< Interpolated velocity at point2.
+  axom::primal::Vector<RealT, 3> contact_normal{};  ///< Unit normal for which (point1 - point2) dot normal is the gap.
   RealT thickness1{ 0.0 };                          ///< Volume element thickness associated with geometry1.
   RealT thickness2{ 0.0 };                          ///< Volume element thickness associated with geometry2.
-  bool in_contact{ false };                         ///< True if the point is currently in compressive contact.
+  bool penalty_active{ false };                     ///< True if the penalty constraint is active, including zero gap.
 };
 
 /**
  * @brief Pair-level inputs for the pair-local spring-mass CFL criterion.
  */
 struct TimestepPairSpringMassData {
-  RealT inv_mass1{ 0.0 };          ///< Effective normal-direction inverse mass of geometry1's surface element.
-  RealT inv_mass2{ 0.0 };          ///< Effective normal-direction inverse mass of geometry2's surface element.
+  RealT inverse_mass1{ 0.0 };      ///< Effective normal-direction inverse mass of geometry1's surface element.
+  RealT inverse_mass2{ 0.0 };      ///< Effective normal-direction inverse mass of geometry2's surface element.
   RealT penalty_stiffness{ 0.0 };  ///< Effective normal penalty stiffness per unit overlap measure.
   RealT overlap_measure{ 0.0 };    ///< Active overlap length (2D) or area (3D).
-  bool in_contact{ false };        ///< True if the pair has active compressive contact.
+  bool penalty_active{ false };    ///< True if the pair has active compressive contact.
 };
 
 /**
@@ -86,11 +86,11 @@ struct TimestepNodalPenaltyPointData {
 namespace detail {
 
 /**
- * @brief Check whether a scalar inverse mass entry is finite and nonnegative.
- * @param value Inverse mass entry.
+ * @brief Check whether a scalar is finite and nonnegative.
+ * @param value Scalar to check.
  * @return True if value is nonnegative and finite.
  */
-TRIBOL_HOST_DEVICE inline bool isValidInverseMass( RealT value )
+TRIBOL_HOST_DEVICE inline bool isFiniteNonnegative( RealT value )
 {
   return value >= 0.0 && value == value && value <= axom::numeric_limits<RealT>::max();
 }
@@ -127,7 +127,7 @@ TRIBOL_HOST_DEVICE inline RealT computeSurfaceElementNormalInverseMass(
     RealT normal_inv_mass = 0.0;
     for ( int d = 0; d < spatial_dim; ++d ) {
       const RealT inv_m = mesh.getInverseMass( node_id, d );
-      if ( !detail::isValidInverseMass( inv_m ) ) {
+      if ( !detail::isFiniteNonnegative( inv_m ) ) {
         invalid_mass = true;
         return 0.0;
       }
@@ -144,46 +144,48 @@ TRIBOL_HOST_DEVICE inline RealT computeSurfaceElementNormalInverseMass(
 }
 
 /**
- * @brief Limit timestep when current interpenetration exceeds pen_frac * min(thickness1, thickness2).
+ * @brief Limit timestep when current interpenetration exceeds penetration_fraction * min(thickness1, thickness2).
  */
 struct CurrentGapTimestepCriterion {
   /**
    * @brief Evaluate the current-gap penetration criterion at one point using relative velocity along contact_normal.
    * @param point Geometric and kinematic state at the evaluation point.
-   * @param settings Timestep settings supplying pen_frac.
+   * @param settings Timestep settings supplying penetration_fraction.
    * @return Allowable timestep, or +infinity if this criterion does not vote.
    */
   TRIBOL_HOST_DEVICE static RealT evaluate( const TimestepPointData& point, const TimestepSettings& settings )
   {
     const RealT inf = axom::numeric_limits<RealT>::infinity();
-    if ( !point.in_contact ) {
+    if ( !point.penalty_active ) {
       return inf;
     }
 
-    const RealT closing_speed = -( point.vel1 - point.vel2 ).dot( point.contact_normal );
+    const RealT closing_speed = -( point.velocity1 - point.velocity2 ).dot( point.contact_normal );
     if ( closing_speed <= zero_div_tol ) {
       return inf;
     }
 
     const RealT gap = axom::primal::Vector<RealT, 3>( point.point2, point.point1 ).dot( point.contact_normal );
-    const RealT max_delta = settings.pen_frac * axom::utilities::min( point.thickness1, point.thickness2 );
-    if ( -gap <= max_delta ) {
+    const RealT max_penetration =
+        settings.penetration_fraction * axom::utilities::min( point.thickness1, point.thickness2 );
+    if ( -gap <= max_penetration ) {
       return inf;
     }
 
-    const RealT dt = max_delta / closing_speed;
+    const RealT dt = max_penetration / closing_speed;
     return dt > 0.0 ? dt : inf;
   }
 };
 
 /**
- * @brief Limit timestep when velocity-projected gap over current_dt exceeds pen_frac * min(thickness1, thickness2).
+ * @brief Limit timestep when velocity-projected gap over current_dt exceeds penetration_fraction * min(thickness1,
+ * thickness2).
  */
 struct VelocityProjectionTimestepCriterion {
   /**
    * @brief Evaluate the velocity-projection criterion at one point using relative velocity along contact_normal.
    * @param point Geometric and kinematic state at the evaluation point.
-   * @param settings Timestep settings supplying pen_frac.
+   * @param settings Timestep settings supplying penetration_fraction.
    * @param current_dt Incoming simulation timestep for velocity projection (<= 0 disables this criterion).
    * @return Allowable timestep, or +infinity if this criterion does not vote.
    */
@@ -195,19 +197,20 @@ struct VelocityProjectionTimestepCriterion {
       return inf;
     }
 
-    const RealT closing_speed = -( point.vel1 - point.vel2 ).dot( point.contact_normal );
+    const RealT closing_speed = -( point.velocity1 - point.velocity2 ).dot( point.contact_normal );
     if ( closing_speed <= zero_div_tol ) {
       return inf;
     }
 
     const RealT gap = axom::primal::Vector<RealT, 3>( point.point2, point.point1 ).dot( point.contact_normal );
     const RealT projected_gap = gap - current_dt * closing_speed;
-    const RealT max_delta = settings.pen_frac * axom::utilities::min( point.thickness1, point.thickness2 );
-    if ( -projected_gap <= max_delta ) {
+    const RealT max_penetration =
+        settings.penetration_fraction * axom::utilities::min( point.thickness1, point.thickness2 );
+    if ( -projected_gap <= max_penetration ) {
       return inf;
     }
 
-    const RealT dt = max_delta / closing_speed;
+    const RealT dt = max_penetration / closing_speed;
     return dt > 0.0 ? dt : inf;
   }
 };
@@ -216,7 +219,7 @@ struct VelocityProjectionTimestepCriterion {
  * @brief Pair-local spring-mass CFL criterion using surface-element effective normal inverse masses and overlap
  * measure.
  *
- * Computes dt = C_stab / sqrt(k_pen * A_overlap * (inv_mass1 + inv_mass2)).
+ * Computes dt = C_stab / sqrt(k_pen * A_overlap * (inverse_mass1 + inverse_mass2)).
  */
 struct PairSpringMassCflTimestepCriterion {
   /**
@@ -228,10 +231,10 @@ struct PairSpringMassCflTimestepCriterion {
   TRIBOL_HOST_DEVICE static RealT evaluate( const TimestepPairSpringMassData& pair, const TimestepSettings& settings )
   {
     const RealT inf = axom::numeric_limits<RealT>::infinity();
-    if ( !pair.in_contact || pair.penalty_stiffness <= 0.0 || pair.overlap_measure <= 0.0 ) {
+    if ( !pair.penalty_active || pair.penalty_stiffness <= 0.0 || pair.overlap_measure <= 0.0 ) {
       return inf;
     }
-    const RealT effective_inv_mass = pair.inv_mass1 + pair.inv_mass2;
+    const RealT effective_inv_mass = pair.inverse_mass1 + pair.inverse_mass2;
     if ( effective_inv_mass <= 0.0 ) {
       return inf;
     }
@@ -244,10 +247,9 @@ struct PairSpringMassCflTimestepCriterion {
 /**
  * @brief Assembled nodal penalty CFL criterion.
  *
- * accumulatePoint() accumulates Gershgorin row-sum bounds on M^{-1/2} K M^{-1/2} and M^{-1/2} C M^{-1/2} for
- * non-MFEM surface meshes. finalizeFromBounds() converts any conservative upper bounds on lambda_max(M^{-1} K) and
- * lambda_max(M^{-1} C) — from either surface Gershgorin row sums or parent-space Lanczos — into an explicit stability
- * timestep.
+ * accumulatePoint() sums absolute row contributions of the mass-scaled penalty and damping matrices on non-MFEM
+ * surface meshes. The largest row sums bound the largest eigenvalues. The timestep formula also accepts eigenvalue
+ * bounds or estimates from the assembled matrices on MFEM parent true DOFs.
  */
 struct NodalPenaltyCflTimestepCriterion {
   /**
@@ -279,7 +281,7 @@ struct NodalPenaltyCflTimestepCriterion {
         const RealT abs_basis = std::abs( point.basis_values[surface][basis_index] );
         for ( int d = 0; d < point.spatial_dim; ++d ) {
           const RealT inv_m = point.inverse_mass[surface][basis_index][d];
-          if ( !detail::isValidInverseMass( inv_m ) ) {
+          if ( !detail::isFiniteNonnegative( inv_m ) ) {
             tribol::atomicMax( &invalid_mass[0], 1 );
             return;
           }
@@ -332,19 +334,19 @@ struct NodalPenaltyCflTimestepCriterion {
   }
 
   /**
-   * @brief Compute the stability timestep from global normal-penalty and damping eigenvalue bounds.
-   * @param penalty_eigenvalue_bound Conservative upper bound on lambda_max(M^{-1} K).
-   * @param damping_bound Conservative upper bound on lambda_max(M^{-1} C).
+   * @brief Compute the timestep from the largest eigenvalues of the mass-scaled penalty and damping matrices.
+   * @param penalty_eigenvalue Largest eigenvalue of the mass-scaled penalty matrix, bounded or estimated.
+   * @param damping_eigenvalue Largest eigenvalue of the mass-scaled damping matrix, bounded or estimated.
    * @param settings Timestep settings supplying explicit_integrator_stability_factor.
-   * @return Allowable timestep, or +infinity when the damped frequency bound is zero.
+   * @return Timestep, or +infinity when both eigenvalues are zero.
    */
-  TRIBOL_HOST_DEVICE static RealT finalizeFromBounds( RealT penalty_eigenvalue_bound, RealT damping_bound,
-                                                      const TimestepSettings& settings )
+  TRIBOL_HOST_DEVICE static RealT timestepFromEigenvalues( RealT penalty_eigenvalue, RealT damping_eigenvalue,
+                                                           const TimestepSettings& settings )
   {
-    const RealT damped_frequency_bound =
-        std::sqrt( penalty_eigenvalue_bound + 0.25 * damping_bound * damping_bound ) + 0.5 * damping_bound;
-    return damped_frequency_bound > 0.0 ? settings.explicit_integrator_stability_factor / damped_frequency_bound
-                                        : axom::numeric_limits<RealT>::infinity();
+    const RealT half_damping = 0.5 * damping_eigenvalue;
+    const RealT frequency = std::hypot( std::sqrt( penalty_eigenvalue ), half_damping ) + half_damping;
+    return frequency > 0.0 ? settings.explicit_integrator_stability_factor / frequency
+                           : axom::numeric_limits<RealT>::infinity();
   }
 };
 

@@ -879,6 +879,25 @@ TEST_F( CommonPlaneTest, cfl_nodal_penalty_only_without_velocity )
   // dt_cfl = 2.0 / sqrt(0.5) = 2 * sqrt(2).
   EXPECT_NEAR( parameters.dt, 2.0 / std::sqrt( 0.5 ), 1.0e-10 );
 
+  // An empty mortar scheme executes without a timestep criterion. Its input timestep must not cap the
+  // Common Plane limit, which is greater than the input.
+  constexpr tribol::IndexT no_vote_scheme = 1;
+  constexpr tribol::IndexT empty_mesh1 = 2;
+  constexpr tribol::IndexT empty_mesh2 = 3;
+  for ( const auto mesh_id : { empty_mesh1, empty_mesh2 } ) {
+    tribol::registerMesh( mesh_id, 0, 0, nullptr, tribol::QUAD, tribol::LINEAR_LAGRANGE, nullptr, nullptr, nullptr );
+  }
+  tribol::registerCouplingScheme( no_vote_scheme, empty_mesh1, empty_mesh2, tribol::SURFACE_TO_SURFACE, tribol::NO_CASE,
+                                  tribol::MORTAR_WEIGHTS, tribol::FRICTIONLESS, tribol::NULL_ENFORCEMENT,
+                                  tribol::BINNING_GRID, tribol::ExecutionMode::Sequential );
+  tribol::setLagrangeMultiplierOptions( no_vote_scheme, tribol::ImplicitEvalMode::MORTAR_WEIGHTS_EVAL,
+                                        tribol::SparseMode::MFEM_LINKED_LIST );
+  tribol::enableTimestepVote( no_vote_scheme, true );
+  ASSERT_TRUE( tribol::CouplingSchemeManager::getInstance().at( no_vote_scheme ).isValidCouplingScheme() );
+  RealT mixed_scheme_dt = 0.5;
+  EXPECT_EQ( tribol::update( 2, 0.0, mixed_scheme_dt ), 0 );
+  EXPECT_NEAR( mixed_scheme_dt, 2.0 / std::sqrt( 0.5 ), 1.0e-10 );
+
   tribol::finalize();
 }
 

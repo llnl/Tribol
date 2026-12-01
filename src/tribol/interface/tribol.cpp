@@ -5,6 +5,7 @@
 
 #include "tribol.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include "axom/slic/interface/slic.hpp"
@@ -20,6 +21,7 @@
 #endif
 
 #include "tribol/physics/Physics.hpp"
+#include "tribol/physics/timestep/TimestepCalculator.hpp"
 #include "tribol/integ/QuadratureRuleGeneratorFactory.hpp"
 
 #include "tribol/search/InterfacePairFinder.hpp"
@@ -597,18 +599,17 @@ void registerNodalInverseMass( IndexT mesh_id, const RealT* inverse_mass_x, cons
 {
   auto mesh = MeshManager::getInstance().findData( mesh_id );
 
-  SLIC_ERROR_ROOT_IF( !mesh, "tribol::registerNodalInverseMass(): no mesh with id " << mesh_id << " exists." );
-
-  mesh->getNodalFields().m_is_inverse_mass_set = true;
+  if ( !mesh ) {
+    SLIC_ERROR_ROOT( "tribol::registerNodalInverseMass(): no mesh with id " << mesh_id << " exists." );
+    return;
+  }
 
   if ( mesh->numberOfNodes() > 0 && ( inverse_mass_x == nullptr || inverse_mass_y == nullptr ) ) {
-    mesh->getNodalFields().m_is_inverse_mass_set = false;
     SLIC_ERROR_ROOT( "tribol::registerNodalInverseMass(): x and y inverse mass pointers must be non-null." );
     return;
   }
 
   if ( mesh->numberOfNodes() > 0 && mesh->spatialDim() == 3 && inverse_mass_z == nullptr ) {
-    mesh->getNodalFields().m_is_inverse_mass_set = false;
     SLIC_ERROR_ROOT( "tribol::registerNodalInverseMass(): z inverse mass pointer must be non-null for a 3D mesh." );
     return;
   }
@@ -1010,10 +1011,10 @@ void setInterfacePairs( IndexT cs_id, IndexT numPairs, IndexT const* const pairI
 //------------------------------------------------------------------------------
 int update( int cycle, RealT t, RealT& dt )
 {
-  bool err_cs = false;
-  const RealT dt_in = dt;
-  bool any_voting_scheme = false;
-  RealT min_dt_vote = std::numeric_limits<RealT>::infinity();
+  bool update_failed = false;
+  const RealT current_dt = dt;
+  bool voting_enabled = false;
+  RealT timestep_vote = std::numeric_limits<RealT>::infinity();
 
   /////////////////////////////////////////////////////////////////////////
   //                                                                     //
@@ -1026,10 +1027,20 @@ int update( int cycle, RealT t, RealT& dt )
   /////////////////////////////////////////////////////////////////////////
   for ( auto& cs_pair : CouplingSchemeManager::getInstance() ) {
     auto& cs = cs_pair.second;
+    const bool scheme_voting_enabled = cs.getParameters().enable_timestep_vote;
+    voting_enabled = voting_enabled || scheme_voting_enabled;
 
-    // initialize and check for valid coupling scheme. If not valid, the coupling
-    // scheme will not be valid across all ranks and we will skip this coupling scheme
-    if ( !cs.init() ) {
+    int invalid_scheme = cs.init() ? 0 : 1;
+#ifdef TRIBOL_USE_MPI
+    if ( scheme_voting_enabled && cs.getContactMethod() == COMMON_PLANE ) {
+      // Ranks with invalid local mesh registrations must agree to skip the vote before any rank enters its reductions.
+      const auto timestep_settings = detail::makeTimestepSettings( cs );
+      if ( timestep_settings.use_mpi ) {
+        MPI_Allreduce( MPI_IN_PLACE, &invalid_scheme, 1, MPI_INT, MPI_MAX, timestep_settings.communicator );
+      }
+    }
+#endif
+    if ( invalid_scheme ) {
       SLIC_WARNING_ROOT( "tribol::update(): skipping invalid CouplingScheme " << cs_pair.first
                                                                               << ". Please see warnings." );
       continue;
@@ -1041,27 +1052,21 @@ int update( int cycle, RealT t, RealT& dt )
 
     // apply the coupling scheme. Note, there are appropriate guards against zero
     // element meshes, or null-mesh coupling schemes
-    RealT cs_dt = dt_in;
-    err_cs = cs.apply( cycle, t, cs_dt );
-
-    if ( cs.getParameters().enable_timestep_vote ) {
-      any_voting_scheme = true;
-      if ( cs_dt < min_dt_vote ) {
-        min_dt_vote = cs_dt;
-      }
-    }
-
-    if ( err_cs != 0 ) {
+    RealT scheme_timestep = current_dt;
+    if ( cs.apply( cycle, t, scheme_timestep ) != 0 ) {
+      update_failed = true;
       SLIC_WARNING( "tribol::update(): coupling scheme " << cs_pair.first << " returned with an error." );
+    } else if ( scheme_voting_enabled ) {
+      timestep_vote = std::min( timestep_vote, scheme_timestep );
     }
 
   }  // end of coupling scheme loop
 
-  if ( any_voting_scheme ) {
-    dt = min_dt_vote;
+  if ( voting_enabled ) {
+    dt = timestep_vote;
   }
 
-  return err_cs;
+  return update_failed ? 1 : 0;
 
 }  // end update()
 

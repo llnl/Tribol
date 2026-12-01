@@ -78,13 +78,13 @@ struct CommonPlanePenaltyTraction {
       const PairGeometryData<Geometry1, Geometry2>& TRIBOL_UNUSED_PARAM( pair_geometry_data ) ) const
   {
     static_assert( Geometry1::spatial_dim == Geometry2::spatial_dim );
-    const RealT scalar_gap = gap.computeGap( point1, point2, normal );
-    if ( scalar_gap > 0.0 ) {
+    const RealT point_gap = gap.computeGap( point1, point2, normal );
+    if ( point_gap > 0.0 ) {
       return {};
     }
     QuadraturePointValue<MdArray<RealT, Geometry1::spatial_dim>> result;
     result.active = true;
-    const RealT pressure = penalty * scalar_gap;
+    const RealT pressure = penalty * point_gap;
     for ( IndexT d = 0; d < Geometry1::spatial_dim; ++d ) {
       result.value[d] = pressure * normal[d];
     }
@@ -95,8 +95,8 @@ struct CommonPlanePenaltyTraction {
    * @brief Compute the contact normal, contact activation, and penalty stiffness at one quadrature point for
    * TimestepCalculator::compute().
    *
-   * Unlike computeTractionAtQuadraturePoint(), separated points (scalar_gap > 0) still return valid = true with
-   * in_contact = false so the velocity-projection criterion can limit dt before approaching surfaces interpenetrate.
+   * A separated point has valid geometry and an inactive penalty constraint. Its relative velocity can still limit
+   * the timestep if the projected gap would exceed the allowed penetration.
    *
    * @tparam Geometry1 First surface-element geometry type.
    * @tparam Geometry2 Second surface-element geometry type.
@@ -118,9 +118,9 @@ struct CommonPlanePenaltyTraction {
   {
     static_assert( Geometry1::spatial_dim == Geometry2::spatial_dim );
     QuadraturePointTimestepData qp_data;
-    const RealT scalar_gap = gap.computeGap( point1, point2, normal );
+    const RealT point_gap = gap.computeGap( point1, point2, normal );
     qp_data.valid = true;
-    qp_data.in_contact = scalar_gap <= 0.0;
+    qp_data.penalty_active = point_gap <= 0.0;
     qp_data.penalty_stiffness = penalty;
     for ( IndexT d = 0; d < Geometry1::spatial_dim; ++d ) {
       qp_data.contact_normal[d] = normal[d];
@@ -191,8 +191,7 @@ class CommonPlaneFormulation final : public ContactFormulation {
       } else {
         result.time_step = TimestepCalculator( *timestep_settings_ )
                                .template compute<Exec>( pairs, mesh1, mesh2, pair_integral_, inputs.dt,
-                                                        parent_cfl_data_ ? &*parent_cfl_data_ : nullptr,
-                                                        inputs.cfl_initial_vector, &result.cfl_eigenvector );
+                                                        parent_cfl_data_ ? &*parent_cfl_data_ : nullptr );
       }
     }
     return result;
