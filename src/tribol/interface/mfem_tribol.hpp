@@ -106,6 +106,8 @@ void setMfemUseCommonPlaneFormulation( IndexT cs_id, bool enabled, bool compute_
  *
  * @param [in] cs_id The ID of the coupling scheme
  * @param [in] lor_factor The refinement factor of the LOR mesh
+ * @note If changing the refinement factor after registration of element material modulus, update the modulus
+ * on the new LOR mesh before calling updateMfemParallelDecomposition().
  */
 void setMfemLORFactor( IndexT cs_id, int lor_factor );
 
@@ -256,8 +258,9 @@ void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v );
 /**
  * @brief Registers component-wise inverse diagonal mass on an MFEM coupling scheme.
  *
- * The field must use the parent coordinate vector finite-element space. Zero entries represent constrained velocity
- * degrees of freedom with infinite effective mass.
+ * The field must use the parent coordinate finite-element space and remain alive while registered. Zero entries
+ * represent constrained degrees of freedom with infinite effective mass. Call updateMfemParallelDecomposition()
+ * after registering the field before requesting a pair spring-mass vote.
  *
  * @pre Coupling scheme cs_id must be registered using registerMfemCouplingScheme().
  * @param [in] cs_id The ID of the coupling scheme with the MFEM mesh
@@ -266,10 +269,12 @@ void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v );
 void registerMfemInverseMass( IndexT cs_id, const mfem::ParGridFunction& inverse_mass );
 
 /**
- * @brief Registers a parent-space inverse mass operator on an MFEM coupling scheme for nodal penalty CFL estimation.
+ * @brief Register an inverse mass operator on MFEM parent displacement true DOFs for nodal penalty CFL estimation.
  *
- * The operator must act on parent displacement true DOFs (symmetric positive semi-definite, zeroing constrained DOFs).
- * It is not owned by Tribol and must remain alive while nodal_penalty_cfl is evaluated.
+ * Register a symmetric positive semidefinite operator on every rank, with zero action on constrained true DOFs.
+ * Tribol references the operator, which must remain alive while registered. The Lanczos estimate depends on the
+ * accuracy of the inverse mass action and can underestimate the largest eigenvalue. Pair spring-mass voting requires
+ * a diagonal inverse mass field.
  *
  * @pre Coupling scheme cs_id must be registered using registerMfemCouplingScheme().
  * @param [in] cs_id The ID of the coupling scheme with the MFEM mesh

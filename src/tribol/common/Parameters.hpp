@@ -481,8 +481,9 @@ struct EnforcementOptions {
 struct TimestepCriteria {
   bool current_gap = true;            ///< Limit timestep when current interpenetration exceeds pen_frac * thickness.
   bool velocity_projection = true;    ///< Limit timestep when velocity-projected gap exceeds pen_frac * thickness.
-  bool nodal_penalty_cfl = true;      ///< Assembled nodal penalty CFL bound on M^{-1} K (and damping).
+  bool nodal_penalty_cfl = true;      ///< Limit the timestep using the assembled penalty and damping matrices.
   bool pair_spring_mass_cfl = false;  ///< Pair-local spring-mass CFL from surface-element inverse masses and overlap.
+  bool estimate_nodal_penalty_cfl = false;  ///< Use Lanczos also with a diagonal inverse mass on MFEM parent true DOFs.
 
   /** @brief Return true if at least one timestep criterion is enabled. */
   TRIBOL_HOST_DEVICE constexpr bool anyEnabled() const
@@ -503,7 +504,8 @@ struct TimestepCriteria {
   TRIBOL_HOST_DEVICE constexpr bool operator==( const TimestepCriteria& other ) const
   {
     return current_gap == other.current_gap && velocity_projection == other.velocity_projection &&
-           nodal_penalty_cfl == other.nodal_penalty_cfl && pair_spring_mass_cfl == other.pair_spring_mass_cfl;
+           nodal_penalty_cfl == other.nodal_penalty_cfl && pair_spring_mass_cfl == other.pair_spring_mass_cfl &&
+           estimate_nodal_penalty_cfl == other.estimate_nodal_penalty_cfl;
   }
 };
 

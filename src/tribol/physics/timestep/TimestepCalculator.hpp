@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
@@ -53,7 +52,7 @@ TimestepSettings makeTimestepSettings( CouplingScheme& scheme );
 /** @brief MFEM data needed to calculate a nodal penalty CFL limit on parent true DOFs. */
 struct MfemParentPenaltyCflData {
   const MfemMeshData& mesh_data;          ///< Supplies the registered parent inverse mass and Redecomp element maps.
-  const MfemJacobianData& transfer_data;  ///< Transfers the frozen penalty matrix to the parent true DOFs.
+  const MfemJacobianData& transfer_data;  ///< Transfers the penalty matrix to parent true DOFs.
 };
 
 /**
@@ -63,26 +62,20 @@ struct MfemParentPenaltyCflData {
  */
 MfemParentPenaltyCflData prepareMfemParentPenaltyCfl( CouplingScheme& scheme );
 
-/** @brief Result of estimating the largest eigenvalue of M^{-1} K on parent true DOFs. */
-struct ParentPenaltyEigenvalueResult {
-  RealT eigenvalue{ 0.0 };   ///< Upper bound on lambda_max(M^{-1} K) from K-inner-product Lanczos.
-  mfem::Vector eigenvector;  ///< Converged dominant eigenvector on parent true DOFs (empty when eigenvalue == 0).
-};
-
 /**
- * @brief Estimate the largest eigenvalue of M^{-1} K on parent true DOFs via K-inner-product Lanczos.
+ * @brief Bound or estimate the largest eigenvalue of M^{-1} A on parent true DOFs.
  *
- * Supports both a registered diagonal inverse mass ParGridFunction and a general symmetric positive semi-definite
- * mfem::Operator applying M^{-1} (e.g., consistent mass inversion).
+ * Diagonal inverse mass uses a conservative bound unless Lanczos is requested. A general inverse mass operator
+ * always uses Lanczos with the inner product defined by A.
  *
- * @param contact_matrix Signed symmetric positive semi-definite penalty or damping matrix on parent true DOFs.
+ * @param contact_matrix Symmetric positive semidefinite penalty or damping matrix on parent true DOFs.
  * @param mesh_data Supplies either parent inverse diagonal mass or a parent inverse mass operator.
- * @param initial_vector Optional initial eigenvector guess on parent true DOFs to warm-start Lanczos.
- * @return Eigenvalue estimate and converged eigenvector (eigenvalue 0 for a zero operator), or std::nullopt on error.
+ * @param estimate_diagonal_mass True to use Lanczos with diagonal inverse mass as well.
+ * @return Bound or estimate, with zero for a zero operator, or std::nullopt after reporting invalid data or
+ * failure to converge. The estimate can miss the largest eigenvalue.
  */
-std::optional<ParentPenaltyEigenvalueResult> computeParentPenaltyEigenvalue(
-    const mfem::HypreParMatrix& contact_matrix, const MfemMeshData& mesh_data,
-    std::optional<std::reference_wrapper<const mfem::Vector>> initial_vector = std::nullopt );
+std::optional<RealT> computeParentCflEigenvalue( const mfem::HypreParMatrix& contact_matrix,
+                                                 const MfemMeshData& mesh_data, bool estimate_diagonal_mass );
 #else
 struct MfemParentPenaltyCflData;
 #endif
@@ -94,13 +87,13 @@ struct MfemParentPenaltyCflData;
  */
 struct QuadraturePointTimestepData {
   bool valid{ false };                              ///< True when local normals and orientation are usable.
-  bool in_contact{ false };                         ///< True when the point is actively in contact.
-  axom::primal::Vector<RealT, 3> contact_normal{};  ///< Contact unit normal pointing from geometry1 toward geometry2.
+  bool penalty_active{ false };                     ///< True when the point is actively in contact.
+  axom::primal::Vector<RealT, 3> contact_normal{};  ///< Unit normal for which (point1 - point2) dot normal is the gap.
   RealT penalty_stiffness{ 0.0 };                   ///< Normal penalty stiffness per unit overlap measure.
 };
 
 /**
- * @brief Composable timestep calculator dispatching active criteria selected in TimestepSettings.
+ * @brief Find the smallest allowable timestep from the enabled criteria.
  */
 class TimestepCalculator {
  public:
@@ -166,17 +159,18 @@ class TimestepCalculator {
   }
 
   /**
-   * @brief Finalize the nodal penalty CFL stability timestep from global normal-penalty and damping eigenvalue bounds.
-   * @param penalty_eigenvalue_bound Conservative upper bound on lambda_max(M^{-1} K).
-   * @param damping_bound Conservative upper bound on lambda_max(M^{-1} C).
-   * @return Allowable timestep, or +infinity if nodal_penalty_cfl is disabled or both bounds are zero.
+   * @brief Find the nodal penalty CFL timestep from the global penalty and damping eigenvalues.
+   * @param penalty_eigenvalue Bound or estimate of the largest eigenvalue for penalty contact.
+   * @param damping_eigenvalue Bound or estimate of the largest eigenvalue for damping.
+   * @return Timestep, or +infinity if nodal_penalty_cfl is disabled or both eigenvalues are zero.
    */
-  TRIBOL_HOST_DEVICE RealT finalizeNodalPenaltyCfl( RealT penalty_eigenvalue_bound, RealT damping_bound ) const
+  TRIBOL_HOST_DEVICE RealT finalizeNodalPenaltyCfl( RealT penalty_eigenvalue, RealT damping_eigenvalue ) const
   {
     if ( !settings_.active_criteria.nodal_penalty_cfl ) {
       return axom::numeric_limits<RealT>::infinity();
     }
-    return NodalPenaltyCflTimestepCriterion::finalizeFromBounds( penalty_eigenvalue_bound, damping_bound, settings_ );
+    return NodalPenaltyCflTimestepCriterion::timestepFromEigenvalues( penalty_eigenvalue, damping_eigenvalue,
+                                                                      settings_ );
   }
 
   /**
@@ -271,7 +265,7 @@ class TimestepCalculator {
         error += " ";
       }
       error +=
-          "pair_spring_mass_cfl is not supported on MFEM LOR meshes because LOR sub-elements do not preserve "
+          "pair_spring_mass_cfl is not supported on MFEM LOR meshes because LOR elements do not preserve "
           "parent face overlap and mass scaling. Use nodal_penalty_cfl (computed on parent true DOFs) or disable "
           "pair_spring_mass_cfl via setTimestepCriteria().";
     }
@@ -356,9 +350,7 @@ class TimestepCalculator {
    * @param pair_integral Configured pair traction integral supplying the rule generator and traction function.
    * @param current_dt Optional incoming simulation timestep used by velocity-projection voting.
    * @param parent_cfl_data MFEM transfer and parent mass data required when nodal_penalty_cfl is enabled.
-   * @param initial_vector Optional initial eigenvector guess on parent true DOFs to warm-start Lanczos (Redecomp).
-   * @param cfl_eigenvector Optional output receiving the converged dominant eigenvector on parent true DOFs (Redecomp).
-   * @return Unclamped global allowable timestep, or std::nullopt when no active criterion votes or inputs are invalid.
+   * @return Global allowable timestep, or std::nullopt if no criterion votes or an error was reported.
    */
   template <ExecutionMode Exec, PairRuleGenerator RuleGenerator, PairTractionFunction<RuleGenerator> TractionFunction,
             FiniteElementBasis Basis1, FiniteElementBasis Basis2>
@@ -366,24 +358,18 @@ class TimestepCalculator {
       const ArrayT<InterfacePair>& pairs, const MeshData::Viewer& mesh1, const MeshData::Viewer& mesh2,
       const PairTractionIntegral<RuleGenerator, TractionFunction, Basis1, Basis2>& pair_integral,
       std::optional<RealT> current_dt = std::nullopt,
-      [[maybe_unused]] const detail::MfemParentPenaltyCflData* parent_cfl_data = nullptr
-#ifdef BUILD_REDECOMP
-      ,
-      std::optional<std::reference_wrapper<const mfem::Vector>> initial_vector = std::nullopt,
-      std::optional<mfem::Vector>* cfl_eigenvector = nullptr
-#endif
-  ) const
+      [[maybe_unused]] const detail::MfemParentPenaltyCflData* parent_cfl_data = nullptr ) const
   {
     if ( !settings_.active_criteria.anyEnabled() ) {
-      return std::nullopt;
+      return {};
     }
 
     const bool use_parent_penalty_cfl = settings_.active_criteria.nodal_penalty_cfl;
     if ( use_parent_penalty_cfl && !validateParentPenaltyCflData( parent_cfl_data ) ) {
-      return std::nullopt;
+      return {};
     }
     if ( !validateRequiredFields( mesh1, mesh2, use_parent_penalty_cfl ) ) {
-      return std::nullopt;
+      return {};
     }
 
     using Geometry1 = typename RuleGenerator::Geometry1;
@@ -433,25 +419,25 @@ class TimestepCalculator {
       const Geometry1 geometry1( coords1.view() );
       const Geometry2 geometry2( coords2.view() );
 
-      const auto points = rule_generator.generate( geometry1, geometry2 );
+      const auto rule = rule_generator.generate( geometry1, geometry2 );
 #ifdef BUILD_REDECOMP
       if ( use_parent_penalty_cfl ) {
         pair_penalty_matrix_view[pair_index] = PairPenaltyMatrix{};
       }
 #endif
-      if ( points.metadata.status != QuadratureStatus::Success || points.metadata.num_required_points == 0 ) {
+      if ( rule.metadata.status != QuadratureStatus::Success || rule.metadata.num_required_points == 0 ) {
         return;
       }
 
       const auto pair_geometry_data = traction_function.computePairGeometryData( geometry1, geometry2 );
 
-      RealT vels1[size_basis1 * spatial_dim]{};
-      RealT vels2[size_basis2 * spatial_dim]{};
+      MdArray<RealT, size_basis1, spatial_dim> nodal_velocity1{};
+      MdArray<RealT, size_basis2, spatial_dim> nodal_velocity2{};
       RealT thickness1 = 0.0;
       RealT thickness2 = 0.0;
       if ( criteria.requiresVelocity() ) {
-        mesh1.getFaceVelocities( elem1, vels1 );
-        mesh2.getFaceVelocities( elem2, vels2 );
+        mesh1.getFaceVelocities( elem1, nodal_velocity1.data() );
+        mesh2.getFaceVelocities( elem2, nodal_velocity2.data() );
         thickness1 = mesh1.getElementData().m_thickness[elem1];
         thickness2 = mesh2.getElementData().m_thickness[elem2];
       }
@@ -460,45 +446,38 @@ class TimestepCalculator {
       RealT weighted_penalty_stiffness = 0.0;
       axom::primal::Vector<RealT, 3> weighted_normal{};
 
-      for ( IndexT point = 0; point < points.metadata.num_required_points; ++point ) {
-        const MdSpan<const RealT, Geometry1::parametric_dim> parametric_coords1{
-            &points.geom1_parametric_coords( point, 0 ), Geometry1::parametric_dim };
-        const MdSpan<const RealT, Geometry2::parametric_dim> parametric_coords2{
-            &points.geom2_parametric_coords( point, 0 ), Geometry2::parametric_dim };
-
-        const auto point1 = geometry1.position( parametric_coords1 );
-        const auto point2 = geometry2.position( parametric_coords2 );
-        const QuadraturePointTimestepData qp_data = traction_function.computeTimestepDataAtQuadraturePoint(
-            point1, point2, parametric_coords1, parametric_coords2, pair_geometry_data );
-        if ( !qp_data.valid ) {
+      for ( IndexT point_index = 0; point_index < rule.metadata.num_required_points; ++point_index ) {
+        const auto point = detail::readPairedQuadraturePoint( geometry1, geometry2, rule, point_index );
+        const auto point_contact = traction_function.computeTimestepDataAtQuadraturePoint(
+            point.point1, point.point2, point.parametric_coords1, point.parametric_coords2, point.normal,
+            pair_geometry_data );
+        if ( !point_contact.valid ) {
           continue;
         }
 
-        MdArray<RealT, size_basis1> basis1{};
-        MdArray<RealT, size_basis2> basis2{};
-        Basis1::eval( parametric_coords1, basis1.view() );
-        Basis2::eval( parametric_coords2, basis2.view() );
+        const auto basis_values1 = detail::evaluateQuadraturePointBasis<Basis1>( point.parametric_coords1 );
+        const auto basis_values2 = detail::evaluateQuadraturePointBasis<Basis2>( point.parametric_coords2 );
 
         if ( criteria.requiresVelocity() ) {
           TimestepPointData point_data;
-          point_data.contact_normal = qp_data.contact_normal;
+          point_data.contact_normal = point_contact.contact_normal;
           for ( int d = 0; d < spatial_dim; ++d ) {
-            point_data.point1[d] = point1[d];
-            point_data.point2[d] = point2[d];
+            point_data.point1[d] = point.point1[d];
+            point_data.point2[d] = point.point2[d];
             RealT vel1_d = 0.0;
             for ( IndexT basis_index = 0; basis_index < size_basis1; ++basis_index ) {
-              vel1_d += basis1[basis_index] * vels1[basis_index * spatial_dim + d];
+              vel1_d += basis_values1[basis_index] * nodal_velocity1( basis_index, d );
             }
             RealT vel2_d = 0.0;
             for ( IndexT basis_index = 0; basis_index < size_basis2; ++basis_index ) {
-              vel2_d += basis2[basis_index] * vels2[basis_index * spatial_dim + d];
+              vel2_d += basis_values2[basis_index] * nodal_velocity2( basis_index, d );
             }
-            point_data.vel1[d] = vel1_d;
-            point_data.vel2[d] = vel2_d;
+            point_data.velocity1[d] = vel1_d;
+            point_data.velocity2[d] = vel2_d;
           }
           point_data.thickness1 = thickness1;
           point_data.thickness2 = thickness2;
-          point_data.in_contact = qp_data.in_contact;
+          point_data.penalty_active = point_contact.penalty_active;
 
           const RealT dt_point = calculator.evaluatePenetrationCriteria( point_data, dt_in );
           if ( std::isfinite( dt_point ) && dt_point > 0.0 ) {
@@ -506,28 +485,32 @@ class TimestepCalculator {
           }
         }
 
-        if ( qp_data.in_contact && points.weights[point] > 0.0 ) {
-          active_overlap_measure += points.weights[point];
-          weighted_penalty_stiffness += points.weights[point] * qp_data.penalty_stiffness;
-          weighted_normal += points.weights[point] * qp_data.contact_normal;
+        if ( point_contact.penalty_active && rule.weights[point_index] > 0.0 ) {
+          const RealT weight = rule.weights[point_index];
+          if ( criteria.pair_spring_mass_cfl ) {
+            active_overlap_measure += weight;
+            weighted_penalty_stiffness += weight * point_contact.penalty_stiffness;
+            weighted_normal += weight * point_contact.contact_normal;
+          }
 #ifdef BUILD_REDECOMP
           if ( use_parent_penalty_cfl ) {
-            // Keep the gap coefficients signed so the MFEM transfer can combine contributions to each parent DOF.
+            // Hold the normal, basis values, and physical weight fixed. The signed row maps a displacement
+            // increment in geometry1-then-geometry2 order to a change in the geometric gap.
             MdArray<RealT, size_pair_dofs> gap_row{};
             for ( IndexT d = 0; d < spatial_dim; ++d ) {
               for ( IndexT basis_index = 0; basis_index < size_basis1; ++basis_index ) {
-                gap_row[basis_index * spatial_dim + d] = basis1[basis_index] * qp_data.contact_normal[d];
+                gap_row[basis_index * spatial_dim + d] = basis_values1[basis_index] * point_contact.contact_normal[d];
               }
               for ( IndexT basis_index = 0; basis_index < size_basis2; ++basis_index ) {
                 gap_row[size_geom1_dofs + basis_index * spatial_dim + d] =
-                    -basis2[basis_index] * qp_data.contact_normal[d];
+                    -basis_values2[basis_index] * point_contact.contact_normal[d];
               }
             }
             auto& penalty_matrix = pair_penalty_matrix_view[pair_index];
-            const RealT weighted_stiffness = points.weights[point] * qp_data.penalty_stiffness;
+            const RealT weighted_penalty = weight * point_contact.penalty_stiffness;
             for ( IndexT row = 0; row < size_pair_dofs; ++row ) {
               for ( IndexT column = 0; column < size_pair_dofs; ++column ) {
-                penalty_matrix( row, column ) += weighted_stiffness * gap_row[row] * gap_row[column];
+                penalty_matrix( row, column ) += weighted_penalty * gap_row[row] * gap_row[column];
               }
             }
           }
@@ -541,16 +524,16 @@ class TimestepCalculator {
           weighted_normal /= std::sqrt( norm_sq );
           bool local_invalid_mass = false;
           TimestepPairSpringMassData pair_data;
-          pair_data.inv_mass1 =
+          pair_data.inverse_mass1 =
               computeSurfaceElementNormalInverseMass( mesh1, elem1, weighted_normal, spatial_dim, local_invalid_mass );
-          pair_data.inv_mass2 =
+          pair_data.inverse_mass2 =
               computeSurfaceElementNormalInverseMass( mesh2, elem2, weighted_normal, spatial_dim, local_invalid_mass );
           if ( local_invalid_mass ) {
             tribol::atomicMax( &invalid_pair_mass[0], 1 );
           } else {
             pair_data.penalty_stiffness = weighted_penalty_stiffness / active_overlap_measure;
             pair_data.overlap_measure = active_overlap_measure;
-            pair_data.in_contact = true;
+            pair_data.penalty_active = true;
             const RealT dt_pair = calculator.evaluatePairSpringMassCfl( pair_data );
             if ( std::isfinite( dt_pair ) && dt_pair > 0.0 ) {
               min_dt.min( dt_pair );
@@ -572,12 +555,12 @@ class TimestepCalculator {
 #endif
 
     if ( !validateSurfaceCflData( false, global_invalid_pair_mass != 0 ) ) {
-      return std::nullopt;
+      return {};
     }
 
 #ifdef BUILD_REDECOMP
     if ( use_parent_penalty_cfl ) {
-      // The same two-sided transfer as the residual Jacobian gives T^T K_LOR T on parent true DOFs.
+      // Transfer both matrix axes to parent true DOFs, including through LOR when the scheme uses it.
       auto assembler = detail::makeResidualJacobianAssembler(
           parent_cfl_data->mesh_data, parent_cfl_data->transfer_data, mesh1, mesh2, num_pairs, allocator_id );
       assembler.template addPairs<Exec, size_geom1_dofs, size_geom2_dofs, 4>(
@@ -585,15 +568,12 @@ class TimestepCalculator {
             return pair_penalty_matrix_view[pair_index]( row, column );
           } );
       const auto penalty_matrix = assembler.assemble();
-      auto eig =
-          detail::computeParentPenaltyEigenvalue( penalty_matrix.get(), parent_cfl_data->mesh_data, initial_vector );
-      if ( !eig ) {
+      const auto eigenvalue = detail::computeParentCflEigenvalue( penalty_matrix.get(), parent_cfl_data->mesh_data,
+                                                                  criteria.estimate_nodal_penalty_cfl );
+      if ( !eigenvalue ) {
         return std::nullopt;
       }
-      if ( cfl_eigenvector && eig->eigenvector.Size() > 0 ) {
-        cfl_eigenvector->emplace( std::move( eig->eigenvector ) );
-      }
-      const RealT nodal_penalty_dt = finalizeNodalPenaltyCfl( eig->eigenvalue, 0.0 );
+      const RealT nodal_penalty_dt = finalizeNodalPenaltyCfl( *eigenvalue, 0.0 );
       if ( std::isfinite( nodal_penalty_dt ) && nodal_penalty_dt > 0.0 ) {
         global_dt = std::min( global_dt, nodal_penalty_dt );
       }

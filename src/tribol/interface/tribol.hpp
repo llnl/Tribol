@@ -183,14 +183,15 @@ void enableQuadratureSubdivision( IndexT cs_id, bool enabled,
  * @brief Select which allowable-timestep criteria are active when timestep voting is enabled.
  * @param cs_id Registered coupling scheme ID.
  * @param criteria Struct of boolean flags selecting active criteria.
+ * @note Use the same criteria on every MPI rank in the coupling scheme.
  */
 void setTimestepCriteria( IndexT cs_id, TimestepCriteria criteria );
 
 /**
  * @brief Set the dimensionless stability factor for explicit penalty CFL timestep criteria.
  *
- * Tribol divides this factor by the conservative contact frequency bound. For central difference, the default
- * undamped stability factor is 2.0.
+ * Tribol divides this factor by the calculated contact frequency. The nodal penalty criterion holds the overlap
+ * geometry fixed. For central difference, the default undamped stability factor is 2.0.
  *
  * @param cs_id Registered coupling scheme ID.
  * @param stability_factor Positive finite dimensionless explicit-integrator stability factor.
@@ -372,7 +373,8 @@ void registerNodalVelocities( IndexT mesh_id, const RealT* vx, const RealT* vy, 
 /**
  * @brief Register component-wise inverse diagonal nodal masses on a contact surface.
  *
- * Zero entries represent constrained velocity degrees of freedom with infinite effective mass.
+ * Zero entries represent constrained degrees of freedom with infinite effective mass. Each array has one entry
+ * per finite-element node. Tribol references the arrays, which must remain valid while registered.
  *
  * @param mesh_id ID of the registered contact mesh.
  * @param inverse_mass_x Array of x-component inverse diagonal nodal masses.
@@ -588,9 +590,11 @@ void setInterfacePairs( IndexT cs_id, IndexT numPairs, IndexT const* mesh_id1, I
  *
  * \param [in] cycle the current cycle.
  * \param [in] t the corresponding simulation time at the given cycle.
- * \param [in/out] dt the simulation timestep input with Tribol timestep vote output
+ * \param [in/out] dt The incoming simulation timestep used by velocity projection. With voting enabled, returns
+ * the minimum vote across schemes or positive infinity if none vote. The vote may exceed the incoming timestep.
  *
  * \return rc return code, a non-zero return code indicates an error.
+ * @note Common Plane timestep voting is collective across the coupling scheme's MPI communicator.
  * @note Reports a SLIC error if Energy Mortar penalty settings are incomplete; no contact is calculated for that
  * scheme.
  */

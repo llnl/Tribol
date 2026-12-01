@@ -38,7 +38,6 @@ struct MeshNodalData {
   /////////////////////////
 
   bool m_is_velocity_set{ false };            ///< true if nodal velocities have been registered
-  bool m_is_inverse_mass_set{ false };        ///< true if component-wise inverse diagonal masses have been registered
   bool m_is_nodal_displacement_set{ false };  ///< true if nodal displacements have been registered
   bool m_is_nodal_response_set{ false };      ///< true if the nodal responses have been registered
 
@@ -705,6 +704,9 @@ class MeshData {
    * @param inv_mz array of z-components of the nodal inverse diagonal mass (3D only)
    */
   void setInverseMass( const RealT* inv_mx, const RealT* inv_my, const RealT* inv_mz );
+
+  /** @brief Drop the views of the registered inverse masses before their storage is released. */
+  void clearInverseMass() { m_inv_mass = {}; }
 
   /**
    * @brief Is the component-wise inverse diagonal mass vector populated?

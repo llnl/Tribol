@@ -14,7 +14,6 @@
 #include "axom/slic/interface/slic.hpp"
 #include "axom/slic/interface/slic_macros.hpp"
 #include "tribol/mesh/MeshData.hpp"
-#include <functional>
 #include <memory>
 #include <optional>
 #ifdef BUILD_REDECOMP
@@ -41,8 +40,6 @@ struct ContactFormulationResult {
   std::unique_ptr<mfem::HypreParMatrix> weighted_gap_jacobian;  ///< Weighted-gap coordinate Jacobian; penalty opening
                                                                 ///< rows are zeroed, without normalization.
   std::unique_ptr<mfem::HypreParMatrix> df_dp;  ///< Derivative of the contact residual with respect to LM values.
-  std::optional<mfem::Vector>
-      cfl_eigenvector;  ///< Converged dominant eigenvector on parent true DOFs from nodal penalty CFL, when calculated.
 #endif
 };
 
@@ -52,18 +49,15 @@ struct ContactFormulationResult {
  * Formulations read these values during the call and retain none of them. A formulation ignores inputs it does not use.
  */
 struct ContactFormulationInputs {
-  /// True to calculate an allowable timestep during computeNodalResiduals().
-  bool compute_time_step = false;
-  /// Current simulation timestep used by velocity-projection timestep voting, when provided.
-  std::optional<RealT> dt;
 #ifdef BUILD_REDECOMP
   /// Lagrange multiplier values on dual true DOFs. Required by Lagrange multiplier formulations; must remain alive for
   /// the duration of the call.
   const mfem::HypreParVector* multiplier = nullptr;
-  /// Optional initial eigenvector guess on parent displacement true DOFs to warm-start nodal penalty CFL estimation.
-  /// Must remain alive for the duration of the call.
-  std::optional<std::reference_wrapper<const mfem::Vector>> cfl_initial_vector;
 #endif
+  /// True to calculate an allowable timestep during computeNodalResiduals().
+  bool compute_time_step = false;
+  /// Current simulation timestep used by velocity-projection timestep voting, when provided.
+  std::optional<RealT> dt;
 };
 
 /**

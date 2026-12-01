@@ -8,22 +8,19 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
 ## [Unreleased] - Release date YYYY-MM-DD
 
 ### Added
-- Added explicit penalty CFL timestep limits for Common Plane (both legacy `COMMON_PLANE` and opted-in
-  `CommonPlaneFormulation`), including an assembled nodal penalty CFL bound (enabled by default) and an optional
-  pair-local spring-mass CFL estimate. Added `TimestepCriteria`, `setTimestepCriteria()`,
+- Added explicit penalty CFL timestep votes for legacy `COMMON_PLANE` and `CommonPlaneFormulation`. The nodal penalty
+  criterion is enabled by default when voting is enabled. The pair spring-mass estimate is optional.
+  Added `TimestepCriteria`, `setTimestepCriteria()`,
   `setExplicitIntegratorStabilityFactor()`, `registerNodalInverseMass()`, `registerMfemInverseMass()`, and
   `registerMfemInverseMassOperator()`, and enabled per-call timestep voting for `CommonPlaneFormulation` via
-  `ContactFormulationInputs::compute_time_step`, `ContactFormulationInputs::dt`,
-  `ContactFormulationInputs::cfl_initial_vector`, `ContactFormulationResult::time_step`, and
-  `ContactFormulationResult::cfl_eigenvector`.
-- MFEM Common Plane calculates the nodal penalty CFL limit on parent true DOFs for both the formulation and legacy
-  methods by estimating the largest eigenvalue of $M^{-1} K$ (and $M^{-1} C$ when damped) via $K$-inner-product
-  Lanczos, supporting both diagonal inverse masses (`registerMfemInverseMass()`) and general inverse mass operators
-  such as consistent mass solvers (`registerMfemInverseMassOperator()`). `pair_spring_mass_cfl` is not supported on
-  MFEM LOR meshes and reports a SLIC error directing callers to `nodal_penalty_cfl`. The legacy MFEM damped limit
-  supports edges and quadrilateral faces with matching velocity interpolation and force basis weights at the overlap
-  centroid. Unsupported or incomplete inputs report a SLIC error with instructions to disable the affected criterion
-  through `setTimestepCriteria()`.
+  `ContactFormulationInputs::compute_time_step`, `ContactFormulationInputs::dt`, and
+  `ContactFormulationResult::time_step`.
+- MFEM Common Plane calculates the nodal penalty CFL timestep on parent true DOFs with the overlap geometry held fixed.
+  For diagonal inverse mass, Tribol bounds the largest eigenvalue by the smaller of the mass-scaled matrix's trace
+  and maximum absolute row sum. A registered inverse mass operator, such as a consistent mass solver, uses Lanczos.
+  Set `estimate_nodal_penalty_cfl` to use the estimate with diagonal inverse mass as well. The estimate can
+  underestimate the largest eigenvalue. The legacy MFEM damped criterion supports edges and quadrilateral faces with matching
+  velocity and force basis values at the overlap centroid. MFEM LOR meshes use the nodal criterion for penalty CFL.
 - Added opt-in quadratic Lagrange edge support to composed 2D MFEM frictionless penalty Common Plane contact through
   `enableQuadratureSubdivision()`. The API accepts one to four uniform subelements per edge and defaults to two. While
   enabled, Common Plane bypasses LOR field transfer, assembles residuals and Enzyme coordinate Jacobians directly on the
@@ -39,14 +36,13 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
 - **Breaking changes to Common Plane timestep voting**:
   - Removed `setTimestepScale()` and `Parameters::timestep_scale`; callers should apply any safety factor to the
     returned timestep directly, or set the explicit CFL stability factor via `setExplicitIntegratorStabilityFactor()`.
-  - Enabled `nodal_penalty_cfl` by default when `enableTimestepVote()` is active. Schemes with timestep voting enabled
-    must now register component-wise inverse diagonal nodal masses via `registerNodalInverseMass()` or
-    `registerMfemInverseMass()`, or disable `nodal_penalty_cfl` through `setTimestepCriteria()`. Missing required fields
-    now report a `SLIC_ERROR` instead of returning a negative timestep vote.
+  - The default nodal criterion requires inverse mass. Register diagonal inverse mass through
+    `registerNodalInverseMass()` or `registerMfemInverseMass()`, or provide an MFEM inverse mass operator through
+    `registerMfemInverseMassOperator()`. Missing required fields report a SLIC error.
   - Current-gap and velocity-projection timestep criteria now use the frame-invariant relative closing velocity along
     the contact normal and the minimum element thickness of the contacting pair rather than per-side velocities and
-    normals. Stationary or separating pairs no longer vote a finite timestep, and `update()` no longer caps votes at
-    `1.0e6` or rejects votes below `1.0e-8` (when no criterion votes, `dt` is left unchanged).
+    normals. Stationary or separating pairs give no penetration vote. With voting enabled, `update()` returns the
+    minimum vote across schemes, or positive infinity if none vote. A vote can exceed the incoming timestep.
 - Quadratic Common Plane subdivision now evaluates paired points on the curved parent edges along each linearized
   subelement pair's common-plane normal while retaining the subelement rule's physical weights. Refined search defers
   higher-order edge orientation and overlap decisions to this pair-local quadrature.

@@ -160,3 +160,14 @@ An empty optional or null output pointer means that quantity was not calculated 
 A calculated zero is an available result. Returned outputs remain valid after another calculation or destruction of the
 formulation, provided their associated MFEM spaces and MPI communicator remain alive. Formulations retain fixed
 configuration and references to transfer data, but do not retain mesh views or previously returned outputs.
+
+## Timestep voting
+
+An **incoming timestep** is the simulation timestep supplied for velocity projection. A **timestep vote** is the
+limit a contact criterion supplies for the current configuration. The coupling schemes return the minimum available
+vote. A formulation represents the absence of a vote with an empty `time_step`.
+
+The **penalty matrix** used for a Common Plane CFL vote describes the linear penalty response with the overlap
+geometry held fixed. The **residual Jacobian** includes the coordinate derivatives of the full residual. A
+**damping matrix** relates changes in velocity to changes in the damping response. Use **eigenvalue bound** for a
+conservative upper bound and **eigenvalue estimate** for an approximation from an iterative eigensolver.

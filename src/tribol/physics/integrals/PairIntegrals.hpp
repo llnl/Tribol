@@ -39,7 +39,7 @@ namespace tribol {
 template <typename T>
 struct QuadraturePointValue {
   T value{};            ///< Unweighted energy density or traction vector; the integral applies the physical weight.
-  bool active = false;  ///< Whether to retain this point, including a zero value with a nonzero tangent.
+  bool active = false;  ///< Whether to retain this point, including a zero value with nonzero derivatives.
 };
 
 namespace detail {
@@ -48,6 +48,60 @@ namespace detail {
 template <typename Function, typename Generator>
 using PairGeometryData = std::remove_cvref_t<decltype( std::declval<const Function&>().computePairGeometryData(
     std::declval<const typename Generator::Geometry1&>(), std::declval<const typename Generator::Geometry2&>() ) )>;
+
+/**
+ * @brief The locations paired by one quadrature point and the unit normal of its integration surface.
+ * @tparam Geometry1 First surface element geometry type.
+ * @tparam Geometry2 Second surface element geometry type.
+ */
+template <typename Geometry1, typename Geometry2>
+struct PairedQuadraturePoint {
+  MdSpan<const RealT, Geometry1::parametric_dim> parametric_coords1;  ///< References the generated rule.
+  MdSpan<const RealT, Geometry2::parametric_dim> parametric_coords2;  ///< References the generated rule.
+  typename Geometry1::Point point1;                                   ///< Spatial position on geometry1.
+  typename Geometry2::Point point2;                                   ///< Spatial position on geometry2.
+  typename Geometry1::Vector normal;                                  ///< Integration-surface unit normal.
+};
+
+/**
+ * @brief Read both element-parametric coordinates and evaluate their spatial positions.
+ * @tparam Geometry1 First surface element geometry type.
+ * @tparam Geometry2 Second surface element geometry type.
+ * @tparam Rule Generated pair quadrature rule type.
+ * @param geometry1 Current first surface element.
+ * @param geometry2 Current second surface element.
+ * @param rule Successfully generated quadrature rule, which must outlive the returned coordinate views.
+ * @param point_index Index of an initialized point in the rule.
+ * @return Paired locations and their integration-surface normal.
+ */
+template <typename Geometry1, typename Geometry2, typename Rule>
+TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE PairedQuadraturePoint<Geometry1, Geometry2> readPairedQuadraturePoint(
+    const Geometry1& geometry1, const Geometry2& geometry2, const Rule& rule, IndexT point_index )
+{
+  static_assert( Rule::spatial_dim == Geometry1::spatial_dim );
+  const MdSpan<const RealT, Geometry1::parametric_dim> parametric_coords1{
+      &rule.geom1_parametric_coords( point_index, 0 ), Geometry1::parametric_dim };
+  const MdSpan<const RealT, Geometry2::parametric_dim> parametric_coords2{
+      &rule.geom2_parametric_coords( point_index, 0 ), Geometry2::parametric_dim };
+  return { parametric_coords1, parametric_coords2, geometry1.position( parametric_coords1 ),
+           geometry2.position( parametric_coords2 ),
+           typename Geometry1::Vector( &rule.integration_surface_normals( point_index, 0 ), Geometry1::spatial_dim ) };
+}
+
+/**
+ * @brief Evaluate a scalar basis at an element-parametric location from a generated rule.
+ * @tparam Basis Finite-element basis type.
+ * @param parametric_coords Location in the element's reference domain.
+ * @return Values in basis-index order.
+ */
+template <FiniteElementBasis Basis>
+TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE MdArray<RealT, Basis::size_basis> evaluateQuadraturePointBasis(
+    MdSpan<const RealT, Basis::parametric_dim> parametric_coords )
+{
+  MdArray<RealT, Basis::size_basis> basis_values{};
+  Basis::eval( parametric_coords, basis_values.view() );
+  return basis_values;
+}
 
 }  // namespace detail
 
@@ -180,39 +234,31 @@ class PairTractionIntegral {
   {
     const Geometry1 geometry1( coords1 );
     const Geometry2 geometry2( coords2 );
-    const auto points = rule_generator_.generate( geometry1, geometry2 );
+    const auto rule = rule_generator_.generate( geometry1, geometry2 );
     PairResidual pair_residual;
-    pair_residual.quadrature_metadata = points.metadata;
-    if ( points.metadata.status != QuadratureStatus::Success || points.metadata.num_required_points == 0 ) {
+    pair_residual.quadrature_metadata = rule.metadata;
+    if ( rule.metadata.status != QuadratureStatus::Success || rule.metadata.num_required_points == 0 ) {
       return pair_residual;
     }
     const auto pair_geometry_data = traction_function_.computePairGeometryData( geometry1, geometry2 );
-    for ( IndexT point = 0; point < points.metadata.num_required_points; ++point ) {
-      const MdSpan<const RealT, Geometry1::parametric_dim> parametric_coords1{
-          &points.geom1_parametric_coords( point, 0 ), Geometry1::parametric_dim };
-      const MdSpan<const RealT, Geometry2::parametric_dim> parametric_coords2{
-          &points.geom2_parametric_coords( point, 0 ), Geometry2::parametric_dim };
-      static_assert( std::remove_cvref_t<decltype( points )>::spatial_dim == Geometry1::spatial_dim );
-      const typename Geometry1::Vector normal( &points.integration_surface_normals( point, 0 ),
-                                               Geometry1::spatial_dim );
+    for ( IndexT point_index = 0; point_index < rule.metadata.num_required_points; ++point_index ) {
+      const auto point = detail::readPairedQuadraturePoint( geometry1, geometry2, rule, point_index );
       const auto traction = traction_function_.computeTractionAtQuadraturePoint(
-          geometry1.position( parametric_coords1 ), geometry2.position( parametric_coords2 ), parametric_coords1,
-          parametric_coords2, normal, pair_geometry_data );
+          point.point1, point.point2, point.parametric_coords1, point.parametric_coords2, point.normal,
+          pair_geometry_data );
       if ( !traction.active ) {
         continue;
       }
       pair_residual.has_active_points = true;
-      MdArray<RealT, Basis1::size_basis> basis1{};
-      MdArray<RealT, Basis2::size_basis> basis2{};
-      Basis1::eval( parametric_coords1, basis1.view() );
-      Basis2::eval( parametric_coords2, basis2.view() );
+      const auto basis_values1 = detail::evaluateQuadraturePointBasis<Basis1>( point.parametric_coords1 );
+      const auto basis_values2 = detail::evaluateQuadraturePointBasis<Basis2>( point.parametric_coords2 );
       for ( IndexT d = 0; d < Geometry1::spatial_dim; ++d ) {
-        const RealT weighted_traction = points.weights[point] * traction.value[d];
+        const RealT weighted_traction = rule.weights[point_index] * traction.value[d];
         for ( IndexT basis_index = 0; basis_index < Basis1::size_basis; ++basis_index ) {
-          pair_residual.geometry1( basis_index, d ) += basis1[basis_index] * weighted_traction;
+          pair_residual.geometry1( basis_index, d ) += basis_values1[basis_index] * weighted_traction;
         }
         for ( IndexT basis_index = 0; basis_index < Basis2::size_basis; ++basis_index ) {
-          pair_residual.geometry2( basis_index, d ) -= basis2[basis_index] * weighted_traction;
+          pair_residual.geometry2( basis_index, d ) -= basis_values2[basis_index] * weighted_traction;
         }
       }
     }
