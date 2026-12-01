@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
@@ -55,14 +56,26 @@ struct MfemParentPenaltyCflData {
  */
 MfemParentPenaltyCflData prepareMfemParentPenaltyCfl( CouplingScheme& scheme );
 
+/** @brief Result of estimating the largest eigenvalue of M^{-1} K on parent true DOFs. */
+struct ParentPenaltyEigenvalueResult {
+  RealT eigenvalue{ 0.0 };   ///< Upper bound on lambda_max(M^{-1} K) from K-inner-product Lanczos.
+  mfem::Vector eigenvector;  ///< Converged dominant eigenvector on parent true DOFs (empty when eigenvalue == 0).
+};
+
 /**
- * @brief Bound the mass-normalized frozen penalty matrix by its maximum absolute row sum across all ranks.
- * @param penalty_matrix Signed penalty matrix assembled on parent true DOFs.
- * @param mesh_data Supplies inverse diagonal mass on the parent mesh.
- * @return The row-sum bound, including zero for a zero operator, or std::nullopt after reporting invalid inputs.
+ * @brief Estimate the largest eigenvalue of M^{-1} K on parent true DOFs via K-inner-product Lanczos.
+ *
+ * Supports both a registered diagonal inverse mass ParGridFunction and a general symmetric positive semi-definite
+ * mfem::Operator applying M^{-1} (e.g., consistent mass inversion).
+ *
+ * @param penalty_matrix Signed symmetric positive semi-definite penalty or damping matrix on parent true DOFs.
+ * @param mesh_data Supplies either parent inverse diagonal mass or a parent inverse mass operator.
+ * @param initial_vector Optional initial eigenvector guess on parent true DOFs to warm-start Lanczos.
+ * @return Eigenvalue estimate and converged eigenvector (eigenvalue 0 for a zero operator), or std::nullopt on error.
  */
-std::optional<RealT> computeParentPenaltyRowSumBound( const mfem::HypreParMatrix& penalty_matrix,
-                                                      const MfemMeshData& mesh_data );
+std::optional<ParentPenaltyEigenvalueResult> computeParentPenaltyEigenvalue(
+    const mfem::HypreParMatrix& penalty_matrix, const MfemMeshData& mesh_data,
+    std::optional<std::reference_wrapper<const mfem::Vector>> initial_vector = std::nullopt );
 #else
 struct MfemParentPenaltyCflData;
 #endif
@@ -255,7 +268,7 @@ class TimestepCalculator {
                             !parent_cfl_data->mesh_data.HasRedecompMesh()
                         ? 1
                         : 0,
-                    parent_cfl_data && !parent_cfl_data->mesh_data.HasInverseMass() ? 1 : 0 };
+                    parent_cfl_data && !parent_cfl_data->mesh_data.HasParentInverseMass() ? 1 : 0 };
     if ( settings_.use_mpi ) {
       MPI_Allreduce( MPI_IN_PLACE, missing, 2, MPI_INT, MPI_MAX, settings_.communicator );
     }
@@ -269,7 +282,9 @@ class TimestepCalculator {
           "updateMfemParallelDecomposition(). ";
     }
     if ( missing[1] != 0 ) {
-      error += "Parent inverse diagonal mass is missing for nodal_penalty_cfl. Call registerMfemInverseMass(). ";
+      error +=
+          "Parent inverse mass is missing for nodal_penalty_cfl. Call registerMfemInverseMass() or "
+          "registerMfemInverseMassOperator(). ";
     }
     SLIC_ERROR( error << "Set nodal_penalty_cfl = false via setTimestepCriteria() to disable this criterion." );
 #else
@@ -326,7 +341,13 @@ class TimestepCalculator {
       const ArrayT<InterfacePair>& pairs, const MeshData::Viewer& mesh1, const MeshData::Viewer& mesh2,
       const PairTractionIntegral<RuleGenerator, TractionFunction, Basis1, Basis2>& pair_integral,
       std::optional<RealT> current_dt = std::nullopt,
-      [[maybe_unused]] const detail::MfemParentPenaltyCflData* parent_cfl_data = nullptr ) const
+      [[maybe_unused]] const detail::MfemParentPenaltyCflData* parent_cfl_data = nullptr
+#ifdef BUILD_REDECOMP
+      ,
+      std::optional<std::reference_wrapper<const mfem::Vector>> initial_vector = std::nullopt,
+      std::optional<mfem::Vector>* cfl_eigenvector = nullptr
+#endif
+  ) const
   {
     if ( !settings_.active_criteria.anyEnabled() ) {
       return std::nullopt;
@@ -539,11 +560,15 @@ class TimestepCalculator {
             return pair_penalty_matrix_view[pair_index]( row, column );
           } );
       const auto penalty_matrix = assembler.assemble();
-      const auto bound = detail::computeParentPenaltyRowSumBound( penalty_matrix.get(), parent_cfl_data->mesh_data );
-      if ( !bound ) {
+      auto eig =
+          detail::computeParentPenaltyEigenvalue( penalty_matrix.get(), parent_cfl_data->mesh_data, initial_vector );
+      if ( !eig ) {
         return std::nullopt;
       }
-      const RealT nodal_penalty_dt = finalizeNodalPenaltyCfl( *bound, 0.0 );
+      if ( cfl_eigenvector && eig->eigenvector.Size() > 0 ) {
+        cfl_eigenvector->emplace( std::move( eig->eigenvector ) );
+      }
+      const RealT nodal_penalty_dt = finalizeNodalPenaltyCfl( eig->eigenvalue, 0.0 );
       if ( std::isfinite( nodal_penalty_dt ) && nodal_penalty_dt > 0.0 ) {
         global_dt = std::min( global_dt, nodal_penalty_dt );
       }

@@ -11,15 +11,19 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
 - Added explicit penalty CFL timestep limits for Common Plane (both legacy `COMMON_PLANE` and opted-in
   `CommonPlaneFormulation`), including an assembled nodal penalty CFL bound (enabled by default) and an optional
   pair-local spring-mass CFL estimate. Added `TimestepCriteria`, `setTimestepCriteria()`,
-  `setExplicitIntegratorStabilityFactor()`, `registerNodalInverseMass()`, and `registerMfemInverseMass()`, and enabled
-  timestep voting for `CommonPlaneFormulation` via `ContactFormulationInputs::compute_time_step`,
-  `ContactFormulationInputs::dt`, and `ContactFormulationResult::time_step`.
+  `setExplicitIntegratorStabilityFactor()`, `registerNodalInverseMass()`, `registerMfemInverseMass()`, and
+  `registerMfemInverseMassOperator()`, and enabled per-call timestep voting for `CommonPlaneFormulation` via
+  `ContactFormulationInputs::compute_time_step`, `ContactFormulationInputs::dt`,
+  `ContactFormulationInputs::cfl_initial_vector`, `ContactFormulationResult::time_step`, and
+  `ContactFormulationResult::cfl_eigenvector`.
 - MFEM Common Plane calculates the nodal penalty CFL limit on parent true DOFs for both the formulation and legacy
-  methods. A vote requires parent inverse diagonal masses. `pair_spring_mass_cfl` is not supported on MFEM LOR meshes
-  and reports a SLIC error directing callers to `nodal_penalty_cfl`. The legacy MFEM damped limit supports edges and
-  quadrilateral faces with matching velocity interpolation and force basis weights at the overlap centroid.
-  Unsupported or incomplete inputs report a SLIC error with instructions to disable the affected criterion through
-  `setTimestepCriteria()`.
+  methods by estimating the largest eigenvalue of $M^{-1} K$ (and $M^{-1} C$ when damped) via $K$-inner-product
+  Lanczos, supporting both diagonal inverse masses (`registerMfemInverseMass()`) and general inverse mass operators
+  such as consistent mass solvers (`registerMfemInverseMassOperator()`). `pair_spring_mass_cfl` is not supported on
+  MFEM LOR meshes and reports a SLIC error directing callers to `nodal_penalty_cfl`. The legacy MFEM damped limit
+  supports edges and quadrilateral faces with matching velocity interpolation and force basis weights at the overlap
+  centroid. Unsupported or incomplete inputs report a SLIC error with instructions to disable the affected criterion
+  through `setTimestepCriteria()`.
 - Added opt-in quadratic Lagrange edge support to composed 2D MFEM frictionless penalty Common Plane contact through
   `enableQuadratureSubdivision()`. The API accepts one to four uniform subelements per edge and defaults to two. While
   enabled, Common Plane bypasses LOR field transfer, assembles residuals and Enzyme coordinate Jacobians directly on the

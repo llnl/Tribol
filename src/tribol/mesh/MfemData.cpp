@@ -963,11 +963,18 @@ void MfemMeshData::SetParentVelocity( const mfem::ParGridFunction& velocity )
 
 void MfemMeshData::SetParentInverseMass( const mfem::ParGridFunction& inverse_mass )
 {
+  inverse_mass_operator_ = nullptr;
   if ( inverse_mass_ ) {
     inverse_mass_->SetParentGridFn( inverse_mass );
   } else {
     inverse_mass_ = std::make_unique<ParentField>( inverse_mass );
   }
+}
+
+void MfemMeshData::SetParentInverseMassOperator( const mfem::Operator& inverse_mass_operator )
+{
+  inverse_mass_.reset( nullptr );
+  inverse_mass_operator_ = &inverse_mass_operator;
 }
 
 void MfemMeshData::ClearAllPenaltyData()

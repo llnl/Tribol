@@ -189,7 +189,8 @@ class CommonPlaneFormulation final : public ContactFormulation {
       } else {
         result.time_step = TimestepCalculator( *timestep_settings_ )
                                .template compute<Exec>( pairs, mesh1, mesh2, pair_integral_, inputs.dt,
-                                                        parent_cfl_data_ ? &*parent_cfl_data_ : nullptr );
+                                                        parent_cfl_data_ ? &*parent_cfl_data_ : nullptr,
+                                                        inputs.cfl_initial_vector, &result.cfl_eigenvector );
       }
     }
     return result;

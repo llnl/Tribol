@@ -626,6 +626,20 @@ void registerMfemInverseMass( IndexT cs_id, const mfem::ParGridFunction& inverse
   cs->getMfemMeshData()->SetParentInverseMass( inverse_mass );
 }
 
+void registerMfemInverseMassOperator( IndexT cs_id, const mfem::Operator& inverse_mass_operator )
+{
+  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
+  SLIC_ERROR_ROOT_IF(
+      !cs, axom::fmt::format( "Coupling scheme cs_id={0} does not exist. Call tribol::registerMfemCouplingScheme() "
+                              "to create a coupling scheme with this cs_id.",
+                              cs_id ) );
+  SLIC_ERROR_ROOT_IF( !cs->hasMfemData(),
+                      "Coupling scheme does not contain MFEM data. "
+                      "Create the coupling scheme using registerMfemCouplingScheme() to register an inverse mass "
+                      "operator." );
+  cs->getMfemMeshData()->SetParentInverseMassOperator( inverse_mass_operator );
+}
+
 void registerMfemReferenceCoords( IndexT cs_id, const mfem::ParGridFunction& reference_coords )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
