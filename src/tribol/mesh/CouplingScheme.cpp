@@ -1776,18 +1776,18 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
       return assembleLegacyCommonPlaneCflMatrix<Exec, 3, 4>( cs_view, parent_points_view, *parent_cfl_data, damping );
     };
     const auto penalty_matrix = assemble( false );
-    const auto penalty_bound = computeParentPenaltyRowSumBound( penalty_matrix.get(), parent_cfl_data->mesh_data );
-    if ( !penalty_bound ) {
+    const auto penalty_eig = computeParentPenaltyEigenvalue( penalty_matrix.get(), parent_cfl_data->mesh_data );
+    if ( !penalty_eig ) {
       return std::numeric_limits<RealT>::infinity();
     }
-    global_stiffness_bound = *penalty_bound;
+    global_stiffness_bound = penalty_eig->eigenvalue;
     if ( include_damping ) {
       const auto damping_matrix = assemble( true );
-      const auto damping_bound = computeParentPenaltyRowSumBound( damping_matrix.get(), parent_cfl_data->mesh_data );
-      if ( !damping_bound ) {
+      const auto damping_eig = computeParentPenaltyEigenvalue( damping_matrix.get(), parent_cfl_data->mesh_data );
+      if ( !damping_eig ) {
         return std::numeric_limits<RealT>::infinity();
       }
-      global_damping_bound = *damping_bound;
+      global_damping_bound = damping_eig->eigenvalue;
     }
   }
 #endif

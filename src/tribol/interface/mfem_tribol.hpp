@@ -265,6 +265,18 @@ void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v );
 void registerMfemInverseMass( IndexT cs_id, const mfem::ParGridFunction& inverse_mass );
 
 /**
+ * @brief Registers a parent-space inverse mass operator on an MFEM coupling scheme for nodal penalty CFL estimation.
+ *
+ * The operator must act on parent displacement true DOFs (symmetric positive semi-definite, zeroing constrained DOFs).
+ * It is not owned by Tribol and must remain alive while nodal_penalty_cfl is evaluated.
+ *
+ * @pre Coupling scheme cs_id must be registered using registerMfemCouplingScheme().
+ * @param [in] cs_id The ID of the coupling scheme with the MFEM mesh
+ * @param [in] inverse_mass_operator Operator applying M^{-1} on parent displacement true DOFs
+ */
+void registerMfemInverseMassOperator( IndexT cs_id, const mfem::Operator& inverse_mass_operator );
+
+/**
  * @brief Registers a reference coord field on a MFEM mesh-defined coupling scheme
  *
  * @pre Coupling scheme cs_id must be registered using

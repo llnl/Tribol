@@ -863,6 +863,13 @@ class MfemMeshData {
   void SetParentInverseMass( const mfem::ParGridFunction& inverse_mass );
 
   /**
+   * @brief Set/replace the parent true-DOF inverse mass operator (e.g., consistent mass solver)
+   *
+   * @param inverse_mass_operator Non-owning reference to an operator applying M^{-1} on parent displacement true DOFs
+   */
+  void SetParentInverseMassOperator( const mfem::Operator& inverse_mass_operator );
+
+  /**
    * @brief Determine if an inverse diagonal mass grid function has been set
    *
    * @return true: Inverse diagonal mass grid function has been set
@@ -870,11 +877,20 @@ class MfemMeshData {
    */
   bool HasInverseMass() const { return inverse_mass_ != nullptr; }
 
+  /** @brief Return true if a parent true-DOF inverse mass operator has been registered. */
+  bool HasInverseMassOperator() const { return inverse_mass_operator_ != nullptr; }
+
+  /** @brief Return true if either a parent inverse diagonal mass or an inverse mass operator has been registered. */
+  bool HasParentInverseMass() const { return inverse_mass_ != nullptr || inverse_mass_operator_ != nullptr; }
+
   /** @brief Return the registered parent inverse diagonal mass, or nullptr if it has not been registered. */
   const mfem::ParGridFunction* GetParentInverseMass() const
   {
     return inverse_mass_ ? &inverse_mass_->GetParentGridFn() : nullptr;
   }
+
+  /** @brief Return the registered parent inverse mass operator, or nullptr if it has not been registered. */
+  const mfem::Operator* GetParentInverseMassOperator() const { return inverse_mass_operator_; }
 
   /**
    * @brief Get pointers to component arrays of the inverse diagonal mass on the RedecompMesh
@@ -1478,6 +1494,7 @@ class MfemMeshData {
    * nullptr otherwise
    */
   std::unique_ptr<ParentField> inverse_mass_;
+  const mfem::Operator* inverse_mass_operator_{ nullptr };
 
   /**
    * @brief Kinematic constant contact penalty for the first Tribol registered mesh
