@@ -33,7 +33,7 @@ namespace tribol {
  */
 template <typename GapDefinition = CommonPlaneGap>
 struct CommonPlanePenaltyTraction {
-  RealT penalty;        ///< Fixed penalty stiffness per area.
+  RealT penalty;        ///< Fixed penalty stiffness per unit overlap measure.
   GapDefinition gap{};  ///< Owned gap configuration.
 
   /** @brief Empty tag carrying the pair's element geometry types without storing geometry data. */
@@ -106,7 +106,7 @@ struct CommonPlanePenaltyTraction {
    * @param parametric_coords2 Element parametric coordinate on geometry2, unused.
    * @param normal Unit integration-surface normal along which the rule paired the two points.
    * @param pair_geometry_data Empty pair geometry tag, unused.
-   * @return Contact normal, contact activation, and penalty stiffness per area.
+   * @return Contact normal, contact activation, and penalty stiffness per unit overlap measure.
    */
   template <typename Geometry1, typename Geometry2>
   TRIBOL_HOST_DEVICE QuadraturePointTimestepData computeTimestepDataAtQuadraturePoint(
@@ -147,12 +147,12 @@ template <ExecutionMode Exec, typename PairRuleGenerator, typename GapDefinition
 class CommonPlaneFormulation final : public ContactFormulation {
  public:
   /**
-   * @brief Construct the penalty traction integral and own the output policy, pair search, and optional timestep
-   * settings.
+   * @brief Construct the penalty traction integral and own the residual output mode, pair search, and optional
+   * timestep settings.
    * @param rule_generator Configured pair quadrature generator, retained by value.
    * @param penalty Fixed effective penalty stiffness.
    * @param gap Configured common-plane gap, retained by value.
-   * @param residual_outputs Configured output policy, retained by value.
+   * @param residual_outputs Configured residual output mode (ResidualOnly or ResidualAndJacobian), retained by value.
    * @param pair_builder Owned pair search composition.
    * @param timestep_settings Optional timestep voting settings (std::nullopt disables timestep voting).
    * @param parent_cfl_data MFEM transfer and mass data required for nodal penalty CFL.
@@ -170,11 +170,13 @@ class CommonPlaneFormulation final : public ContactFormulation {
   }
 
   /**
-   * @brief Compute the Common Plane residual outputs selected by the policy, plus an allowable timestep when requested.
+   * @brief Compute the Common Plane residual outputs for the configured ResidualOutputs mode, plus an allowable
+   * timestep when requested.
    * @param mesh1 Current first mesh.
    * @param mesh2 Current second mesh.
    * @param inputs Per-call timestep request and optional incoming simulation timestep for velocity-projection voting.
-   * @return Owned residual outputs selected by ResidualOutputs and optional time_step; other outputs are absent.
+   * @return Owned residual outputs for the configured ResidualOutputs mode and optional time_step; other outputs are
+   * absent.
    */
   ContactFormulationResult computeNodalResiduals( MeshData::Viewer mesh1, MeshData::Viewer mesh2,
                                                   const ContactFormulationInputs& inputs ) const override

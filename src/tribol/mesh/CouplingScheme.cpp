@@ -1532,16 +1532,16 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
   const bool use_parent_penalty_cfl = parent_cfl_data != nullptr;
   const bool use_surface_penalty_cfl = criteria.nodal_penalty_cfl && !use_parent_penalty_cfl;
   const bool compute_local_surface_row_sums = use_surface_penalty_cfl && num_pairs > 0;
-  const IndexT size_stiffness_row_sums =
+  const IndexT size_penalty_row_sums =
       compute_local_surface_row_sums ? axom::utilities::max( static_cast<IndexT>( 1 ), num_dofs ) : 0;
   const IndexT size_damping_row_sums =
-      ( compute_local_surface_row_sums && include_damping ) ? size_stiffness_row_sums : 0;
+      ( compute_local_surface_row_sums && include_damping ) ? size_penalty_row_sums : 0;
 
-  ArrayT<RealT> stiffness_row_sums_data( size_stiffness_row_sums, size_stiffness_row_sums, allocator_id );
+  ArrayT<RealT> penalty_row_sums_data( size_penalty_row_sums, size_penalty_row_sums, allocator_id );
   ArrayT<RealT> damping_row_sums_data( size_damping_row_sums, size_damping_row_sums, allocator_id );
-  stiffness_row_sums_data.fill( 0.0 );
+  penalty_row_sums_data.fill( 0.0 );
   damping_row_sums_data.fill( 0.0 );
-  ArrayViewT<RealT> stiffness_row_sums = stiffness_row_sums_data.view();
+  ArrayViewT<RealT> penalty_row_sums = penalty_row_sums_data.view();
   ArrayViewT<RealT> damping_row_sums = damping_row_sums_data.view();
   ArrayT<int> invalid_cfl_data( { 0, 0, 0 }, allocator_id );
   auto invalid_surface_nodal_data = invalid_cfl_data.view().subspan( 0, 1 );
@@ -1625,7 +1625,7 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
         if ( local_invalid_mass ) {
           tribol::atomicMax( &invalid_pair_mass[0], 1 );
         } else {
-          pair_data.penalty_stiffness_per_area = penalty_stiff_per_area;
+          pair_data.penalty_stiffness = penalty_stiff_per_area;
           pair_data.overlap_measure = plane.m_area;
           pair_data.in_contact = true;
           const RealT dt_pair = calculator.evaluatePairSpringMassCfl( pair_data );
@@ -1711,30 +1711,30 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
             cfl_point.dof_indices[1][b][d] = second_dof_offset + node_id * dim + d;
           }
         }
-        calculator.accumulateNodalPenaltyPoint( cfl_point, stiffness_row_sums, damping_row_sums,
+        calculator.accumulateNodalPenaltyPoint( cfl_point, penalty_row_sums, damping_row_sums,
                                                 invalid_surface_nodal_data );
       }
     }
   } );
 
-  RealT local_stiffness_bound = 0.0;
+  RealT local_penalty_bound = 0.0;
   RealT local_damping_bound = 0.0;
   if ( compute_local_surface_row_sums ) {
-    ReduceMax<Exec, RealT> max_stiffness( 0.0 );
+    ReduceMax<Exec, RealT> max_penalty( 0.0 );
     ReduceMax<Exec, RealT> max_damping( 0.0 );
     const bool has_damping_sums = size_damping_row_sums > 0;
-    forAllExec<Exec>( size_stiffness_row_sums, [=] TRIBOL_HOST_DEVICE( IndexT dof ) {
-      max_stiffness.max( stiffness_row_sums[dof] );
+    forAllExec<Exec>( size_penalty_row_sums, [=] TRIBOL_HOST_DEVICE( IndexT dof ) {
+      max_penalty.max( penalty_row_sums[dof] );
       if ( has_damping_sums ) {
         max_damping.max( damping_row_sums[dof] );
       }
     } );
-    local_stiffness_bound = max_stiffness.get();
+    local_penalty_bound = max_penalty.get();
     local_damping_bound = max_damping.get();
   }
 
   ArrayT<int, 1, MemorySpace::Host> invalid_cfl_host( invalid_cfl_data );
-  RealT global_stiffness_bound = local_stiffness_bound;
+  RealT global_penalty_bound = local_penalty_bound;
   RealT global_damping_bound = local_damping_bound;
   RealT global_dt = min_dt.get();
 
@@ -1743,9 +1743,9 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
     MPI_Allreduce( MPI_IN_PLACE, invalid_cfl_host.data(), invalid_cfl_host.size(), MPI_INT, MPI_MAX,
                    settings.communicator );
     if ( use_surface_penalty_cfl ) {
-      RealT bounds[2]{ global_stiffness_bound, global_damping_bound };
+      RealT bounds[2]{ global_penalty_bound, global_damping_bound };
       MPI_Allreduce( MPI_IN_PLACE, bounds, 2, MPI_DOUBLE, MPI_SUM, settings.communicator );
-      global_stiffness_bound = bounds[0];
+      global_penalty_bound = bounds[0];
       global_damping_bound = bounds[1];
     }
     MPI_Allreduce( MPI_IN_PLACE, &global_dt, 1, MPI_DOUBLE, MPI_MIN, settings.communicator );
@@ -1780,7 +1780,7 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
     if ( !penalty_eig ) {
       return std::numeric_limits<RealT>::infinity();
     }
-    global_stiffness_bound = penalty_eig->eigenvalue;
+    global_penalty_bound = penalty_eig->eigenvalue;
     if ( include_damping ) {
       const auto damping_matrix = assemble( true );
       const auto damping_eig = computeParentPenaltyEigenvalue( damping_matrix.get(), parent_cfl_data->mesh_data );
@@ -1793,7 +1793,7 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
 #endif
 
   if ( criteria.nodal_penalty_cfl ) {
-    const RealT nodal_penalty_dt = calculator.finalizeNodalPenaltyCfl( global_stiffness_bound, global_damping_bound );
+    const RealT nodal_penalty_dt = calculator.finalizeNodalPenaltyCfl( global_penalty_bound, global_damping_bound );
     if ( std::isfinite( nodal_penalty_dt ) && nodal_penalty_dt > 0.0 ) {
       global_dt = std::min( global_dt, nodal_penalty_dt );
     }
@@ -1810,21 +1810,7 @@ void CouplingScheme::computeCommonPlaneTimeStep( RealT& dt )
   auto& mesh1 = getMesh1();
   auto& mesh2 = getMesh2();
 
-  TimestepSettings settings;
-  settings.active_criteria = m_parameters.timestep_criteria;
-  settings.pen_frac = m_parameters.timestep_pen_frac;
-  settings.explicit_integrator_stability_factor = m_parameters.explicit_integrator_stability_factor;
-#ifdef TRIBOL_USE_MPI
-  int mpi_initialized = 0;
-  MPI_Initialized( &mpi_initialized );
-  settings.communicator = getProblemComm();
-  settings.use_mpi = ( mpi_initialized != 0 );
-#endif
-
-#ifdef BUILD_REDECOMP
-  settings.uses_lor_mesh = hasMfemData() && ( getMfemMeshData()->GetLORMesh() != nullptr );
-#endif
-
+  const TimestepSettings settings = detail::makeTimestepSettings( *this );
   const TimestepCalculator calculator( settings );
   const detail::MfemParentPenaltyCflData* parent_cfl_data = nullptr;
   bool use_parent_penalty_cfl = false;

@@ -159,13 +159,7 @@ std::unique_ptr<ContactFormulation> createCommonPlaneForRuleGenerator( CouplingS
   std::optional<TimestepSettings> timestep_settings;
   std::optional<detail::MfemParentPenaltyCflData> parent_cfl_data;
   if ( cs->getParameters().enable_timestep_vote ) {
-    TimestepSettings settings;
-    settings.active_criteria = cs->getParameters().timestep_criteria;
-    settings.pen_frac = cs->getParameters().timestep_pen_frac;
-    settings.explicit_integrator_stability_factor = cs->getParameters().explicit_integrator_stability_factor;
-    settings.communicator = cs->getMfemMeshData()->GetParentCoords().ParFESpace()->GetComm();
-    settings.use_mpi = true;
-    settings.uses_lor_mesh = ( cs->getMfemMeshData()->GetLORMesh() != nullptr );
+    const TimestepSettings settings = detail::makeTimestepSettings( *cs );
     timestep_settings = settings;
     if ( settings.active_criteria.nodal_penalty_cfl && cs->getMfemMeshData()->HasRedecompMesh() ) {
       parent_cfl_data.emplace( detail::prepareMfemParentPenaltyCfl( *cs ) );

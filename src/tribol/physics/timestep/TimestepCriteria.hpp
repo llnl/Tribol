@@ -57,11 +57,11 @@ struct TimestepPointData {
  * @brief Pair-level inputs for the pair-local spring-mass CFL criterion.
  */
 struct TimestepPairSpringMassData {
-  RealT inv_mass1{ 0.0 };                   ///< Effective normal-direction inverse mass of geometry1's element.
-  RealT inv_mass2{ 0.0 };                   ///< Effective normal-direction inverse mass of geometry2's element.
-  RealT penalty_stiffness_per_area{ 0.0 };  ///< Effective normal penalty stiffness per unit overlap measure.
-  RealT overlap_measure{ 0.0 };             ///< Active overlap length (2D) or area (3D).
-  bool in_contact{ false };                 ///< True if the pair has active compressive contact.
+  RealT inv_mass1{ 0.0 };          ///< Effective normal-direction inverse mass of geometry1's surface element.
+  RealT inv_mass2{ 0.0 };          ///< Effective normal-direction inverse mass of geometry2's surface element.
+  RealT penalty_stiffness{ 0.0 };  ///< Effective normal penalty stiffness per unit overlap measure.
+  RealT overlap_measure{ 0.0 };    ///< Active overlap length (2D) or area (3D).
+  bool in_contact{ false };        ///< True if the pair has active compressive contact.
 };
 
 /**
@@ -213,47 +213,52 @@ struct VelocityProjectionTimestepCriterion {
 };
 
 /**
- * @brief Pair-local spring-mass CFL criterion using face effective normal inverse masses and overlap measure.
+ * @brief Pair-local spring-mass CFL criterion using surface-element effective normal inverse masses and overlap
+ * measure.
  *
  * Computes dt = C_stab / sqrt(k_pen * A_overlap * (inv_mass1 + inv_mass2)).
  */
 struct PairSpringMassCflTimestepCriterion {
   /**
    * @brief Evaluate the pair-local spring-mass CFL timestep limit.
-   * @param pair Pair-level inverse masses, penalty stiffness per area, and overlap measure.
+   * @param pair Pair-level inverse masses, penalty stiffness per unit overlap measure, and overlap measure.
    * @param settings Timestep settings supplying explicit_integrator_stability_factor.
    * @return Allowable timestep, or +infinity if this criterion does not vote.
    */
   TRIBOL_HOST_DEVICE static RealT evaluate( const TimestepPairSpringMassData& pair, const TimestepSettings& settings )
   {
     const RealT inf = axom::numeric_limits<RealT>::infinity();
-    if ( !pair.in_contact || pair.penalty_stiffness_per_area <= 0.0 || pair.overlap_measure <= 0.0 ) {
+    if ( !pair.in_contact || pair.penalty_stiffness <= 0.0 || pair.overlap_measure <= 0.0 ) {
       return inf;
     }
     const RealT effective_inv_mass = pair.inv_mass1 + pair.inv_mass2;
     if ( effective_inv_mass <= 0.0 ) {
       return inf;
     }
-    const RealT stiffness_bound = pair.penalty_stiffness_per_area * pair.overlap_measure * effective_inv_mass;
-    const RealT dt_cfl = settings.explicit_integrator_stability_factor / std::sqrt( stiffness_bound );
+    const RealT penalty_eigenvalue_bound = pair.penalty_stiffness * pair.overlap_measure * effective_inv_mass;
+    const RealT dt_cfl = settings.explicit_integrator_stability_factor / std::sqrt( penalty_eigenvalue_bound );
     return ( std::isfinite( dt_cfl ) && dt_cfl > 0.0 ) ? dt_cfl : inf;
   }
 };
 
 /**
- * @brief Assembled nodal penalty CFL criterion bounding M^{-1/2} K M^{-1/2} and M^{-1/2} C M^{-1/2} via row sums
- * (Gershgorin's circle theorem).
+ * @brief Assembled nodal penalty CFL criterion.
+ *
+ * accumulatePoint() accumulates Gershgorin row-sum bounds on M^{-1/2} K M^{-1/2} and M^{-1/2} C M^{-1/2} for
+ * non-MFEM surface meshes. finalizeFromBounds() converts any conservative upper bounds on lambda_max(M^{-1} K) and
+ * lambda_max(M^{-1} C) — from either surface Gershgorin row sums or parent-space Lanczos — into an explicit stability
+ * timestep.
  */
 struct NodalPenaltyCflTimestepCriterion {
   /**
    * @brief Accumulate one active integration point's mass-normalized row-sum contributions into DOF buffers.
    * @param point Integration point weights, penalties, normal, basis values, inverse masses, and DOF indices.
-   * @param stiffness_row_sums Per-DOF stiffness row-sum accumulator (length >= max touched DOF + 1).
+   * @param penalty_row_sums Per-DOF normal-penalty row-sum accumulator (length >= max touched DOF + 1).
    * @param damping_row_sums Optional per-DOF damping row-sum accumulator (may be empty if undamped).
    * @param invalid_mass Single-element flag set to 1 if an invalid inverse mass or out-of-range DOF index is seen.
    */
   TRIBOL_HOST_DEVICE static void accumulatePoint( const TimestepNodalPenaltyPointData& point,
-                                                  ArrayViewT<RealT> stiffness_row_sums,
+                                                  ArrayViewT<RealT> penalty_row_sums,
                                                   ArrayViewT<RealT> damping_row_sums, ArrayViewT<int> invalid_mass )
   {
     if ( point.integration_weight <= 0.0 ) {
@@ -283,19 +288,19 @@ struct NodalPenaltyCflTimestepCriterion {
           normal_abs_sum += abs_basis * std::abs( point.contact_normal[d] ) * sqrt_inv_m;
 
           if ( include_tangential ) {
-            for ( int target_d = 0; target_d < point.spatial_dim; ++target_d ) {
+            for ( int row_d = 0; row_d < point.spatial_dim; ++row_d ) {
               const RealT tangent_proj =
-                  ( target_d == d ? 1.0 : 0.0 ) - point.contact_normal[target_d] * point.contact_normal[d];
-              tangential_abs_sums[target_d] += abs_basis * sqrt_inv_m * std::abs( tangent_proj );
+                  ( row_d == d ? 1.0 : 0.0 ) - point.contact_normal[row_d] * point.contact_normal[d];
+              tangential_abs_sums[row_d] += abs_basis * sqrt_inv_m * std::abs( tangent_proj );
             }
           }
         }
       }
     }
 
-    const RealT stiffness_scale = point.integration_weight * point.penalty_stiffness;
+    const RealT weighted_penalty = point.integration_weight * point.penalty_stiffness;
     const RealT normal_damping_scale = point.integration_weight * point.normal_rate_penalty;
-    const IndexT stiffness_size = stiffness_row_sums.size();
+    const IndexT row_sums_size = penalty_row_sums.size();
 
     for ( int surface = 0; surface < 2; ++surface ) {
       for ( int basis_index = 0; basis_index < point.size_basis[surface]; ++basis_index ) {
@@ -306,12 +311,12 @@ struct NodalPenaltyCflTimestepCriterion {
             continue;
           }
           const IndexT dof = point.dof_indices[surface][basis_index][d];
-          if ( dof < 0 || dof >= stiffness_size ) {
+          if ( dof < 0 || dof >= row_sums_size ) {
             tribol::atomicMax( &invalid_mass[0], 1 );
             return;
           }
           const RealT abs_normal_coeff = abs_basis * std::abs( point.contact_normal[d] ) * sqrt_inv_m;
-          tribol::atomicAdd( &stiffness_row_sums[dof], stiffness_scale * abs_normal_coeff * normal_abs_sum );
+          tribol::atomicAdd( &penalty_row_sums[dof], weighted_penalty * abs_normal_coeff * normal_abs_sum );
           if ( accumulate_damping ) {
             const RealT damping_contrib =
                 normal_damping_scale * abs_normal_coeff * normal_abs_sum +
@@ -327,17 +332,17 @@ struct NodalPenaltyCflTimestepCriterion {
   }
 
   /**
-   * @brief Compute the stability timestep from global stiffness and damping bounds.
-   * @param stiffness_bound Conservative upper bound on lambda_max(M^{-1/2} K M^{-1/2}).
-   * @param damping_bound Conservative upper bound on lambda_max(M^{-1/2} C M^{-1/2}).
+   * @brief Compute the stability timestep from global normal-penalty and damping eigenvalue bounds.
+   * @param penalty_eigenvalue_bound Conservative upper bound on lambda_max(M^{-1} K).
+   * @param damping_bound Conservative upper bound on lambda_max(M^{-1} C).
    * @param settings Timestep settings supplying explicit_integrator_stability_factor.
    * @return Allowable timestep, or +infinity when the damped frequency bound is zero.
    */
-  TRIBOL_HOST_DEVICE static RealT finalizeFromBounds( RealT stiffness_bound, RealT damping_bound,
+  TRIBOL_HOST_DEVICE static RealT finalizeFromBounds( RealT penalty_eigenvalue_bound, RealT damping_bound,
                                                       const TimestepSettings& settings )
   {
     const RealT damped_frequency_bound =
-        std::sqrt( stiffness_bound + 0.25 * damping_bound * damping_bound ) + 0.5 * damping_bound;
+        std::sqrt( penalty_eigenvalue_bound + 0.25 * damping_bound * damping_bound ) + 0.5 * damping_bound;
     return damped_frequency_bound > 0.0 ? settings.explicit_integrator_stability_factor / damped_frequency_bound
                                         : axom::numeric_limits<RealT>::infinity();
   }

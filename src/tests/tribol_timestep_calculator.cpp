@@ -122,7 +122,7 @@ TEST( TimestepCalculatorTest, pair_spring_mass_cfl_matches_analytical_formula )
   TimestepPairSpringMassData pair;
   pair.inv_mass1 = 0.25;
   pair.inv_mass2 = 1.0 / 12.0;
-  pair.penalty_stiffness_per_area = 3.0;
+  pair.penalty_stiffness = 3.0;
   pair.overlap_measure = 2.0;
   pair.in_contact = true;
 
@@ -227,7 +227,7 @@ TEST( TimestepCalculatorTest, runtime_criteria_toggles_control_active_checks )
   TimestepPairSpringMassData pair;
   pair.inv_mass1 = 0.25;
   pair.inv_mass2 = 0.25;
-  pair.penalty_stiffness_per_area = 100.0;
+  pair.penalty_stiffness = 100.0;
   pair.overlap_measure = 1.0;
   pair.in_contact = true;
 
@@ -313,7 +313,7 @@ RealT reducePairSpringMassCfl( const ArrayViewT<const RealT>& inv_masses_view, c
     TimestepPairSpringMassData pair;
     pair.inv_mass1 = inv_masses_view[i];
     pair.inv_mass2 = inv_masses_view[i];
-    pair.penalty_stiffness_per_area = 2.0;
+    pair.penalty_stiffness = 2.0;
     pair.overlap_measure = 1.0;
     pair.in_contact = true;
     const RealT dt = calculator.evaluatePairSpringMassCfl( pair );
