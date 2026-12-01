@@ -481,8 +481,8 @@ struct EnforcementOptions {
 struct TimestepCriteria {
   bool current_gap = true;            ///< Limit timestep when current interpenetration exceeds pen_frac * thickness.
   bool velocity_projection = true;    ///< Limit timestep when velocity-projected gap exceeds pen_frac * thickness.
-  bool nodal_penalty_cfl = true;      ///< Assembled nodal penalty CFL bound on M^{-1/2} K M^{-1/2} (and damping).
-  bool pair_spring_mass_cfl = false;  ///< Pair-local spring-mass CFL from face inverse masses and overlap measure.
+  bool nodal_penalty_cfl = true;      ///< Assembled nodal penalty CFL bound on M^{-1} K (and damping).
+  bool pair_spring_mass_cfl = false;  ///< Pair-local spring-mass CFL from surface-element inverse masses and overlap.
 
   /** @brief Return true if at least one timestep criterion is enabled. */
   TRIBOL_HOST_DEVICE constexpr bool anyEnabled() const
@@ -496,7 +496,7 @@ struct TimestepCriteria {
   /** @brief Return true if any enabled criterion reads element thicknesses. */
   TRIBOL_HOST_DEVICE constexpr bool requiresElementThickness() const { return current_gap || velocity_projection; }
 
-  /** @brief Return true if any enabled criterion reads component-wise inverse diagonal masses. */
+  /** @brief Return true if any enabled criterion reads inverse mass data. */
   TRIBOL_HOST_DEVICE constexpr bool requiresInverseMass() const { return nodal_penalty_cfl || pair_spring_mass_cfl; }
 
   /** @brief Compare two criterion selections for equality. */

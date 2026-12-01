@@ -4,6 +4,40 @@
 // SPDX-License-Identifier: (MIT)
 
 #include "tribol/physics/timestep/TimestepCalculator.hpp"
+#include "tribol/mesh/CouplingScheme.hpp"
+
+#ifdef TRIBOL_USE_MPI
+#include <mpi.h>
+#endif
+
+namespace tribol::detail {
+
+TimestepSettings makeTimestepSettings( CouplingScheme& scheme )
+{
+  const auto& params = scheme.getParameters();
+  TimestepSettings settings;
+  settings.active_criteria = params.timestep_criteria;
+  settings.pen_frac = params.timestep_pen_frac;
+  settings.explicit_integrator_stability_factor = params.explicit_integrator_stability_factor;
+#ifdef BUILD_REDECOMP
+  if ( scheme.hasMfemData() ) {
+    const auto& mesh_data = *scheme.getMfemMeshData();
+    settings.communicator = mesh_data.GetParentCoords().ParFESpace()->GetComm();
+    settings.use_mpi = true;
+    settings.uses_lor_mesh = ( mesh_data.GetLORMesh() != nullptr );
+    return settings;
+  }
+#endif
+#ifdef TRIBOL_USE_MPI
+  int mpi_initialized = 0;
+  MPI_Initialized( &mpi_initialized );
+  settings.communicator = scheme.getProblemComm();
+  settings.use_mpi = ( mpi_initialized != 0 );
+#endif
+  return settings;
+}
+
+}  // namespace tribol::detail
 
 #ifdef BUILD_REDECOMP
 
@@ -14,8 +48,6 @@
 #include <limits>
 #include <utility>
 #include <vector>
-
-#include "tribol/mesh/CouplingScheme.hpp"
 
 namespace tribol::detail {
 
@@ -72,20 +104,20 @@ std::pair<RealT, std::vector<RealT>> largestSymmetricTridiagonalEigenpair( const
     RealT max_off_diag = 0.0;
     for ( int p = 0; p < m; ++p ) {
       for ( int r = p + 1; r < m; ++r ) {
-        const RealT apq = a[static_cast<std::size_t>( p * m + r )];
-        max_off_diag = std::max( max_off_diag, std::abs( apq ) );
-        if ( std::abs( apq ) <= off_diag_threshold ) {
+        const RealT apr = a[static_cast<std::size_t>( p * m + r )];
+        max_off_diag = std::max( max_off_diag, std::abs( apr ) );
+        if ( std::abs( apr ) <= off_diag_threshold ) {
           continue;
         }
         const RealT app = a[static_cast<std::size_t>( p * m + p )];
         const RealT arr = a[static_cast<std::size_t>( r * m + r )];
-        const RealT tau = ( arr - app ) / ( 2.0 * apq );
+        const RealT tau = ( arr - app ) / ( 2.0 * apr );
         const RealT t = ( tau >= 0.0 ? 1.0 : -1.0 ) / ( std::abs( tau ) + std::sqrt( 1.0 + tau * tau ) );
         const RealT c = 1.0 / std::sqrt( 1.0 + t * t );
         const RealT s = t * c;
 
-        a[static_cast<std::size_t>( p * m + p )] = app - t * apq;
-        a[static_cast<std::size_t>( r * m + r )] = arr + t * apq;
+        a[static_cast<std::size_t>( p * m + p )] = app - t * apr;
+        a[static_cast<std::size_t>( r * m + r )] = arr + t * apr;
         a[static_cast<std::size_t>( p * m + r )] = 0.0;
         a[static_cast<std::size_t>( r * m + p )] = 0.0;
 
@@ -151,17 +183,17 @@ MfemParentPenaltyCflData prepareMfemParentPenaltyCfl( CouplingScheme& scheme )
 }
 
 std::optional<ParentPenaltyEigenvalueResult> computeParentPenaltyEigenvalue(
-    const mfem::HypreParMatrix& penalty_matrix, const MfemMeshData& mesh_data,
+    const mfem::HypreParMatrix& contact_matrix, const MfemMeshData& mesh_data,
     std::optional<std::reference_wrapper<const mfem::Vector>> initial_vector )
 {
-  const MPI_Comm comm = penalty_matrix.GetComm();
-  const int local_size = penalty_matrix.Height();
+  const MPI_Comm comm = contact_matrix.GetComm();
+  const int local_size = contact_matrix.Height();
   const mfem::Operator* inverse_mass_op = mesh_data.GetParentInverseMassOperator();
   mfem::Vector diagonal_inverse_mass;
 
   if ( inverse_mass_op ) {
     int invalid_op = ( inverse_mass_op->Height() != local_size || inverse_mass_op->Width() != local_size ||
-                       penalty_matrix.Width() != local_size )
+                       contact_matrix.Width() != local_size )
                          ? 1
                          : 0;
     MPI_Allreduce( MPI_IN_PLACE, &invalid_op, 1, MPI_INT, MPI_MAX, comm );
@@ -179,7 +211,7 @@ std::optional<ParentPenaltyEigenvalueResult> computeParentPenaltyEigenvalue(
     const bool compatible_space =
         mass_space && mass_space->GetParMesh() == parent_space.GetParMesh() &&
         mass_space->GetVDim() == parent_space.GetVDim() && mass_space->GetOrdering() == parent_space.GetOrdering() &&
-        mass_space->GetTrueVSize() == penalty_matrix.Width() && penalty_matrix.Width() == local_size &&
+        mass_space->GetTrueVSize() == contact_matrix.Width() && contact_matrix.Width() == local_size &&
         std::strcmp( mass_space->FEColl()->Name(), parent_space.FEColl()->Name() ) == 0;
 
     int invalid_mass = compatible_space ? 0 : 1;
@@ -229,7 +261,7 @@ std::optional<ParentPenaltyEigenvalueResult> computeParentPenaltyEigenvalue(
 
   // Build an MPI-decomposition-independent pseudo-random vector for cold starts or blending into a warm-start guess.
   mfem::Vector random_vec( local_size );
-  const HYPRE_BigInt global_row_start = local_size > 0 ? penalty_matrix.GetRowStarts()[0] : 0;
+  const HYPRE_BigInt global_row_start = local_size > 0 ? contact_matrix.GetRowStarts()[0] : 0;
   fillDeterministicRandomVector( random_vec, global_row_start );
 
   mfem::Vector v0( local_size );
@@ -238,7 +270,7 @@ std::optional<ParentPenaltyEigenvalueResult> computeParentPenaltyEigenvalue(
 
   if ( initial_vector.has_value() ) {
     v0 = initial_vector->get();
-    penalty_matrix.Mult( v0, w0 );
+    contact_matrix.Mult( v0, w0 );
     const RealT guess_norm_sq = mfem::InnerProduct( comm, v0, w0 );
     if ( std::isfinite( guess_norm_sq ) && guess_norm_sq > 0.0 ) {
       const RealT inv_norm = 1.0 / std::sqrt( guess_norm_sq );
@@ -247,7 +279,7 @@ std::optional<ParentPenaltyEigenvalueResult> computeParentPenaltyEigenvalue(
       // Blend a small deterministic perturbation so newly activated contact patches orthogonal to the previous
       // eigenvector still enter the Krylov subspace without noticeably perturbing a converged warm start.
       mfem::Vector w_rand( local_size );
-      penalty_matrix.Mult( random_vec, w_rand );
+      contact_matrix.Mult( random_vec, w_rand );
       const RealT rand_norm_sq = mfem::InnerProduct( comm, random_vec, w_rand );
       if ( std::isfinite( rand_norm_sq ) && rand_norm_sq > 0.0 ) {
         constexpr RealT warm_start_perturbation = 1.0e-7;
@@ -269,7 +301,7 @@ std::optional<ParentPenaltyEigenvalueResult> computeParentPenaltyEigenvalue(
 
   if ( !have_v0 ) {
     v0 = random_vec;
-    penalty_matrix.Mult( v0, w0 );
+    contact_matrix.Mult( v0, w0 );
     const RealT k_norm_sq = mfem::InnerProduct( comm, v0, w0 );
     if ( !std::isfinite( k_norm_sq ) ) {
       SLIC_ERROR(
@@ -331,7 +363,7 @@ std::optional<ParentPenaltyEigenvalueResult> computeParentPenaltyEigenvalue(
       return ParentPenaltyEigenvalueResult{ 0.0, mfem::Vector() };
     }
 
-    penalty_matrix.Mult( z, r );
+    contact_matrix.Mult( z, r );
 
     // Three-term Lanczos update followed by one pass of K-inner-product modified Gram-Schmidt reorthogonalization.
     z.Add( -alpha_j, v_basis[static_cast<std::size_t>( j )] );

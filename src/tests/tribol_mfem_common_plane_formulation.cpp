@@ -1756,6 +1756,61 @@ TEST( MfemCommonPlaneTimestepTest, computes_consistent_mass_operator_and_warm_st
   EXPECT_SLIC_ERROR(
       formulation->computeNodalResiduals( scheme.getMesh1().getView(), scheme.getMesh2().getView(), bad_inputs ) );
 
+  // Legacy MFEM COMMON_PLANE also supports registerMfemInverseMassOperator and matches one-point formulation dt.
+  setQuadratureOrder( coupling_scheme_id, one_point_polynomial_order );
+  RealT one_point_consistent_dt = 10.0;
+  ASSERT_EQ( update( 1, 0.0, one_point_consistent_dt ), 0 );
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, false );
+  updateMfemParallelDecomposition( 1, true );
+  RealT legacy_consistent_dt = 10.0;
+  ASSERT_EQ( update( 2, 0.0, legacy_consistent_dt ), 0 );
+  EXPECT_NEAR( legacy_consistent_dt, one_point_consistent_dt, 1.0e-8 );
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, true, false );
+
+  // Enabling pair_spring_mass_cfl when only an inverse mass operator is registered reports a SLIC error.
+  setTimestepCriteria( coupling_scheme_id, TimestepCriteria{ false, false, false, true } );
+  updateMfemParallelDecomposition( 1, true );
+  RealT pair_dt = 10.0;
+  EXPECT_SLIC_ERROR( update( 3, 0.0, pair_dt ) );
+  setTimestepCriteria( coupling_scheme_id, TimestepCriteria{ false, false, true, false } );
+
+  // Mismatched operator dimensions and negative-definite operators report a SLIC error.
+  struct InvalidMassOperator final : public mfem::Operator {
+    RealT scale;
+    InvalidMassOperator( int size, RealT factor ) : mfem::Operator( size, size ), scale( factor ) {}
+    void Mult( const mfem::Vector& x, mfem::Vector& y ) const override { y.Set( scale, x ); }
+  };
+  InvalidMassOperator wrong_size_op( coord_space.GetTrueVSize() + 1, 1.0 );
+  registerMfemInverseMassOperator( coupling_scheme_id, wrong_size_op );
+  RealT invalid_dt = 10.0;
+  EXPECT_SLIC_ERROR( update( 4, 0.0, invalid_dt ) );
+
+  InvalidMassOperator negative_op( coord_space.GetTrueVSize(), -1.0 );
+  registerMfemInverseMassOperator( coupling_scheme_id, negative_op );
+  EXPECT_SLIC_ERROR( update( 4, 0.0, invalid_dt ) );
+
+  // Open contact (K == 0) produces no finite timestep vote and leaves cfl_eigenvector empty.
+  registerMfemInverseMassOperator( coupling_scheme_id, counting_inv_mass );
+  for ( int elem = 0; elem < parallel_mesh.GetNE(); ++elem ) {
+    if ( parallel_mesh.GetAttribute( elem ) != upper_attribute ) {
+      continue;
+    }
+    mfem::Array<int> dofs;
+    coord_space.GetElementDofs( elem, dofs );
+    for ( const int dof : dofs ) {
+      coords[coord_space.DofToVDof( dof, 1 )] += 0.1;
+    }
+  }
+  updateMfemParallelDecomposition( 1, true );
+  ASSERT_TRUE( scheme.init() );
+  const auto open_result = scheme.getContactFormulation()->computeNodalResiduals(
+      scheme.getMesh1().getView(), scheme.getMesh2().getView(), cold_inputs );
+  EXPECT_FALSE( open_result.time_step.has_value() );
+  EXPECT_FALSE( open_result.cfl_eigenvector.has_value() );
+  RealT open_dt = 10.0;
+  ASSERT_EQ( update( 5, 0.0, open_dt ), 0 );
+  EXPECT_TRUE( std::isinf( open_dt ) );
+
   finalize();
 }
 

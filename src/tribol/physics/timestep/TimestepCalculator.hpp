@@ -42,6 +42,13 @@ class CouplingScheme;
 
 namespace detail {
 
+/**
+ * @brief Populate TimestepSettings from a CouplingScheme's parameters, MPI communicator, and MFEM LOR state.
+ * @param scheme Coupling scheme supplying timestep criteria, parameters, and communicator.
+ * @return Populated TimestepSettings.
+ */
+TimestepSettings makeTimestepSettings( CouplingScheme& scheme );
+
 #ifdef BUILD_REDECOMP
 /** @brief MFEM data needed to calculate a nodal penalty CFL limit on parent true DOFs. */
 struct MfemParentPenaltyCflData {
@@ -68,13 +75,13 @@ struct ParentPenaltyEigenvalueResult {
  * Supports both a registered diagonal inverse mass ParGridFunction and a general symmetric positive semi-definite
  * mfem::Operator applying M^{-1} (e.g., consistent mass inversion).
  *
- * @param penalty_matrix Signed symmetric positive semi-definite penalty or damping matrix on parent true DOFs.
+ * @param contact_matrix Signed symmetric positive semi-definite penalty or damping matrix on parent true DOFs.
  * @param mesh_data Supplies either parent inverse diagonal mass or a parent inverse mass operator.
  * @param initial_vector Optional initial eigenvector guess on parent true DOFs to warm-start Lanczos.
  * @return Eigenvalue estimate and converged eigenvector (eigenvalue 0 for a zero operator), or std::nullopt on error.
  */
 std::optional<ParentPenaltyEigenvalueResult> computeParentPenaltyEigenvalue(
-    const mfem::HypreParMatrix& penalty_matrix, const MfemMeshData& mesh_data,
+    const mfem::HypreParMatrix& contact_matrix, const MfemMeshData& mesh_data,
     std::optional<std::reference_wrapper<const mfem::Vector>> initial_vector = std::nullopt );
 #else
 struct MfemParentPenaltyCflData;
@@ -89,7 +96,7 @@ struct QuadraturePointTimestepData {
   bool valid{ false };                              ///< True when local normals and orientation are usable.
   bool in_contact{ false };                         ///< True when the point is actively in contact.
   axom::primal::Vector<RealT, 3> contact_normal{};  ///< Contact unit normal pointing from geometry1 toward geometry2.
-  RealT penalty_stiffness{ 0.0 };                   ///< Normal penalty stiffness per unit area.
+  RealT penalty_stiffness{ 0.0 };                   ///< Normal penalty stiffness per unit overlap measure.
 };
 
 /**
@@ -129,7 +136,7 @@ class TimestepCalculator {
 
   /**
    * @brief Evaluate the pair-local spring-mass CFL criterion when enabled.
-   * @param pair Pair-level inverse masses, penalty stiffness per area, and overlap measure.
+   * @param pair Pair-level inverse masses, penalty stiffness per unit overlap measure, and overlap measure.
    * @return Allowable timestep, or +infinity if pair_spring_mass_cfl is disabled or does not vote.
    */
   TRIBOL_HOST_DEVICE RealT evaluatePairSpringMassCfl( const TimestepPairSpringMassData& pair ) const
@@ -143,33 +150,33 @@ class TimestepCalculator {
   /**
    * @brief Accumulate one integration point into nodal penalty CFL row sums when nodal_penalty_cfl is enabled.
    * @param point Integration point data.
-   * @param stiffness_row_sums Per-DOF stiffness row-sum accumulator.
+   * @param penalty_row_sums Per-DOF normal-penalty row-sum accumulator.
    * @param damping_row_sums Optional per-DOF damping row-sum accumulator.
    * @param invalid_mass Single-element error flag.
    */
   TRIBOL_HOST_DEVICE void accumulateNodalPenaltyPoint( const TimestepNodalPenaltyPointData& point,
-                                                       ArrayViewT<RealT> stiffness_row_sums,
+                                                       ArrayViewT<RealT> penalty_row_sums,
                                                        ArrayViewT<RealT> damping_row_sums,
                                                        ArrayViewT<int> invalid_mass ) const
   {
     if ( !settings_.active_criteria.nodal_penalty_cfl ) {
       return;
     }
-    NodalPenaltyCflTimestepCriterion::accumulatePoint( point, stiffness_row_sums, damping_row_sums, invalid_mass );
+    NodalPenaltyCflTimestepCriterion::accumulatePoint( point, penalty_row_sums, damping_row_sums, invalid_mass );
   }
 
   /**
-   * @brief Finalize the nodal penalty CFL stability timestep from global stiffness and damping bounds.
-   * @param stiffness_bound Conservative upper bound on lambda_max(M^{-1/2} K M^{-1/2}).
-   * @param damping_bound Conservative upper bound on lambda_max(M^{-1/2} C M^{-1/2}).
-   * @return Allowable timestep, or +infinity if nodal_penalty_cfl is disabled or no stiffness/damping was accumulated.
+   * @brief Finalize the nodal penalty CFL stability timestep from global normal-penalty and damping eigenvalue bounds.
+   * @param penalty_eigenvalue_bound Conservative upper bound on lambda_max(M^{-1} K).
+   * @param damping_bound Conservative upper bound on lambda_max(M^{-1} C).
+   * @return Allowable timestep, or +infinity if nodal_penalty_cfl is disabled or both bounds are zero.
    */
-  TRIBOL_HOST_DEVICE RealT finalizeNodalPenaltyCfl( RealT stiffness_bound, RealT damping_bound ) const
+  TRIBOL_HOST_DEVICE RealT finalizeNodalPenaltyCfl( RealT penalty_eigenvalue_bound, RealT damping_bound ) const
   {
     if ( !settings_.active_criteria.nodal_penalty_cfl ) {
       return axom::numeric_limits<RealT>::infinity();
     }
-    return NodalPenaltyCflTimestepCriterion::finalizeFromBounds( stiffness_bound, damping_bound, settings_ );
+    return NodalPenaltyCflTimestepCriterion::finalizeFromBounds( penalty_eigenvalue_bound, damping_bound, settings_ );
   }
 
   /**
@@ -182,6 +189,15 @@ class TimestepCalculator {
   bool validateRequiredFields( const MeshData::Viewer& mesh1, const MeshData::Viewer& mesh2,
                                bool use_parent_mass = false ) const
   {
+    enum ValidationErrorIndex
+    {
+      MissingVelocity = 0,
+      MissingThickness = 1,
+      MissingSurfaceInverseMass = 2,
+      InvalidStabilityFactor = 3,
+      UnsupportedLorPairCfl = 4,
+      NumValidationErrors = 5
+    };
     const bool has_elements = mesh1.numberOfElements() > 0 && mesh2.numberOfElements() > 0;
     const auto criteria = settings_.active_criteria;
     const bool needs_nodal_surface_mass = criteria.nodal_penalty_cfl && !use_parent_mass;
@@ -190,17 +206,24 @@ class TimestepCalculator {
     const bool invalid_stability_factor =
         criteria.requiresInverseMass() && ( stability_factor <= 0.0 || !std::isfinite( stability_factor ) );
     const bool unsupported_pair_cfl_lor = criteria.pair_spring_mass_cfl && settings_.uses_lor_mesh;
-    int missing[5]{
+    int validation_errors[NumValidationErrors]{
         ( has_elements && isMissingVelocity( mesh1, mesh2 ) ) ? 1 : 0,
         ( has_elements && isMissingElementThickness( mesh1, mesh2 ) ) ? 1 : 0,
         ( has_elements && needs_surface_mass && ( !mesh1.hasInverseMass() || !mesh2.hasInverseMass() ) ) ? 1 : 0,
         invalid_stability_factor ? 1 : 0, unsupported_pair_cfl_lor ? 1 : 0 };
 #ifdef TRIBOL_USE_MPI
     if ( settings_.use_mpi ) {
-      MPI_Allreduce( MPI_IN_PLACE, missing, 5, MPI_INT, MPI_MAX, settings_.communicator );
+      MPI_Allreduce( MPI_IN_PLACE, validation_errors, NumValidationErrors, MPI_INT, MPI_MAX, settings_.communicator );
     }
 #endif
-    if ( missing[0] == 0 && missing[1] == 0 && missing[2] == 0 && missing[3] == 0 && missing[4] == 0 ) {
+    bool has_error = false;
+    for ( int i = 0; i < NumValidationErrors; ++i ) {
+      if ( validation_errors[i] != 0 ) {
+        has_error = true;
+        break;
+      }
+    }
+    if ( !has_error ) {
       return true;
     }
 
@@ -211,10 +234,10 @@ class TimestepCalculator {
       }
       missing_list += field_name;
     };
-    if ( missing[0] != 0 ) {
+    if ( validation_errors[MissingVelocity] != 0 ) {
       append_missing( "nodal velocities" );
     }
-    if ( missing[1] != 0 ) {
+    if ( validation_errors[MissingThickness] != 0 ) {
       append_missing( "element thicknesses" );
     }
     std::string error;
@@ -223,7 +246,7 @@ class TimestepCalculator {
               ". Register the missing fields on both meshes or disable the corresponding criteria via "
               "setTimestepCriteria().";
     }
-    if ( missing[2] != 0 ) {
+    if ( validation_errors[MissingSurfaceInverseMass] != 0 ) {
       if ( !error.empty() ) {
         error += " ";
       }
@@ -233,7 +256,7 @@ class TimestepCalculator {
           " via registerNodalInverseMass() or registerMfemInverseMass(), or disable the named criteria via "
           "setTimestepCriteria().";
     }
-    if ( missing[3] != 0 ) {
+    if ( validation_errors[InvalidStabilityFactor] != 0 ) {
       if ( !error.empty() ) {
         error += " ";
       }
@@ -243,7 +266,7 @@ class TimestepCalculator {
       error += cflCriteriaNames( criteria.nodal_penalty_cfl, criteria.pair_spring_mass_cfl );
       error += " via setTimestepCriteria().";
     }
-    if ( missing[4] != 0 ) {
+    if ( validation_errors[UnsupportedLorPairCfl] != 0 ) {
       if ( !error.empty() ) {
         error += " ";
       }
@@ -321,7 +344,7 @@ class TimestepCalculator {
    * TractionFunction::computeTimestepDataAtQuadraturePoint() for local normals, contact activation, and penalty
    * stiffness, and runs all active criteria in TimestepSettings.
    *
-   * @tparam Exec Concrete execution mode for the pair and row-sum reduction kernels.
+   * @tparam Exec Concrete execution mode for pair evaluation and parent matrix packing.
    * @tparam RuleGenerator Pair quadrature rule generator.
    * @tparam TractionFunction Point traction function providing computePairGeometryData() and
    * computeTimestepDataAtQuadraturePoint().
@@ -333,6 +356,8 @@ class TimestepCalculator {
    * @param pair_integral Configured pair traction integral supplying the rule generator and traction function.
    * @param current_dt Optional incoming simulation timestep used by velocity-projection voting.
    * @param parent_cfl_data MFEM transfer and parent mass data required when nodal_penalty_cfl is enabled.
+   * @param initial_vector Optional initial eigenvector guess on parent true DOFs to warm-start Lanczos (Redecomp).
+   * @param cfl_eigenvector Optional output receiving the converged dominant eigenvector on parent true DOFs (Redecomp).
    * @return Unclamped global allowable timestep, or std::nullopt when no active criterion votes or inputs are invalid.
    */
   template <ExecutionMode Exec, PairRuleGenerator RuleGenerator, PairTractionFunction<RuleGenerator> TractionFunction,
@@ -523,7 +548,7 @@ class TimestepCalculator {
           if ( local_invalid_mass ) {
             tribol::atomicMax( &invalid_pair_mass[0], 1 );
           } else {
-            pair_data.penalty_stiffness_per_area = weighted_penalty_stiffness / active_overlap_measure;
+            pair_data.penalty_stiffness = weighted_penalty_stiffness / active_overlap_measure;
             pair_data.overlap_measure = active_overlap_measure;
             pair_data.in_contact = true;
             const RealT dt_pair = calculator.evaluatePairSpringMassCfl( pair_data );
