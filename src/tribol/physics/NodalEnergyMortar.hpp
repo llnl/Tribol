@@ -183,7 +183,7 @@ struct NodalPenaltyEnforcement {
                                             detail::EnergyMortarNodalQuantities& quantities,
                                             [[maybe_unused]] const ContactFormulationInputs& inputs ) const
   {
-    const auto algebra_policy = shared::HyprePolicy::fromExecutionMode( Exec );
+    const auto algebra_policy = jacobian_data.policy();
     const auto make_vector = [&] {
       shared::ParVector vector( algebra_policy,
                                 const_cast<mfem::ParFiniteElementSpace*>( &submesh_data.GetSubmeshFESpace() ) );
@@ -309,7 +309,7 @@ struct NodalLagrangeMultiplierEnforcement {
                                             detail::EnergyMortarNodalQuantities& quantities,
                                             const ContactFormulationInputs& inputs ) const
   {
-    const auto algebra_policy = shared::HyprePolicy::fromExecutionMode( Exec );
+    const auto algebra_policy = jacobian_data.policy();
     shared::ParVector pressure( algebra_policy, *inputs.multiplier );
     const RealT energy = pressure.dot( quantities.weighted_gap.values );
     auto& weighted_gap_jacobian = quantities.weighted_gap.jacobian;

@@ -19,6 +19,8 @@
 #include <limits>
 #include "axom/slic/core/SimpleLogger.hpp"
 #include "mfem.hpp"
+#include "shared/math/ParSparseMat.hpp"
+#include "shared/math/ParVector.hpp"
 #include "shared/mesh/MeshBuilder.hpp"
 #include "tribol/geom/SmoothedProjectedEdgeMapping.hpp"
 #include "tribol/geom/OffsetGap.hpp"
@@ -36,6 +38,12 @@
 #include "tribol/search/ProjectedEdgeSearch.hpp"
 
 namespace {
+
+void ApplyMatrix( const mfem::HypreParMatrix& matrix, const mfem::Vector& input, mfem::Vector& output )
+{
+  const auto policy = shared::ParSparseMatView::policyOf( matrix );
+  shared::ParSparseMatView( const_cast<mfem::HypreParMatrix*>( &matrix ), policy ).mult( input, output );
+}
 constexpr int one_point_polynomial_order = tribol::EdgeQuadratureRuleGenerator<1>::polynomial_order;
 constexpr int two_point_polynomial_order = tribol::EdgeQuadratureRuleGenerator<2>::polynomial_order;
 constexpr int three_point_polynomial_order = tribol::EdgeQuadratureRuleGenerator<3>::polynomial_order;
@@ -252,7 +260,7 @@ TEST_P( MfemEnergyMortarFormulationTest, zero_gap_keeps_compressive_derivative )
   for ( int dof = 0; dof < direction.Size(); ++dof ) {
     direction[dof] = dof + 1.0;
   }
-  zero_gap_result.df_dx->Mult( direction, action );
+  ApplyMatrix( *zero_gap_result.df_dx, direction, action );
   EXPECT_GT( mfem::InnerProduct( MPI_COMM_WORLD, action, action ), 1.0e-12 );
 }
 
@@ -351,8 +359,63 @@ TEST_P( MfemEnergyMortarFormulationTest, returns_owned_outputs_for_each_calculat
   mfem::Vector direction( retained_residual_result.df_dx->Width() );
   mfem::Vector action( retained_residual_result.df_dx->Height() );
   direction = 1.0;
-  retained_residual_result.df_dx->Mult( direction, action );
+  ApplyMatrix( *retained_residual_result.df_dx, direction, action );
   EXPECT_TRUE( std::isfinite( action.Norml2() ) );
+}
+
+// Public copy getters preserve native residency by default and honor an explicit destination without changing the
+// coupling scheme's retained results.
+TEST_P( MfemEnergyMortarFormulationTest, result_getters_copy_to_explicit_policies )
+{
+  using namespace tribol;
+  constexpr int contact_rank_count = 1;
+  updateMfemParallelDecomposition( contact_rank_count, true );
+  RealT dt = 1.0;
+  ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
+  auto& coupling_scheme = CouplingSchemeManager::getInstance().at( coupling_scheme_id );
+  const auto native_policy = coupling_scheme.getMfemJacobianData()->policy();
+
+  const auto native_residual = getMfemContactResidual( coupling_scheme_id );
+  const auto host_residual = getMfemContactResidual( coupling_scheme_id, shared::HyprePolicy::hostSequential() );
+  EXPECT_TRUE( shared::ParVectorView::policyOf( native_residual ) == native_policy );
+  EXPECT_TRUE( shared::ParVectorView::policyOf( host_residual ) == shared::HyprePolicy::hostSequential() );
+
+  const auto native_dfdx = getMfemDfDx( coupling_scheme_id );
+  const auto host_dfdx = getMfemDfDx( coupling_scheme_id, shared::HyprePolicy::hostSequential() );
+  ASSERT_NE( native_dfdx, nullptr );
+  ASSERT_NE( host_dfdx, nullptr );
+  EXPECT_NE( native_dfdx.get(), host_dfdx.get() );
+  EXPECT_TRUE( shared::ParSparseMatView::policyOf( *native_dfdx ) == native_policy );
+  EXPECT_TRUE( shared::ParSparseMatView::policyOf( *host_dfdx ) == shared::HyprePolicy::hostSequential() );
+
+  const bool uses_nodal_enforcement = std::get<0>( GetParam() ) == EnforcementLocation::Nodal;
+  if ( uses_nodal_enforcement ) {
+    const auto host_gap = getMfemContactGap( coupling_scheme_id, shared::HyprePolicy::hostSequential() );
+    const auto host_pressure = getMfemContactPressure( coupling_scheme_id, shared::HyprePolicy::hostSequential() );
+    const auto host_gap_jacobian =
+        getMfemWeightedGapJacobian( coupling_scheme_id, shared::HyprePolicy::hostSequential() );
+    EXPECT_TRUE( shared::ParVectorView::policyOf( host_gap ) == shared::HyprePolicy::hostSequential() );
+    EXPECT_TRUE( shared::ParVectorView::policyOf( host_pressure ) == shared::HyprePolicy::hostSequential() );
+    ASSERT_NE( host_gap_jacobian, nullptr );
+    EXPECT_TRUE( shared::ParSparseMatView::policyOf( *host_gap_jacobian ) == shared::HyprePolicy::hostSequential() );
+  }
+
+  EXPECT_EQ( getMfemDfDp( coupling_scheme_id, shared::HyprePolicy::hostSequential() ), nullptr );
+
+#if defined( TRIBOL_USE_UMPIRE ) && defined( TRIBOL_USE_CUDA )
+  const shared::HyprePolicy device_policy( shared::MemorySpace::Device, shared::ExecutionMode::Cuda );
+#elif defined( TRIBOL_USE_UMPIRE ) && defined( TRIBOL_USE_HIP )
+  const shared::HyprePolicy device_policy( shared::MemorySpace::Device, shared::ExecutionMode::Hip );
+#endif
+#if defined( TRIBOL_USE_UMPIRE ) && ( defined( TRIBOL_USE_CUDA ) || defined( TRIBOL_USE_HIP ) )
+  const auto device_residual = getMfemContactResidual( coupling_scheme_id, device_policy );
+  const auto device_dfdx = getMfemDfDx( coupling_scheme_id, device_policy );
+  EXPECT_TRUE( shared::ParVectorView::policyOf( device_residual ) == device_policy );
+  ASSERT_NE( device_dfdx, nullptr );
+  EXPECT_TRUE( shared::ParSparseMatView::policyOf( *device_dfdx ) == device_policy );
+  EXPECT_TRUE( shared::ParVectorView::policyOf( native_residual ) == native_policy );
+  EXPECT_TRUE( shared::ParSparseMatView::policyOf( *native_dfdx ) == native_policy );
+#endif
 }
 
 // Springs in series must scale the residual, Jacobian, and energy for either location and each host Gauss rule.
@@ -373,7 +436,7 @@ TEST_P( MfemEnergyMortarFormulationTest, accepts_series_penalty_stiffness )
   for ( int dof = 0; dof < direction.Size(); ++dof ) {
     direction[dof] = 1.0 + 0.1 * dof;
   }
-  series_penalty_result.df_dx->Mult( direction, series_penalty_jacobian_action );
+  ApplyMatrix( *series_penalty_result.df_dx, direction, series_penalty_jacobian_action );
   for ( const auto execution_mode : { ExecutionMode::Sequential
 #ifdef TRIBOL_USE_OPENMP
                                       ,
@@ -418,7 +481,7 @@ TEST_P( MfemEnergyMortarFormulationTest, accepts_series_penalty_stiffness )
     EXPECT_LT( average_penalty_result.residual->Norml2(), 1.0e-11 );
     EXPECT_NEAR( *average_penalty_result.energy, stiffness_ratio * *series_penalty_result.energy, 1.0e-11 );
     mfem::Vector average_penalty_jacobian_action( average_penalty_result.df_dx->Height() );
-    average_penalty_result.df_dx->Mult( direction, average_penalty_jacobian_action );
+    ApplyMatrix( *average_penalty_result.df_dx, direction, average_penalty_jacobian_action );
     average_penalty_jacobian_action.Add( -stiffness_ratio, series_penalty_jacobian_action );
     EXPECT_LT( average_penalty_jacobian_action.Norml2(), 1.0e-11 );
   }
@@ -695,6 +758,16 @@ TEST( MfemEnergyMortarConfiguration, lm_residuals_use_supplied_multiplier )
   ASSERT_GT( weighted_gap_sum, 0.0 ) << "The configuration must produce nonzero weighted gaps.";
   EXPECT_NEAR( *multiplier_result.energy, mfem::InnerProduct( MPI_COMM_WORLD, multiplier, *multiplier_result.gap ),
                1.0e-12 );
+
+  tribol::RealT dt = 1.0;
+  ASSERT_EQ( tribol::update( coupling_scheme_id, 0.0, dt ), 0 );
+  const auto host_policy = shared::HyprePolicy::hostSequential();
+  const auto dfdp_copy = tribol::getMfemDfDp( coupling_scheme_id, host_policy );
+  const auto pressure_copy = tribol::getMfemContactPressure( coupling_scheme_id, host_policy );
+  ASSERT_NE( dfdp_copy, nullptr );
+  EXPECT_TRUE( shared::ParSparseMatView::policyOf( *dfdp_copy ) == host_policy );
+  EXPECT_TRUE( shared::ParVectorView::policyOf( pressure_copy ) == host_policy );
+  EXPECT_EQ( &tribol::getMfemContactPressure( coupling_scheme_id ), &multiplier );
 }
 
 // Energy Mortar uses scalar transfer data for nodal assembly but returns gap and pressure through its result.
@@ -758,7 +831,7 @@ TEST_P( MfemEnergyMortarFormulationTest, switches_locations_without_rebuilding_t
     }
     mfem::Vector direction( location_result.df_dx->Width() ), jacobian_action( location_result.df_dx->Height() );
     direction = 1.0;
-    location_result.df_dx->Mult( direction, jacobian_action );
+    ApplyMatrix( *location_result.df_dx, direction, jacobian_action );
     EXPECT_TRUE( std::isfinite( jacobian_action.Norml2() ) );
   }
 }
@@ -828,8 +901,8 @@ TEST_P( MfemEnergyMortarFormulationTest, nodal_activation_preserves_only_compres
   for ( int dof = 0; dof < direction.Size(); ++dof ) {
     direction[dof] = dof + 1.0;
   }
-  penalty_gap_result.weighted_gap_jacobian->Mult( direction, penalty_action );
-  signed_gap_result.weighted_gap_jacobian->Mult( direction, signed_gap_action );
+  ApplyMatrix( *penalty_gap_result.weighted_gap_jacobian, direction, penalty_action );
+  ApplyMatrix( *signed_gap_result.weighted_gap_jacobian, direction, signed_gap_action );
   int local_open = 0, local_closed = 0;
   for ( int node = 0; node < signed_gap_result.gap->Size(); ++node ) {
     if ( ( *signed_gap_result.gap )[node] > 1.0e-12 ) {
@@ -888,7 +961,7 @@ TEST_P( MfemEnergyMortarFormulationTest, assembled_residual_and_jacobian_match_d
   EXPECT_NEAR( directional_residual, finite_difference_energy, 1.0e-5 );
 
   mfem::Vector jacobian_action( coordinate_space_->GetTrueVSize() );
-  base_result.df_dx->Mult( coordinate_true_direction, jacobian_action );
+  ApplyMatrix( *base_result.df_dx, coordinate_true_direction, jacobian_action );
   mfem::Vector finite_difference_residual( *forward_result.residual );
   finite_difference_residual -= *backward_result.residual;
   finite_difference_residual *= 1.0 / ( 2.0 * step );

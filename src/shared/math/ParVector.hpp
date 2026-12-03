@@ -22,7 +22,11 @@ namespace shared {
 class ParVector;
 class ParSparseMatView;
 
-/** @brief Non-owning parallel-vector access with an explicit HYPRE policy. */
+/**
+ * @brief Non-owning parallel-vector access with an explicit HYPRE policy.
+ *
+ * Borrowing never moves vector data. Algebra validates both operands and never migrates either one implicitly.
+ */
 class ParVectorView {
  public:
   /**
@@ -35,13 +39,19 @@ class ParVectorView {
   /** @brief Preserve borrowed vector ownership when the view is destroyed. */
   virtual ~ParVectorView() = default;
 
-  /** @return Mutable access to the borrowed MFEM vector. */
+  /**
+   * @brief Access the MFEM vector for interoperability code.
+   *
+   * This escape hatch does not activate policy() and does not make raw numerical operations safe. If external code
+   * changes vector residency, the next wrapper operation reports the stale policy before accessing numerical data.
+   * @return Mutable access to the borrowed MFEM vector.
+   */
   mfem::HypreParVector& get() { return *vec_; }
-  /** @return Read-only access to the borrowed MFEM vector. */
+  /** @copydoc get() */
   const mfem::HypreParVector& get() const { return *vec_; }
-  /** @return Mutable pointer access to the borrowed MFEM vector. */
+  /** @copydoc get() */
   mfem::HypreParVector* operator->() { return vec_; }
-  /** @return Read-only pointer access to the borrowed MFEM vector. */
+  /** @copydoc get() */
   const mfem::HypreParVector* operator->() const { return vec_; }
   /**
    * @param i Local entry index.

@@ -30,6 +30,9 @@ class ParVectorView;
  *
  * HYPRE 2.33 supports host and device matrix storage. Dynamic and unified Tribol memory spaces must be resolved before
  * constructing this policy so every matrix and vector operation has one unambiguous HYPRE configuration.
+ *
+ * Wrapper operations temporarily change HYPRE's process-wide settings and restore the caller's settings afterward.
+ * Unrelated MFEM or HYPRE calls must not run concurrently from another host thread during one wrapper operation.
  */
 class HyprePolicy {
  public:

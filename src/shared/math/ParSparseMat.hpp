@@ -24,7 +24,11 @@ namespace shared {
 
 class ParSparseMat;
 
-/** @brief Non-owning parallel sparse-matrix access with an explicit HYPRE policy. */
+/**
+ * @brief Non-owning parallel sparse-matrix access with an explicit HYPRE policy.
+ *
+ * Borrowing never moves matrix data. Algebra validates both operands and never migrates either one implicitly.
+ */
 class ParSparseMatView {
  public:
   /**
@@ -37,13 +41,19 @@ class ParSparseMatView {
   /** @brief Preserve borrowed matrix ownership when the view is destroyed. */
   virtual ~ParSparseMatView() = default;
 
-  /** @return Mutable access to the borrowed MFEM matrix. */
+  /**
+   * @brief Access the MFEM matrix for interoperability code.
+   *
+   * This escape hatch does not activate policy() and does not make raw numerical operations safe. If external code
+   * changes matrix residency, the next wrapper operation reports the stale policy before accessing numerical data.
+   * @return Mutable access to the borrowed MFEM matrix.
+   */
   mfem::HypreParMatrix& get() { return *mat_; }
-  /** @return Read-only access to the borrowed MFEM matrix. */
+  /** @copydoc get() */
   const mfem::HypreParMatrix& get() const { return *mat_; }
-  /** @return Mutable pointer access to the borrowed MFEM matrix. */
+  /** @copydoc get() */
   mfem::HypreParMatrix* operator->() { return mat_; }
-  /** @return Read-only pointer access to the borrowed MFEM matrix. */
+  /** @copydoc get() */
   const mfem::HypreParMatrix* operator->() const { return mat_; }
   /** @return Number of locally owned matrix rows. */
   int height() const { return mat_->Height(); }
@@ -268,7 +278,12 @@ class ParSparseMatView {
   HyprePolicy policy_;
 };
 
-/** @brief Owning parallel sparse matrix with an explicit HYPRE policy. */
+/**
+ * @brief Owning parallel sparse matrix with an explicit HYPRE policy.
+ *
+ * HyprePolicy controls numerical matrix data. Row and column partition arrays are copied into host-owned storage so
+ * temporary MFEM finite-element spaces cannot invalidate an owned matrix.
+ */
 class ParSparseMat : public ParSparseMatView {
  public:
   /** @brief Destroy the owned matrix under its actual HYPRE memory location. */

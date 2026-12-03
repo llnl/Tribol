@@ -19,6 +19,7 @@
 #include "shared/math/ParVector.hpp"
 #include "shared/math/ParSparseMat.hpp"
 #include "ScopedHypreSettings.hpp"
+#include "SlicErrorTest.hpp"
 
 namespace {
 
@@ -177,6 +178,15 @@ TEST_F( ParSparseMatTest, HostConstructionAndDestructionRestoreDeviceGlobalPolic
   HYPRE_ExecutionPolicy execution_policy;
   HYPRE_GetExecutionPolicy( &execution_policy );
   EXPECT_EQ( execution_policy, HYPRE_EXEC_DEVICE );
+}
+
+TEST_F( ParSparseMatTest, RejectsWrongDeclaredPolicy )
+{
+  constexpr HYPRE_BigInt global_size = 10;
+  auto row_starts = GetRowStarts( MPI_COMM_WORLD, global_size );
+  auto host_matrix = shared::ParSparseMat::diagonalMatrix( HostPolicy(), MPI_COMM_WORLD, global_size, row_starts, 1.0 );
+
+  EXPECT_SLIC_ERROR( shared::ParSparseMatView( &host_matrix.get(), DevicePolicy() ) );
 }
 #endif
 

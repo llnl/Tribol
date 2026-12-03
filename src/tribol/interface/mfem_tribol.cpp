@@ -12,8 +12,6 @@
 #include <utility>
 #include <vector>
 
-#include <_hypre_parcsr_mv.h>
-
 #include "tribol.hpp"
 #include "shared/math/ParSparseMat.hpp"
 #include "shared/math/ParVector.hpp"
@@ -651,14 +649,14 @@ void getMfemResponse( IndexT cs_id, mfem::Vector& r )
 
 namespace {
 /**
- * @brief Deep-copy a cached formulation vector in the memory space that owns its HYPRE data.
+ * @brief Deep-copy a cached formulation vector into a requested HYPRE policy.
  * @param vector Cached formulation vector.
+ * @param destination_policy Policy for the returned vector's numerical data.
  * @return Independent vector whose destruction cannot invalidate the cached vector.
  */
-mfem::HypreParVector copyResultVector( const mfem::HypreParVector& vector )
+mfem::HypreParVector copyResultVector( const mfem::HypreParVector& vector, shared::HyprePolicy destination_policy )
 {
-  const auto policy = shared::ParVectorView::policyOf( vector );
-  shared::ParVector copy( policy, vector );
+  shared::ParVector copy( destination_policy, vector );
   std::unique_ptr<mfem::HypreParVector> owned_copy( copy.release() );
   return mfem::HypreParVector( std::move( *owned_copy ) );
 }
@@ -680,39 +678,50 @@ mfem::HypreParVector getMfemContactResidual( IndexT cs_id )
     SLIC_ERROR_ROOT( "No contact residual is available; call update() first." );
     return {};
   }
-  return copyResultVector( *residual );
+  return copyResultVector( *residual, shared::ParVectorView::policyOf( *residual ) );
+}
+
+mfem::HypreParVector getMfemContactResidual( IndexT cs_id, shared::HyprePolicy destination_policy )
+{
+  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
+  SLIC_ERROR_ROOT_IF(
+      !cs, axom::fmt::format( "Coupling scheme cs_id={0} does not exist. Call tribol::registerMfemCouplingScheme() "
+                              "to create a coupling scheme with this cs_id.",
+                              cs_id ) );
+  SLIC_ERROR_ROOT_IF( !cs->hasContactFormulation(), "Coupling scheme does not contain a contact formulation." );
+  const auto& residual = cs->getContactFormulationResult().residual;
+  if ( !residual ) {
+    SLIC_ERROR_ROOT( "No contact residual is available; call update() first." );
+    return {};
+  }
+  return copyResultVector( *residual, destination_policy );
 }
 
 namespace {
 /**
  * @brief Deep-copy a cached formulation matrix so repeated getter calls return independent results.
  * @param matrix Cached matrix owned by the coupling scheme result, or null when it was not calculated.
+ * @param destination_policy Policy for the returned matrix's numerical data.
  * @return Caller-owned deep copy, or null when the input is null.
  */
+std::unique_ptr<mfem::HypreParMatrix> copyResultMatrix( const std::unique_ptr<mfem::HypreParMatrix>& matrix,
+                                                        shared::HyprePolicy destination_policy )
+{
+  if ( !matrix ) {
+    return nullptr;
+  }
+  const auto source_policy = shared::ParSparseMatView::policyOf( *matrix );
+  shared::ParSparseMatView source( matrix.get(), source_policy );
+  auto copy = source.cloneTo( destination_policy );
+  return std::unique_ptr<mfem::HypreParMatrix>( copy.release() );
+}
+
 std::unique_ptr<mfem::HypreParMatrix> copyResultMatrix( const std::unique_ptr<mfem::HypreParMatrix>& matrix )
 {
   if ( !matrix ) {
     return nullptr;
   }
-  auto* hypre_matrix = static_cast<hypre_ParCSRMatrix*>( *matrix );
-  SLIC_ERROR_ROOT_IF( hypre_matrix == nullptr, "Cannot copy a null formulation HYPRE matrix." );
-  const auto memory_location = hypre_ParCSRMatrixMemoryLocation( hypre_matrix );
-  auto policy = shared::HyprePolicy::hostSequential();
-  if ( memory_location == HYPRE_MEMORY_DEVICE ) {
-#if defined( TRIBOL_USE_CUDA )
-    policy = { MemorySpace::Device, ExecutionMode::Cuda };
-#elif defined( TRIBOL_USE_HIP )
-    policy = { MemorySpace::Device, ExecutionMode::Hip };
-#else
-    SLIC_ERROR_ROOT( "A formulation result uses device storage, but Tribol has no enabled device backend." );
-#endif
-  } else {
-    SLIC_ERROR_ROOT_IF( memory_location != HYPRE_MEMORY_HOST,
-                        "A formulation result matrix has no concrete host or device storage." );
-  }
-  shared::ParSparseMatView source( matrix.get(), policy );
-  auto copy = source.cloneTo( policy );
-  return std::unique_ptr<mfem::HypreParMatrix>( copy.release() );
+  return copyResultMatrix( matrix, shared::ParSparseMatView::policyOf( *matrix ) );
 }
 }  // namespace
 
@@ -827,6 +836,21 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id )
   return nullptr;
 }
 
+std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id, shared::HyprePolicy destination_policy )
+{
+  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
+  SLIC_ERROR_ROOT_IF(
+      !cs, axom::fmt::format( "Coupling scheme cs_id={0} does not exist. Call tribol::registerMfemCouplingScheme() "
+                              "to create a coupling scheme with this cs_id.",
+                              cs_id ) );
+
+  if ( cs->hasContactFormulation() ) {
+    return copyResultMatrix( cs->getContactFormulationResult().df_dx, destination_policy );
+  }
+  SLIC_ERROR_ROOT( "getMfemDfDx() is only supported for coupling schemes with a ContactFormulation." );
+  return nullptr;
+}
+
 std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
@@ -842,6 +866,21 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id )
   return nullptr;
 }
 
+std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id, shared::HyprePolicy destination_policy )
+{
+  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
+  SLIC_ERROR_ROOT_IF(
+      !cs, axom::fmt::format( "Coupling scheme cs_id={0} does not exist. Call tribol::registerMfemCouplingScheme() "
+                              "to create a coupling scheme with this cs_id.",
+                              cs_id ) );
+
+  if ( cs->hasContactFormulation() ) {
+    return copyResultMatrix( cs->getContactFormulationResult().df_dp, destination_policy );
+  }
+  SLIC_ERROR_ROOT( "getMfemDfDp() is only supported for coupling schemes with a ContactFormulation." );
+  return nullptr;
+}
+
 std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
@@ -852,6 +891,21 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id )
 
   if ( cs->hasContactFormulation() ) {
     return copyResultMatrix( cs->getContactFormulationResult().weighted_gap_jacobian );
+  }
+  SLIC_ERROR_ROOT( "getMfemWeightedGapJacobian() is only supported for coupling schemes with a ContactFormulation." );
+  return nullptr;
+}
+
+std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id, shared::HyprePolicy destination_policy )
+{
+  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
+  SLIC_ERROR_ROOT_IF(
+      !cs, axom::fmt::format( "Coupling scheme cs_id={0} does not exist. Call tribol::registerMfemCouplingScheme() "
+                              "to create a coupling scheme with this cs_id.",
+                              cs_id ) );
+
+  if ( cs->hasContactFormulation() ) {
+    return copyResultMatrix( cs->getContactFormulationResult().weighted_gap_jacobian, destination_policy );
   }
   SLIC_ERROR_ROOT( "getMfemWeightedGapJacobian() is only supported for coupling schemes with a ContactFormulation." );
   return nullptr;
@@ -890,7 +944,23 @@ mfem::HypreParVector getMfemContactGap( IndexT cs_id )
     SLIC_ERROR_ROOT( "No nodal contact gap is available." );
     return {};
   }
-  return copyResultVector( *gap );
+  return copyResultVector( *gap, shared::ParVectorView::policyOf( *gap ) );
+}
+
+mfem::HypreParVector getMfemContactGap( IndexT cs_id, shared::HyprePolicy destination_policy )
+{
+  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
+  SLIC_ERROR_ROOT_IF(
+      !cs, axom::fmt::format( "Coupling scheme cs_id={0} does not exist. Call tribol::registerMfemCouplingScheme() "
+                              "to create a coupling scheme with this cs_id.",
+                              cs_id ) );
+  SLIC_ERROR_ROOT_IF( !cs->hasContactFormulation(), "Coupling scheme does not contain a contact formulation." );
+  const auto& gap = cs->getContactFormulationResult().gap;
+  if ( !gap ) {
+    SLIC_ERROR_ROOT( "No nodal contact gap is available." );
+    return {};
+  }
+  return copyResultVector( *gap, destination_policy );
 }
 
 mfem::ParGridFunction& getMfemPressure( IndexT cs_id )
@@ -933,6 +1003,11 @@ mfem::HypreParVector& getMfemContactPressure( IndexT cs_id )
     SLIC_ERROR_ROOT( "No nodal contact pressure is available." );
   }
   return *pressure;
+}
+
+mfem::HypreParVector getMfemContactPressure( IndexT cs_id, shared::HyprePolicy destination_policy )
+{
+  return copyResultVector( getMfemContactPressure( cs_id ), destination_policy );
 }
 
 void updateMfemParallelDecomposition( int n_ranks, bool force_new_redecomp )

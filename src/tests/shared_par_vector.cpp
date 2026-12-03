@@ -15,6 +15,7 @@
 
 #include "shared/math/ParVector.hpp"
 #include "ScopedHypreSettings.hpp"
+#include "SlicErrorTest.hpp"
 
 namespace {
 
@@ -144,6 +145,15 @@ TEST_F( ParVectorTest, DeviceConstructionCopyAndClonePreservePolicy )
   EXPECT_EQ( restored_hypre_location, HYPRE_MEMORY_HOST );
   HYPRE_GetExecutionPolicy( &restored_execution_policy );
   EXPECT_EQ( restored_execution_policy, HYPRE_EXEC_HOST );
+}
+
+TEST_F( ParVectorTest, RejectsWrongDeclaredPolicy )
+{
+  constexpr HYPRE_BigInt global_size = 10;
+  auto row_starts = GetRowStarts( MPI_COMM_WORLD, global_size );
+  shared::ParVector host_vector( HostPolicy(), MPI_COMM_WORLD, global_size, row_starts.GetData() );
+
+  EXPECT_SLIC_ERROR( shared::ParVectorView( &host_vector.get(), DevicePolicy() ) );
 }
 #endif
 

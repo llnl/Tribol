@@ -2097,6 +2097,8 @@ class JacobianAssembler {
  * @note Performance: this struct currently stores the factorized chain. If profiling shows the repeated sparse
  * matrix multiplications in JacobianAssembler are a bottleneck, consider precomputing and caching the combined
  * pathway operator `M = ops[0] * ops[1] * ...` in UpdateJacobianXfer() and storing just `M`.
+ * @note Retained MFEM operators are deep-copied into owned matrices, so rebuilding an MFEM cache cannot invalidate a
+ * path.
  */
 struct MfemJacobianPath {
   /**
