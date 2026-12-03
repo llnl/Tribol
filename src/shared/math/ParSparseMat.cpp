@@ -173,9 +173,9 @@ ParSparseMat ParSparseMatView::cloneTo( HyprePolicy policy ) const
   if ( policy.memorySpace() == MemorySpace::Device ) {
     HyprePolicy::Activation device_policy( policy );
     result.get().HypreRead();
-    result.policy_ = policy;
-    result.validatePolicy();
   }
+  result.policy_ = policy;
+  result.validatePolicy();
   return result;
 }
 

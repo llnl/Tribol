@@ -220,8 +220,8 @@ struct NodalPenaltyEnforcement {
     const RealT energy = GlobalScalarAssembler::sum<Exec>(
         gap_weights.size(), [=] TRIBOL_HOST_DEVICE( IndexT node ) { return nodal_energy_data[node]; },
         gap_weights.get().GetComm() );
-    auto weighted_gap_jacobian = quantities.weighted_gap.jacobian.cloneTo( algebra_policy );
-    auto tributary_area_jacobian = quantities.tributary_area.jacobian.cloneTo( algebra_policy );
+    auto& weighted_gap_jacobian = quantities.weighted_gap.jacobian;
+    auto& tributary_area_jacobian = quantities.tributary_area.jacobian;
     auto assembled_residual = gap_weights * weighted_gap_jacobian;
     assembled_residual += area_weights * tributary_area_jacobian;
 
@@ -312,7 +312,7 @@ struct NodalLagrangeMultiplierEnforcement {
     const auto algebra_policy = shared::HyprePolicy::fromExecutionMode( Exec );
     shared::ParVector pressure( algebra_policy, *inputs.multiplier );
     const RealT energy = pressure.dot( quantities.weighted_gap.values );
-    auto weighted_gap_jacobian = quantities.weighted_gap.jacobian.cloneTo( algebra_policy );
+    auto& weighted_gap_jacobian = quantities.weighted_gap.jacobian;
     auto assembled_residual = pressure * weighted_gap_jacobian;
     const auto redecomp_pressure = submesh_data.TransferTrueDofsToRedecomp( pressure.get() );
     const auto* pressure_data = redecomp_pressure.Read( isOnDevice( Exec ) );

@@ -32,18 +32,11 @@
 
 namespace {
 
-shared::HyprePolicy HostPolicy() { return { shared::MemorySpace::Host, shared::ExecutionMode::Sequential }; }
-
-shared::ParSparseMat ParallelAssembleAtPolicy( mfem::ParBilinearForm& form,
-                                               const shared::HyprePolicy& destination_policy )
+shared::ParSparseMat ParallelAssemble( mfem::ParBilinearForm& form )
 {
   auto assembled = std::unique_ptr<mfem::HypreParMatrix>( form.ParallelAssemble() );
   const auto source_policy = shared::ParSparseMatView::policyOf( *assembled );
-  shared::ParSparseMat source( source_policy, std::move( assembled ) );
-  if ( source_policy == destination_policy ) {
-    return source;
-  }
-  return source.cloneTo( destination_policy );
+  return shared::ParSparseMat( source_policy, std::move( assembled ) );
 }
 
 }  // namespace
@@ -190,7 +183,7 @@ class MfemMortarEnergyPatchTest
     a.AddDomainIntegrator( new mfem::ElasticityIntegrator( lambda_coeff, mu_coeff ) );
     a.Assemble();
     a.Finalize();
-    shared::ParSparseMat A_elastic = ParallelAssembleAtPolicy( a, HostPolicy() );
+    shared::ParSparseMat A_elastic = ParallelAssemble( a );
 
     // Visit Output
     mfem::VisItDataCollection visit_dc( "energy_patch_test", &mesh );
@@ -210,6 +203,13 @@ class MfemMortarEnergyPatchTest
                                         tribol::FRICTIONLESS, tribol::PENALTY, binning_method );
     tribol::setEnforcementLocation( cs_id, enforcement_location );
     tribol::setMfemKinematicConstantPenalty( cs_id, 100.0, 100.0 );
+    auto* coupling_scheme = tribol::CouplingSchemeManager::getInstance().findData( cs_id );
+    ASSERT_NE( coupling_scheme, nullptr );
+    const auto algebra_policy =
+        shared::HyprePolicy::fromExecutionMode( coupling_scheme->getMfemMeshData()->GetExecutionMode() );
+    if ( A_elastic.policy() != algebra_policy ) {
+      A_elastic = A_elastic.cloneTo( algebra_policy );
+    }
 
     mfem::Vector X( par_fe_space.GetTrueVSize() );
     X = 0.0;
@@ -266,15 +266,14 @@ class MfemMortarEnergyPatchTest
 
       auto A_cont_ptr = tribol::getMfemDfDx( cs_id );
       ASSERT_TRUE( A_cont_ptr != nullptr );
-      shared::ParSparseMat A_cont( HostPolicy(), std::move( A_cont_ptr ) );
+      shared::ParSparseMat A_cont( algebra_policy, std::move( A_cont_ptr ) );
 
       auto f_contact = tribol::getMfemContactResidual( cs_id );
       f_contact.Neg();
 
       // Inhomogeneous Dirichlet: rhs = f_contact - K * u_prescribed
-      // Form A_total on host; mfem::Add may dispatch through Hypre device paths in HIP builds.
-      shared::ParSparseMat A_total = shared::ParSparseMatView( &A_elastic.get(), HostPolicy() ) +
-                                     shared::ParSparseMatView( &A_cont.get(), HostPolicy() );
+      shared::ParSparseMat A_total = shared::ParSparseMatView( &A_elastic.get(), algebra_policy ) +
+                                     shared::ParSparseMatView( &A_cont.get(), algebra_policy );
 
       mfem::Vector rhs( par_fe_space.GetTrueVSize() );
       A_total.mult( X_prescribed, rhs );

@@ -1913,8 +1913,9 @@ class SubmeshParentTransferMat {
 
   /**
    * @brief Assemble the submesh->parent DOF injection matrix
+   * @param policy Destination policy for the assembled matrix.
    */
-  shared::ParSparseMat Assemble() const;
+  shared::ParSparseMat Assemble( shared::HyprePolicy policy ) const;
 
  private:
   /// Boundary submesh finite element space
@@ -2025,9 +2026,10 @@ class RedecompJacobianAssembler {
    *
    * @param transfer Redecomp transfer route for the given row/col surface FE spaces
    * @param contributions Packed element Jacobian contributions for one row/col FE-space pairing
+   * @param policy Destination policy for the assembled surface matrix.
    */
   RedecompJacobianAssembler( const redecomp::MatrixTransfer& transfer,
-                             std::vector<PackedPairJacobianContribs> contributions );
+                             std::vector<PackedPairJacobianContribs> contributions, shared::HyprePolicy policy );
 
   /**
    * @brief Assemble the redecomp-stage matrix from flattened element contributions
@@ -2039,6 +2041,8 @@ class RedecompJacobianAssembler {
   const redecomp::MatrixTransfer& transfer_;
   /// Packed element Jacobian contributions (possibly aggregated from multiple sources)
   std::vector<PackedPairJacobianContribs> contributions_;
+  /// Destination policy for the assembled surface matrix.
+  shared::HyprePolicy policy_;
 };
 
 /**
@@ -2056,9 +2060,12 @@ class JacobianAssembler {
  public:
   /**
    * @brief Construct a composition utility with explicit row/col transfer chains
+   * @param row_transfer_ops Operators mapping solver row true DOFs to surface DOFs.
+   * @param col_transfer_ops Operators mapping solver column true DOFs to surface DOFs.
+   * @param policy Common policy for all operators and intermediate matrices.
    */
   JacobianAssembler( std::vector<shared::ParSparseMatView> row_transfer_ops,
-                     std::vector<shared::ParSparseMatView> col_transfer_ops );
+                     std::vector<shared::ParSparseMatView> col_transfer_ops, shared::HyprePolicy policy );
 
   /**
    * @brief Assemble the solver-visible Jacobian by composing the provided lor/submesh Jacobian
@@ -2072,6 +2079,8 @@ class JacobianAssembler {
   std::vector<shared::ParSparseMatView> row_transfer_ops_;
   /// Transfer operators mapping solver col true DOFs into the Jacobian's col DOF space
   std::vector<shared::ParSparseMatView> col_transfer_ops_;
+  /// Common policy required by the input matrix and every retained transfer operator.
+  shared::HyprePolicy policy_;
 };
 
 /**
@@ -2090,6 +2099,14 @@ class JacobianAssembler {
  * pathway operator `M = ops[0] * ops[1] * ...` in UpdateJacobianXfer() and storing just `M`.
  */
 struct MfemJacobianPath {
+  /**
+   * @brief Create an empty transfer path for one common algebra policy.
+   * @param policy Policy required for every retained operator in this path.
+   */
+  explicit MfemJacobianPath( shared::HyprePolicy policy ) : policy( policy ) {}
+
+  /// Common policy for retained operators and Jacobian algebra.
+  shared::HyprePolicy policy;
   /// Solver-visible final FE space (defines the input true dofs)
   const mfem::ParFiniteElementSpace* final_fes{ nullptr };
   /// Surface FE space that the intermediate redecomp-to-surface Jacobian is assembled on
@@ -2143,6 +2160,9 @@ class MfemJacobianData {
    */
   MfemJacobianData( const MfemMeshData& parent_data, const MfemSubmeshData& submesh_data );
 
+  /** @return Common policy used for retained operators and assembled Jacobians. */
+  const shared::HyprePolicy& policy() const { return policy_; }
+
   /**
    * @brief Builds new transfer data after a new redecomp mesh has been built
    */
@@ -2193,9 +2213,10 @@ class MfemJacobianData {
      * @param parent_data MFEM data associated with displacement and velocity
      * @param submesh_data Optional pressure/gap data; null builds only the displacement path.
      * @param submesh2parent_vdof_list Global parent vdof for each local submesh vdof
+     * @param policy Common policy for retained transfer operators.
      */
     UpdateData( const MfemMeshData& parent_data, const MfemSubmeshData* submesh_data,
-                const mfem::Array<HYPRE_BigInt>& submesh2parent_vdof_list );
+                const mfem::Array<HYPRE_BigInt>& submesh2parent_vdof_list, shared::HyprePolicy policy );
 
     /**
      * @brief Transfer pathway for parent-final Jacobians
@@ -2226,6 +2247,9 @@ class MfemJacobianData {
    * @brief MFEM and transfer data associated with displacement and velocity
    */
   const MfemMeshData& parent_data_;
+
+  /** @brief Common policy for retained transfer operators and assembled Jacobians. */
+  shared::HyprePolicy policy_;
 
   /**
    * @brief Pointer to pressure/gap transfer data; null for displacement-only formulations.

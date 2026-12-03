@@ -20,7 +20,6 @@
 #include "axom/slic/core/SimpleLogger.hpp"
 
 #include "shared/mesh/MeshBuilder.hpp"
-#include "ScopedHypreSettings.hpp"
 
 #include "tribol/common/Parameters.hpp"
 #include "tribol/interface/tribol.hpp"
@@ -110,7 +109,7 @@ shared::ParSparseMat AssembleSolverBlockJacobian( const JacobianTestContext& ctx
     for ( int i = 0; i < static_cast<int>( expected_inactive.size() ); ++i ) {
       inactive_tdofs[i] = expected_inactive[static_cast<size_t>( i )];
     }
-    return shared::ParSparseMat::diagonalMatrix( HostPolicy(), comm, dual_fes.GlobalTrueVSize(),
+    return shared::ParSparseMat::diagonalMatrix( ctx.jac_data->policy(), comm, dual_fes.GlobalTrueVSize(),
                                                  dual_fes.GetTrueDofOffsets(), 1.0, inactive_tdofs, false );
   }
 
@@ -170,10 +169,8 @@ void CompareHoToLorTransfers( const mfem::Operator& F, const mfem::HypreParMatri
 
   mfem::Vector y_tribol( lor_fes.GetVSize() );
   y_tribol = 0.0;
-  {
-    test_utils::ScopedHypreSettings host_policy( HostPolicy() );
-    T_mat.Mult( x_ho, y_tribol );
-  }
+  const auto transfer_policy = shared::ParSparseMatView::policyOf( T_mat );
+  shared::ParSparseMatView( const_cast<mfem::HypreParMatrix*>( &T_mat ), transfer_policy ).mult( x_ho, y_tribol );
 
   mfem::Vector diff( y_mfem.Size() );
   diff = 0.0;
@@ -190,7 +187,8 @@ tribol::RealT MaxAbsMatrixEntry( const shared::ParSparseMatView& mat )
 {
   // Hypre stores diagonal and off-diagonal CSR blocks separately, so inspect both.
   tribol::RealT local_max = 0.0;
-  HYPRE_ParCSRMatrix csr = mat.get();
+  auto host_matrix = mat.cloneTo( HostPolicy() );
+  HYPRE_ParCSRMatrix csr = host_matrix.get();
   auto* parcsr = (hypre_ParCSRMatrix*)csr;
 
   auto* diag = hypre_ParCSRMatrixDiag( parcsr );
@@ -218,16 +216,14 @@ tribol::RealT LocalDiagonalEntry( const mfem::HypreParMatrix& mat, int local_row
 {
   // Helper to read the local diagonal entry (i,i) out of Hypre's diagonal CSR block. Used to validate the dual-dual
   // constraint identity block without needing a full matrix compare.
-  HYPRE_MemoryLocation old_loc;
-  HYPRE_GetMemoryLocation( &old_loc );
-  HYPRE_SetMemoryLocation( HYPRE_MEMORY_HOST );
-
-  auto& nc_mat = const_cast<mfem::HypreParMatrix&>( mat );
-  nc_mat.HostReadWrite();  // Ensure the underlying Hypre data are valid on host.
+  const auto source_policy = shared::ParSparseMatView::policyOf( mat );
+  auto host_matrix =
+      shared::ParSparseMatView( const_cast<mfem::HypreParMatrix*>( &mat ), source_policy ).cloneTo( HostPolicy() );
+  auto& host_mat = host_matrix.get();
 
   tribol::RealT result = 0.0;
-  if ( local_row >= 0 && local_row < nc_mat.NumRows() ) {
-    HYPRE_ParCSRMatrix csr = nc_mat;
+  if ( local_row >= 0 && local_row < host_mat.NumRows() ) {
+    HYPRE_ParCSRMatrix csr = host_mat;
     auto* parcsr = (hypre_ParCSRMatrix*)csr;
     auto* diag = hypre_ParCSRMatrixDiag( parcsr );
     auto* I = hypre_CSRMatrixI( diag );
@@ -244,7 +240,6 @@ tribol::RealT LocalDiagonalEntry( const mfem::HypreParMatrix& mat, int local_row
     }
   }
 
-  HYPRE_SetMemoryLocation( old_loc );
   return result;
 }
 
@@ -305,6 +300,16 @@ JacobianTestContext CreateJacobianTestContext( mfem::ParMesh& mesh, mfem::ParGri
   }
 
   jac_data->UpdateJacobianXfer();
+  const auto expected_policy = shared::HyprePolicy::fromExecutionMode( mesh_data->GetExecutionMode() );
+  EXPECT_TRUE( jac_data->policy() == expected_policy );
+  for ( const auto& transfer : jac_data->ParentPath().ops ) {
+    EXPECT_TRUE( transfer.policy() == expected_policy );
+    EXPECT_TRUE( shared::ParSparseMatView::policyOf( transfer.get() ) == expected_policy );
+  }
+  for ( const auto& transfer : jac_data->SubmeshPath().ops ) {
+    EXPECT_TRUE( transfer.policy() == expected_policy );
+    EXPECT_TRUE( shared::ParSparseMatView::policyOf( transfer.get() ) == expected_policy );
+  }
   return { cs, mesh_data, submesh_data, jac_data };
 }
 
@@ -656,11 +661,14 @@ TEST_F( MfemJacobianTest, lor_or_submesh_jacobian_and_solver_composition_smoke )
       ASSERT_NE( col_redecomp_fes, nullptr );
 
       redecomp::MatrixTransfer transfer( *row_surface_fes, *col_surface_fes, *row_redecomp_fes, *col_redecomp_fes );
-      tribol::RedecompJacobianAssembler redecomp_to_surface( transfer, contributions );
+      tribol::RedecompJacobianAssembler redecomp_to_surface( transfer, contributions, jac_data->policy() );
       auto surface_jacobian = redecomp_to_surface.Assemble();
 
       auto ParJ = jac_data->GetMfemJacobian( mesh_data->GetParentCoords().ParFESpace(),
                                              mesh_data->GetParentCoords().ParFESpace(), contributions );
+      EXPECT_TRUE( surface_jacobian.policy() == jac_data->policy() );
+      EXPECT_TRUE( ParJ.policy() == jac_data->policy() );
+      EXPECT_TRUE( shared::ParSparseMatView::policyOf( ParJ.get() ) == jac_data->policy() );
 
       int local_pairs = 0;
       for ( const auto& contrib : contributions ) {

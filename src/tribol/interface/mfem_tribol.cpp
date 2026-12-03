@@ -223,9 +223,8 @@ std::unique_ptr<mfem::BlockOperator> BuildMfemBlockJacobian( const CouplingSchem
       if ( cs.getContactMethod() == SINGLE_MORTAR ) {
         inactive_tdofs = ComputeSingleMortarInactiveDualTrueDofs( *mesh_data, *submesh_data );
       }
-      auto block_mat =
-          shared::ParSparseMat::diagonalMatrix( shared::HyprePolicy::hostSequential(), comm, dual_fes.GlobalTrueVSize(),
-                                                dual_fes.GetTrueDofOffsets(), 1.0, inactive_tdofs, false );
+      auto block_mat = shared::ParSparseMat::diagonalMatrix( jac_data->policy(), comm, dual_fes.GlobalTrueVSize(),
+                                                             dual_fes.GetTrueDofOffsets(), 1.0, inactive_tdofs, false );
       block_J->SetBlock( r_blk, c_blk, block_mat.release() );
       continue;
     }
@@ -781,30 +780,28 @@ std::unique_ptr<mfem::BlockOperator> getMfemBlockJacobian( IndexT cs_id )
   const std::vector<std::pair<int, BlockSpace>> all_info{
       { 0, BlockSpace::MORTAR }, { 0, BlockSpace::NONMORTAR }, { 1, BlockSpace::LAGRANGE_MULTIPLIER } };
   if ( cs->isEnzymeEnabled() ) {
-    const auto host_policy = shared::HyprePolicy::hostSequential();
+    const auto policy = cs->getMfemJacobianData()->policy();
     auto dfdx = BuildMfemBlockJacobian( *cs, *cs->getMethodData(), all_info, all_info );
     const std::vector<std::pair<int, BlockSpace>> nonmortar_info{ { 0, BlockSpace::NONMORTAR } };
     auto dfdn = BuildMfemBlockJacobian( *cs, *cs->getDfDnMethodData(), all_info, nonmortar_info );
     auto dndx = BuildMfemBlockJacobian( *cs, *cs->getDnDxMethodData(), nonmortar_info, nonmortar_info );
 
     if ( !dfdn->IsZeroBlock( 0, 0 ) && !dndx->IsZeroBlock( 0, 0 ) ) {
-      shared::ParSparseMatView dfdn_view( &static_cast<mfem::HypreParMatrix&>( dfdn->GetBlock( 0, 0 ) ), host_policy );
-      shared::ParSparseMatView dndx_view( &static_cast<mfem::HypreParMatrix&>( dndx->GetBlock( 0, 0 ) ), host_policy );
+      shared::ParSparseMatView dfdn_view( &static_cast<mfem::HypreParMatrix&>( dfdn->GetBlock( 0, 0 ) ), policy );
+      shared::ParSparseMatView dndx_view( &static_cast<mfem::HypreParMatrix&>( dndx->GetBlock( 0, 0 ) ), policy );
       auto block_00 = dfdn_view * dndx_view;
       if ( !dfdx->IsZeroBlock( 0, 0 ) ) {
-        block_00 +=
-            shared::ParSparseMatView( &static_cast<mfem::HypreParMatrix&>( dfdx->GetBlock( 0, 0 ) ), host_policy );
+        block_00 += shared::ParSparseMatView( &static_cast<mfem::HypreParMatrix&>( dfdx->GetBlock( 0, 0 ) ), policy );
       }
       dfdx->SetBlock( 0, 0, block_00.release() );
     }
 
     if ( !dfdn->IsZeroBlock( 1, 0 ) && !dndx->IsZeroBlock( 0, 0 ) ) {
-      shared::ParSparseMatView dfdn_view( &static_cast<mfem::HypreParMatrix&>( dfdn->GetBlock( 1, 0 ) ), host_policy );
-      shared::ParSparseMatView dndx_view( &static_cast<mfem::HypreParMatrix&>( dndx->GetBlock( 0, 0 ) ), host_policy );
+      shared::ParSparseMatView dfdn_view( &static_cast<mfem::HypreParMatrix&>( dfdn->GetBlock( 1, 0 ) ), policy );
+      shared::ParSparseMatView dndx_view( &static_cast<mfem::HypreParMatrix&>( dndx->GetBlock( 0, 0 ) ), policy );
       auto block_10 = dfdn_view * dndx_view;
       if ( !dfdx->IsZeroBlock( 1, 0 ) ) {
-        block_10 +=
-            shared::ParSparseMatView( &static_cast<mfem::HypreParMatrix&>( dfdx->GetBlock( 1, 0 ) ), host_policy );
+        block_10 += shared::ParSparseMatView( &static_cast<mfem::HypreParMatrix&>( dfdx->GetBlock( 1, 0 ) ), policy );
       }
       dfdx->SetBlock( 1, 0, block_10.release() );
     }

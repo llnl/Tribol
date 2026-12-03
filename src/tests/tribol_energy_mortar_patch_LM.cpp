@@ -29,21 +29,16 @@
 #include "tribol/common/Parameters.hpp"
 #include "tribol/interface/tribol.hpp"
 #include "tribol/interface/mfem_tribol.hpp"
+#include "tribol/mesh/CouplingScheme.hpp"
+#include "tribol/mesh/MfemData.hpp"
 
 namespace {
 
-shared::HyprePolicy HostPolicy() { return { shared::MemorySpace::Host, shared::ExecutionMode::Sequential }; }
-
-shared::ParSparseMat ParallelAssembleAtPolicy( mfem::ParBilinearForm& form,
-                                               const shared::HyprePolicy& destination_policy )
+shared::ParSparseMat ParallelAssemble( mfem::ParBilinearForm& form )
 {
   auto assembled = std::unique_ptr<mfem::HypreParMatrix>( form.ParallelAssemble() );
   const auto source_policy = shared::ParSparseMatView::policyOf( *assembled );
-  shared::ParSparseMat source( source_policy, std::move( assembled ) );
-  if ( source_policy == destination_policy ) {
-    return source;
-  }
-  return source.cloneTo( destination_policy );
+  return shared::ParSparseMat( source_policy, std::move( assembled ) );
 }
 
 }  // namespace
@@ -188,7 +183,7 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
     a.AddDomainIntegrator( new mfem::ElasticityIntegrator( lambda_coeff, mu_coeff ) );
     a.Assemble();
     a.Finalize();
-    shared::ParSparseMat K_elastic = ParallelAssembleAtPolicy( a, HostPolicy() );
+    shared::ParSparseMat K_elastic = ParallelAssemble( a );
 
     // ---- VisIt output ----
 
@@ -215,6 +210,13 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
                                         tribol::SURFACE_TO_SURFACE, tribol::NO_SLIDING, tribol::ENERGY_MORTAR,
                                         tribol::FRICTIONLESS, tribol::LAGRANGE_MULTIPLIER, tribol::BINNING_GRID );
     tribol::setLagrangeMultiplierOptions( cs_id, tribol::ImplicitEvalMode::MORTAR_RESIDUAL_JACOBIAN );
+    auto* coupling_scheme = tribol::CouplingSchemeManager::getInstance().findData( cs_id );
+    ASSERT_NE( coupling_scheme, nullptr );
+    const auto algebra_policy =
+        shared::HyprePolicy::fromExecutionMode( coupling_scheme->getMfemMeshData()->GetExecutionMode() );
+    if ( K_elastic.policy() != algebra_policy ) {
+      K_elastic = K_elastic.cloneTo( algebra_policy );
+    }
 
     auto& pressure = tribol::getMfemPressure( cs_id );
     auto& contact_fes = *pressure.ParFESpace();
@@ -299,16 +301,16 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         // NOTE: H may be null on the first Newton iteration when lambda = 0
         std::optional<shared::ParSparseMat> H;
         if ( H_ptr ) {
-          H.emplace( HostPolicy(), std::move( H_ptr ) );
+          H.emplace( algebra_policy, std::move( H_ptr ) );
         }
 
         shared::ParSparseMat J_uu = ( H && H->get().NumRows() > 0 )
-                                        ? ( shared::ParSparseMatView( &K_elastic.get(), HostPolicy() ) +
-                                            shared::ParSparseMatView( &H->get(), HostPolicy() ) )
-                                        : ( shared::ParSparseMatView( &K_elastic.get(), HostPolicy() ) * 1.0 );
+                                        ? ( shared::ParSparseMatView( &K_elastic.get(), algebra_policy ) +
+                                            shared::ParSparseMatView( &H->get(), algebra_policy ) )
+                                        : ( shared::ParSparseMatView( &K_elastic.get(), algebra_policy ) * 1.0 );
 
         // G^T for the (0,1) block
-        shared::ParSparseMat G_T( HostPolicy(), std::move( G_T_ptr ) );
+        shared::ParSparseMat G_T( algebra_policy, std::move( G_T_ptr ) );
 
         // ---- Apply essential BCs ----
         // Zero out essential DOF rows/cols in J_uu
