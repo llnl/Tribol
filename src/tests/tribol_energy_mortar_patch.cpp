@@ -29,6 +29,18 @@
 #include "tribol/mesh/CouplingScheme.hpp"
 #include "tribol/mesh/MfemData.hpp"
 
+namespace {
+
+shared::HyprePolicy HostPolicy() { return { shared::MemorySpace::Host, shared::ExecutionMode::Sequential }; }
+
+mfem::HypreParMatrix* ParallelAssembleOnHost( mfem::ParBilinearForm& form )
+{
+  shared::detail::ScopedHyprePolicy policy( HostPolicy() );
+  return form.ParallelAssemble();
+}
+
+}  // namespace
+
 /**
  * @brief Contact patch test using ENERGY_MORTAR with zero initial gap
  *        and prescribed displacement applied incrementally over timesteps.
@@ -171,7 +183,7 @@ class MfemMortarEnergyPatchTest
     a.AddDomainIntegrator( new mfem::ElasticityIntegrator( lambda_coeff, mu_coeff ) );
     a.Assemble();
     a.Finalize();
-    shared::ParSparseMat A_elastic( a.ParallelAssemble() );
+    shared::ParSparseMat A_elastic( HostPolicy(), ParallelAssembleOnHost( a ) );
 
     // Visit Output
     mfem::VisItDataCollection visit_dc( "energy_patch_test", &mesh );
@@ -247,15 +259,15 @@ class MfemMortarEnergyPatchTest
 
       auto A_cont_ptr = tribol::getMfemDfDx( cs_id );
       ASSERT_TRUE( A_cont_ptr != nullptr );
-      shared::ParSparseMat A_cont( std::move( A_cont_ptr ) );
+      shared::ParSparseMat A_cont( HostPolicy(), std::move( A_cont_ptr ) );
 
       auto f_contact = tribol::getMfemContactResidual( cs_id );
       f_contact.Neg();
 
       // Inhomogeneous Dirichlet: rhs = f_contact - K * u_prescribed
       // Form A_total on host; mfem::Add may dispatch through Hypre device paths in HIP builds.
-      shared::ParSparseMat A_total =
-          shared::ParSparseMatView( &A_elastic.get() ) + shared::ParSparseMatView( &A_cont.get() );
+      shared::ParSparseMat A_total = shared::ParSparseMatView( &A_elastic.get(), HostPolicy() ) +
+                                     shared::ParSparseMatView( &A_cont.get(), HostPolicy() );
 
       mfem::Vector rhs( par_fe_space.GetTrueVSize() );
       A_total.get().Mult( X_prescribed, rhs );

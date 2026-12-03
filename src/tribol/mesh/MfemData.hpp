@@ -1211,6 +1211,12 @@ class MfemMeshData {
   MemorySpace GetMemorySpace() const { return mem_space_; }
 
   /**
+   * @brief Get the execution mode used by Tribol field assembly.
+   * @return Concrete or dynamic execution mode configured for this mesh data.
+   */
+  ExecutionMode GetExecutionMode() const { return exec_mode_; }
+
+  /**
    * @brief Sets the displacement threshold for triggering a new parallel decomposition
    *
    * @param val Threshold value
@@ -1403,6 +1409,10 @@ class MfemMeshData {
 
   /** @brief Whether new LOR transfer objects also retain an assembled Jacobian matrix. */
   bool retains_lor_jacobian_transfer_;
+
+  /// Retained while quadrature subdivision temporarily bypasses an otherwise unchanged LOR transfer.
+  std::unique_ptr<shared::ParSparseMat> cached_lor_transfer_mat_;
+  int cached_lor_factor_{ 0 };  ///< Refinement factor associated with cached_lor_transfer_mat_.
 
   /**
    * @brief Refinement factor for refined mesh

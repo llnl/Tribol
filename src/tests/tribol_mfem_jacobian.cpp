@@ -41,6 +41,8 @@ class MfemJacobianTest : public testing::Test {
 
 namespace {
 
+shared::HyprePolicy HostPolicy() { return { shared::MemorySpace::Host, shared::ExecutionMode::Sequential }; }
+
 enum class FieldKind
 {
   Displacement,
@@ -107,8 +109,8 @@ shared::ParSparseMat AssembleSolverBlockJacobian( const JacobianTestContext& ctx
     for ( int i = 0; i < static_cast<int>( expected_inactive.size() ); ++i ) {
       inactive_tdofs[i] = expected_inactive[static_cast<size_t>( i )];
     }
-    return shared::ParSparseMat::diagonalMatrix( comm, dual_fes.GlobalTrueVSize(), dual_fes.GetTrueDofOffsets(), 1.0,
-                                                 inactive_tdofs, false );
+    return shared::ParSparseMat::diagonalMatrix( HostPolicy(), comm, dual_fes.GlobalTrueVSize(),
+                                                 dual_fes.GetTrueDofOffsets(), 1.0, inactive_tdofs, false );
   }
 
   const mfem::ParFiniteElementSpace* row_final_fes = ( row_block == SolverBlock::Primary )
@@ -167,7 +169,10 @@ void CompareHoToLorTransfers( const mfem::Operator& F, const mfem::HypreParMatri
 
   mfem::Vector y_tribol( lor_fes.GetVSize() );
   y_tribol = 0.0;
-  T_mat.Mult( x_ho, y_tribol );
+  {
+    shared::detail::ScopedHyprePolicy host_policy( HostPolicy() );
+    T_mat.Mult( x_ho, y_tribol );
+  }
 
   mfem::Vector diff( y_mfem.Size() );
   diff = 0.0;
@@ -589,10 +594,10 @@ void ExpectParMatricesNear( const mfem::HypreParMatrix& actual, const shared::Pa
 {
   // Compare two parallel sparse matrices by subtracting and checking the maximum absolute entry.
   // This avoids relying on Hypre internal equality checks and keeps the failure signal simple.
-  shared::ParSparseMatView lhs( const_cast<mfem::HypreParMatrix*>( &actual ) );
-  shared::ParSparseMatView rhs( const_cast<mfem::HypreParMatrix*>( &expected.get() ) );
+  shared::ParSparseMatView lhs( const_cast<mfem::HypreParMatrix*>( &actual ), expected.policy() );
+  shared::ParSparseMatView rhs( const_cast<mfem::HypreParMatrix*>( &expected.get() ), expected.policy() );
   auto diff = lhs - rhs;
-  EXPECT_LT( MaxAbsMatrixEntry( shared::ParSparseMatView( &diff.get() ) ), tol );
+  EXPECT_LT( MaxAbsMatrixEntry( shared::ParSparseMatView( &diff.get(), diff.policy() ) ), tol );
 }
 
 }  // namespace
@@ -804,8 +809,9 @@ TEST_F( MfemJacobianTest, jacobian_primary_primary_aggregates_mortar_and_nonmort
         EXPECT_GT( combined->NNZ(), 0 );
       }
 
-      auto diff = shared::ParSparseMatView( &combined.get() ) - shared::ParSparseMatView( &expected.get() );
-      EXPECT_LT( MaxAbsMatrixEntry( shared::ParSparseMatView( &diff.get() ) ), 1e-12 );
+      auto diff = shared::ParSparseMatView( &combined.get(), combined.policy() ) -
+                  shared::ParSparseMatView( &expected.get(), expected.policy() );
+      EXPECT_LT( MaxAbsMatrixEntry( shared::ParSparseMatView( &diff.get(), diff.policy() ) ), 1e-12 );
     } );
   }
 }

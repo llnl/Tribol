@@ -49,7 +49,7 @@ shared::RealT MaxAbsDiff( const shared::ParSparseMat& A, const shared::ParSparse
 {
   auto* A_nc = const_cast<mfem::HypreParMatrix*>( &A.get() );
   auto* B_nc = const_cast<mfem::HypreParMatrix*>( &B.get() );
-  auto diff = shared::ParSparseMatView( A_nc ) - shared::ParSparseMatView( B_nc );
+  auto diff = shared::ParSparseMatView( A_nc, A.policy() ) - shared::ParSparseMatView( B_nc, B.policy() );
   return MaxAbsEntry( diff.get() );
 }
 

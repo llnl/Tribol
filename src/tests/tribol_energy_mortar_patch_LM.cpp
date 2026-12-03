@@ -29,6 +29,18 @@
 #include "tribol/interface/tribol.hpp"
 #include "tribol/interface/mfem_tribol.hpp"
 
+namespace {
+
+shared::HyprePolicy HostPolicy() { return { shared::MemorySpace::Host, shared::ExecutionMode::Sequential }; }
+
+mfem::HypreParMatrix* ParallelAssembleOnHost( mfem::ParBilinearForm& form )
+{
+  shared::detail::ScopedHyprePolicy policy( HostPolicy() );
+  return form.ParallelAssemble();
+}
+
+}  // namespace
+
 /**
  * @brief Contact patch test using ENERGY_MORTAR with Lagrange multiplier
  *        enforcement and prescribed displacement applied incrementally.
@@ -169,7 +181,7 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
     a.AddDomainIntegrator( new mfem::ElasticityIntegrator( lambda_coeff, mu_coeff ) );
     a.Assemble();
     a.Finalize();
-    shared::ParSparseMat K_elastic( a.ParallelAssemble() );
+    shared::ParSparseMat K_elastic( HostPolicy(), ParallelAssembleOnHost( a ) );
 
     // ---- VisIt output ----
 
@@ -280,16 +292,16 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         // NOTE: H may be null on the first Newton iteration when lambda = 0
         std::optional<shared::ParSparseMat> H;
         if ( H_ptr ) {
-          H.emplace( std::move( H_ptr ) );
+          H.emplace( HostPolicy(), std::move( H_ptr ) );
         }
 
-        shared::ParSparseMat J_uu =
-            ( H && H->get().NumRows() > 0 )
-                ? ( shared::ParSparseMatView( &K_elastic.get() ) + shared::ParSparseMatView( &H->get() ) )
-                : ( shared::ParSparseMatView( &K_elastic.get() ) * 1.0 );
+        shared::ParSparseMat J_uu = ( H && H->get().NumRows() > 0 )
+                                        ? ( shared::ParSparseMatView( &K_elastic.get(), HostPolicy() ) +
+                                            shared::ParSparseMatView( &H->get(), HostPolicy() ) )
+                                        : ( shared::ParSparseMatView( &K_elastic.get(), HostPolicy() ) * 1.0 );
 
         // G^T for the (0,1) block
-        shared::ParSparseMat G_T( std::move( G_T_ptr ) );
+        shared::ParSparseMat G_T( HostPolicy(), std::move( G_T_ptr ) );
 
         // ---- Apply essential BCs ----
         // Zero out essential DOF rows/cols in J_uu

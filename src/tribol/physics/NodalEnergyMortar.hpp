@@ -183,9 +183,9 @@ struct NodalPenaltyEnforcement {
                                             detail::EnergyMortarNodalQuantities& quantities,
                                             [[maybe_unused]] const ContactFormulationInputs& inputs ) const
   {
+    const auto algebra_policy = shared::HyprePolicy::fromExecutionMode( Exec );
     const auto make_vector = [&] {
-      const auto memory_space = isOnDevice( Exec ) ? shared::ParVectorMemory::Device : shared::ParVectorMemory::Host;
-      shared::ParVector vector( memory_space,
+      shared::ParVector vector( algebra_policy,
                                 const_cast<mfem::ParFiniteElementSpace*>( &submesh_data.GetSubmeshFESpace() ) );
       vector.fill( 0.0 );
       return vector;
@@ -220,8 +220,10 @@ struct NodalPenaltyEnforcement {
     const RealT energy = GlobalScalarAssembler::sum<Exec>(
         gap_weights.size(), [=] TRIBOL_HOST_DEVICE( IndexT node ) { return nodal_energy_data[node]; },
         gap_weights.get().GetComm() );
-    auto assembled_residual = gap_weights * quantities.weighted_gap.jacobian;
-    assembled_residual += area_weights * quantities.tributary_area.jacobian;
+    auto weighted_gap_jacobian = quantities.weighted_gap.jacobian.cloneTo( algebra_policy );
+    auto tributary_area_jacobian = quantities.tributary_area.jacobian.cloneTo( algebra_policy );
+    auto assembled_residual = gap_weights * weighted_gap_jacobian;
+    assembled_residual += area_weights * tributary_area_jacobian;
 
     const auto redecomp_gap_weights = submesh_data.TransferTrueDofsToRedecomp( gap_weights.get() );
     const auto redecomp_area_weights = submesh_data.TransferTrueDofsToRedecomp( area_weights.get() );
@@ -232,18 +234,17 @@ struct NodalPenaltyEnforcement {
         [=] TRIBOL_HOST_DEVICE( IndexT node ) { return MdArray<RealT, 2>{ gap_data[node], area_data[node] }; } );
     const auto make_diagonal = [&]( const shared::ParVector& values ) {
       const auto& fes = submesh_data.GetSubmeshFESpace();
-      return shared::ParSparseMat::diagonalMatrix( fes.GetComm(), fes.GlobalTrueVSize(), fes.GetTrueDofOffsets(),
-                                                   values.get() );
+      return shared::ParSparseMat::diagonalMatrix( algebra_policy, fes.GetComm(), fes.GlobalTrueVSize(),
+                                                   fes.GetTrueDofOffsets(), values.get() );
     };
     const auto gg = make_diagonal( d2energy_dweighted_gap2 );
     const auto ga = make_diagonal( d2energy_dweighted_gap_dtributary_area );
     const auto aa = make_diagonal( d2energy_dtributary_area2 );
-    jacobian += shared::ParSparseMat::rap( gg, quantities.weighted_gap.jacobian );
-    const auto mixed =
-        shared::ParSparseMat::rap( quantities.weighted_gap.jacobian, ga, quantities.tributary_area.jacobian );
+    jacobian += shared::ParSparseMat::rap( gg, weighted_gap_jacobian );
+    const auto mixed = shared::ParSparseMat::rap( weighted_gap_jacobian, ga, tributary_area_jacobian );
     jacobian += mixed;
     jacobian += mixed.transpose();
-    jacobian += shared::ParSparseMat::rap( aa, quantities.tributary_area.jacobian );
+    jacobian += shared::ParSparseMat::rap( aa, tributary_area_jacobian );
 
     auto result = computeGaps( quantities );
     result.energy = energy;
@@ -308,15 +309,17 @@ struct NodalLagrangeMultiplierEnforcement {
                                             detail::EnergyMortarNodalQuantities& quantities,
                                             const ContactFormulationInputs& inputs ) const
   {
-    shared::ParVector pressure( *inputs.multiplier );
+    const auto algebra_policy = shared::HyprePolicy::fromExecutionMode( Exec );
+    shared::ParVector pressure( algebra_policy, *inputs.multiplier );
     const RealT energy = pressure.dot( quantities.weighted_gap.values );
-    auto assembled_residual = pressure * quantities.weighted_gap.jacobian;
+    auto weighted_gap_jacobian = quantities.weighted_gap.jacobian.cloneTo( algebra_policy );
+    auto assembled_residual = pressure * weighted_gap_jacobian;
     const auto redecomp_pressure = submesh_data.TransferTrueDofsToRedecomp( pressure.get() );
     const auto* pressure_data = redecomp_pressure.Read( isOnDevice( Exec ) );
     auto jacobian = detail::assembleWeightedNodalHessian<Exec>(
         pairs, mesh1, mesh2, pair_function, mesh_data, jacobian_data,
         [=] TRIBOL_HOST_DEVICE( IndexT node ) { return MdArray<RealT, 2>{ pressure_data[node], 0.0 }; } );
-    auto df_dp = quantities.weighted_gap.jacobian.transpose();
+    auto df_dp = weighted_gap_jacobian.transpose();
 
     auto result = computeGaps( quantities );
     result.energy = energy;

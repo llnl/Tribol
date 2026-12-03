@@ -8,6 +8,7 @@
 
 #include "shared/config.hpp"
 #include "shared/common/BasicTypes.hpp"
+#include "shared/math/HyprePolicy.hpp"
 
 #include <memory>
 #include <utility>
@@ -19,306 +20,249 @@ namespace shared {
 #ifdef TRIBOL_USE_MPI
 
 class ParVector;
+class ParSparseMatView;
 
-/** @brief Preferred HYPRE allocation and operation location for an owned parallel vector. */
-enum class ParVectorMemory
-{
-  Host,
-  Device
-};
-
-namespace detail {
-/** @brief Temporarily select the HYPRE allocation location required by one vector operation. */
-class HypreMemoryLocationGuard {
- public:
-  explicit HypreMemoryLocationGuard( ParVectorMemory memory_space )
-  {
-    HYPRE_GetMemoryLocation( &previous_location_ );
-    HYPRE_SetMemoryLocation( memory_space == ParVectorMemory::Device ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST );
-  }
-
-  ~HypreMemoryLocationGuard() { HYPRE_SetMemoryLocation( previous_location_ ); }
-
-  HypreMemoryLocationGuard( const HypreMemoryLocationGuard& ) = delete;
-  HypreMemoryLocationGuard& operator=( const HypreMemoryLocationGuard& ) = delete;
-
- private:
-  HYPRE_MemoryLocation previous_location_;
-};
-}  // namespace detail
-
-/**
- * @brief Non-owning view of a mfem::HypreParVector
- *
- * This class holds a raw pointer to a mfem::HypreParVector and provides algebraic operations.
- * It does not manage the lifetime of the vector.
- */
+/** @brief Non-owning parallel-vector access with an explicit HYPRE policy. */
 class ParVectorView {
  public:
   /**
-   * @brief Construct from a mfem::HypreParVector pointer
-   *
-   * @param vec Pointer to the mfem HypreParVector
+   * @brief Wrap an MFEM parallel vector without taking ownership.
+   * @param vec Vector to borrow.
+   * @param policy Concrete policy already used by vec.
    */
-  ParVectorView( mfem::HypreParVector* vec );
+  ParVectorView( mfem::HypreParVector* vec, HyprePolicy policy );
 
-  /**
-   * @brief Destroy the view without deleting the wrapped vector
-   */
+  /** @brief Preserve borrowed vector ownership when the view is destroyed. */
   virtual ~ParVectorView() = default;
 
-  /**
-   * @brief Access the underlying mfem::HypreParVector
-   */
+  /** @return Mutable access to the borrowed MFEM vector. */
   mfem::HypreParVector& get() { return *vec_; }
-
-  /**
-   * @brief Access the underlying mfem::HypreParVector (const)
-   */
+  /** @return Read-only access to the borrowed MFEM vector. */
   const mfem::HypreParVector& get() const { return *vec_; }
-
-  /**
-   * @brief Access underlying vector members via arrow operator
-   */
+  /** @return Mutable pointer access to the borrowed MFEM vector. */
   mfem::HypreParVector* operator->() { return vec_; }
-
-  /**
-   * @brief Access underlying vector members via arrow operator (const)
-   */
+  /** @return Read-only pointer access to the borrowed MFEM vector. */
   const mfem::HypreParVector* operator->() const { return vec_; }
-
   /**
-   * @brief Access local vector entry
+   * @param i Local entry index.
+   * @return Mutable entry at i.
    */
   mfem::real_t& operator[]( int i ) { return ( *vec_ )[i]; }
-
   /**
-   * @brief Access local vector entry (const)
+   * @param i Local entry index.
+   * @return Read-only entry at i.
    */
   const mfem::real_t& operator[]( int i ) const { return ( *vec_ )[i]; }
 
   /**
-   * @brief Sets all entries of the vector to the given value
-   *
-   * @param val Value to set
+   * @brief Assign one value to every local entry.
+   * @param value Value assigned to each entry.
    */
-  void fill( RealT val ) { *vec_ = val; }
-
-  /**
-   * @brief Returns the local size of the vector
-   */
+  void fill( RealT value );
+  /** @return Number of locally owned vector entries. */
   int size() const { return vec_->Size(); }
+  /** @return Global maximum entry. */
+  mfem::real_t max() const;
+  /** @return Global minimum entry. */
+  mfem::real_t min() const;
+
+  /** @return Policy required for storage and operations on the wrapped vector. */
+  const HyprePolicy& policy() const { return policy_; }
+  /** @return Concrete memory space of the wrapped vector. */
+  MemorySpace memorySpace() const { return policy_.memorySpace(); }
+  /** @return Concrete execution mode for vector operations. */
+  ExecutionMode executionMode() const { return policy_.executionMode(); }
 
   /**
-   * @brief Returns the maximum value in the vector
-   */
-  mfem::real_t max() const { return vec_->Max(); }
-
-  /**
-   * @brief Returns the minimum value in the vector
-   */
-  mfem::real_t min() const { return vec_->Min(); }
-
-  /**
-   * @brief Returns the dot product with another vector
+   * @param other Vector with the same policy.
+   * @return Global dot product with other.
    */
   mfem::real_t dot( const ParVectorView& other ) const;
-
   /**
-   * @brief Returns the component-wise product of this and other
+   * @param other Vector with the same policy.
+   * @return Owned component-wise product with other.
    */
   ParVector multiply( const ParVectorView& other ) const;
-
   /**
-   * @brief Returns the component-wise quotient of this divided by other
-   *
-   * @param tol Sets a tolerance to prevent division by zero
+   * @brief Divide entries component-wise.
+   * @param other Denominator vector using the same policy.
+   * @param tolerance Minimum denominator magnitude accepted as nonzero.
+   * @return Owned component-wise quotient.
    */
-  ParVector divide( const ParVectorView& other, mfem::real_t tol = 1.0e-14 ) const;
-
+  ParVector divide( const ParVectorView& other, mfem::real_t tolerance = 1.0e-14 ) const;
   /**
-   * @brief Returns the component-wise inverse of this
-   *
-   * @param tol Sets a tolerance to prevent division by zero
+   * @brief Invert entries component-wise.
+   * @param tolerance Minimum entry magnitude accepted as nonzero.
+   * @return Owned component-wise inverse.
    */
-  ParVector inverse( mfem::real_t tol = 1.0e-14 ) const;
+  ParVector inverse( mfem::real_t tolerance = 1.0e-14 ) const;
+  /**
+   * @brief Explicitly copy this vector to another HYPRE policy.
+   * @param policy Destination storage and execution policy.
+   * @return Independently owned vector using policy.
+   */
+  ParVector cloneTo( HyprePolicy policy ) const;
 
   /**
-   * @brief Returns lhs + rhs
+   * @param lhs First vector.
+   * @param rhs Second vector with the same policy.
+   * @return Sum of lhs and rhs.
    */
   friend ParVector operator+( const ParVectorView& lhs, const ParVectorView& rhs );
-
   /**
-   * @brief Returns lhs - rhs
+   * @param lhs First vector.
+   * @param rhs Second vector with the same policy.
+   * @return Difference of lhs and rhs.
    */
   friend ParVector operator-( const ParVectorView& lhs, const ParVectorView& rhs );
-
   /**
-   * @brief Returns this scaled by s
+   * @brief Scale every vector entry.
+   * @param scalar Scale factor.
+   * @return Owned vector with this view's policy.
    */
-  ParVector operator*( RealT s ) const;
-
+  ParVector operator*( RealT scalar ) const;
   /**
-   * @brief Returns s * vec
+   * @param scalar Scale factor.
+   * @param vec Vector to scale.
+   * @return Owned scaled vector with vec's policy.
    */
-  friend ParVector operator*( RealT s, const ParVectorView& vec );
+  friend ParVector operator*( RealT scalar, const ParVectorView& vec );
 
  protected:
+  friend class ParSparseMatView;
+
+  /** @brief Report an error when the vector's actual memory location differs from policy_. */
+  void validatePolicy() const;
   /**
-   * @brief Raw pointer to the wrapped parallel vector
+   * @brief Validate both vectors and require identical policies.
+   * @param other Second vector in an algebra operation.
    */
+  void validateMatchingPolicy( const ParVectorView& other ) const;
+
+  /// Borrowed vector used for all view operations.
   mfem::HypreParVector* vec_;
+  /// Required storage and execution choices for vec_.
+  HyprePolicy policy_;
 };
 
-/**
- * @brief Wrapper class for mfem::HypreParVector to provide convenience operators
- *
- * This class owns a mfem::HypreParVector via a unique_ptr and adds support for
- * algebraic operations.
- */
+/** @brief Owning parallel vector with an explicit HYPRE policy. */
 class ParVector : public ParVectorView {
  public:
-  /**
-   * @brief Construct from a mfem::HypreParVector pointer and take ownership
-   *
-   * @param vec Pointer to the mfem HypreParVector
-   */
-  explicit ParVector( mfem::HypreParVector* vec );
+  /** @brief Destroy the owned vector under its actual HYPRE memory location. */
+  ~ParVector() override;
 
   /**
-   * @brief Construct from a mfem::HypreParVector pointer and take ownership
-   *
-   * @param vec Pointer to the mfem HypreParVector
+   * @brief Take ownership of an MFEM parallel vector already using policy.
+   * @param policy Concrete policy already used by vec.
+   * @param vec Vector whose ownership is transferred.
    */
-  explicit ParVector( std::unique_ptr<mfem::HypreParVector> vec );
+  ParVector( HyprePolicy policy, mfem::HypreParVector* vec );
+
+  /** @copydoc ParVector(HyprePolicy,mfem::HypreParVector*) */
+  ParVector( HyprePolicy policy, std::unique_ptr<mfem::HypreParVector> vec );
 
   /**
-   * @brief Copy an MFEM parallel vector while preserving its preferred host or device location.
+   * @brief Clone an MFEM parallel vector without changing its storage.
+   * @param policy Concrete policy already used by vec.
    * @param vec Source vector.
    */
-  explicit ParVector( const mfem::HypreParVector& vec );
+  ParVector( HyprePolicy policy, const mfem::HypreParVector& vec );
 
-  /** @copydoc ParVector(const mfem::HypreParVector&) */
-  explicit ParVector( mfem::HypreParVector& vec ) : ParVector( static_cast<const mfem::HypreParVector&>( vec ) ) {}
+  /** @copydoc ParVector(HyprePolicy,const mfem::HypreParVector&) */
+  ParVector( HyprePolicy policy, mfem::HypreParVector& vec )
+      : ParVector( policy, static_cast<const mfem::HypreParVector&>( vec ) )
+  {
+  }
 
   /**
-   * @brief Forward arguments to an MFEM parallel-vector constructor in the requested memory space.
+   * @brief Forward arguments to an MFEM parallel-vector constructor under policy.
    * @tparam Args MFEM constructor argument types.
-   * @param memory_space Preferred HYPRE allocation and operation location.
+   * @param policy Concrete allocation and execution choices.
    * @param args MFEM constructor arguments.
    */
   template <typename... Args>
-  ParVector( ParVectorMemory memory_space, Args&&... args ) : ParVectorView( nullptr ), owned_vec_( nullptr )
+  ParVector( HyprePolicy policy, Args&&... args ) : ParVectorView( nullptr, policy ), owned_vec_( nullptr )
   {
-    detail::HypreMemoryLocationGuard memory_guard( memory_space );
+    detail::ScopedHyprePolicy scoped_policy( policy );
     owned_vec_ = std::make_unique<mfem::HypreParVector>( std::forward<Args>( args )... );
-    owned_vec_->UseDevice( memory_space == ParVectorMemory::Device );
+    owned_vec_->UseDevice( policy.memorySpace() == MemorySpace::Device );
     vec_ = owned_vec_.get();
+    validatePolicy();
   }
 
   /**
-   * @brief Forward arguments to a host MFEM parallel-vector constructor and take ownership.
-   *
-   * @tparam Args Constructor argument types
-   * @param args Constructor arguments
-   */
-  template <typename... Args>
-  explicit ParVector( Args&&... args ) : ParVector( ParVectorMemory::Host, std::forward<Args>( args )... )
-  {
-  }
-
-  /**
-   * @brief Move construct from another owned parallel vector
-   *
-   * @param other Source vector to move from
+   * @brief Move ownership and policy from another vector.
+   * @param other Vector to move from.
    */
   ParVector( ParVector&& other ) noexcept;
 
   /**
-   * @brief Move assign from another owned parallel vector
-   *
-   * @param other Source vector to move from
-   * @return ParVector& Reference to this
+   * @brief Replace this vector with another vector's ownership and policy.
+   * @param other Vector to move from.
+   * @return This vector.
    */
   ParVector& operator=( ParVector&& other ) noexcept;
 
   /**
-   * @brief Copy construct from another owned parallel vector
-   *
-   * @param other Source vector to copy
+   * @brief Copy a vector while preserving its policy.
+   * @param other Vector to copy.
    */
   ParVector( const ParVector& other );
 
-  /**
-   * @brief Copy construct from a non-const vector
-   *
-   * @param other Source vector to copy
-   */
+  /** @copydoc ParVector(const ParVector&) */
   ParVector( ParVector& other ) : ParVector( static_cast<const ParVector&>( other ) ) {}
 
   /**
-   * @brief Copy assign from another owned parallel vector
-   *
-   * @param other Source vector to copy
-   * @return ParVector& Reference to this
+   * @brief Replace this vector with a copy that preserves the source policy.
+   * @param other Vector to copy.
+   * @return This vector.
    */
   ParVector& operator=( const ParVector& other );
 
-  /**
-   * @brief Return the vector's preferred operation location.
-   * @return Device when MFEM prefers device access; otherwise Host.
-   */
-  ParVectorMemory memorySpace() const { return vec_->UseDevice() ? ParVectorMemory::Device : ParVectorMemory::Host; }
-
-  /**
-   * @brief Access and release ownership of the HypreParVector pointer. The caller is now responsible for releasing the
-   * memory.
-   */
+  /** @return Owned MFEM vector pointer after transferring responsibility to the caller. */
   mfem::HypreParVector* release();
-
   /**
-   * @brief Add other into this in place
+   * @param other Vector with the same policy.
+   * @return This vector after addition.
    */
   ParVector& operator+=( const ParVectorView& other );
-
   /**
-   * @brief Subtract other from this in place
+   * @param other Vector with the same policy.
+   * @return This vector after subtraction.
    */
   ParVector& operator-=( const ParVectorView& other );
-
   /**
-   * @brief Scale this by s in place
+   * @brief Scale this vector in place.
+   * @param scalar Scale factor.
+   * @return This vector.
    */
-  ParVector& operator*=( RealT s );
-
+  ParVector& operator*=( RealT scalar );
   /**
-   * @brief Multiply this by other component-wise in place
+   * @param other Vector with the same policy.
+   * @return This vector after component-wise multiplication.
    */
   ParVector& multiplyInPlace( const ParVectorView& other );
-
   /**
-   * @brief Divide this by other component-wise in place
-   *
-   * @param tol Sets a tolerance to prevent division by zero
+   * @brief Divide this vector component-wise in place.
+   * @param other Denominator vector using the same policy.
+   * @param tolerance Minimum denominator magnitude accepted as nonzero.
+   * @return This vector.
    */
-  ParVector& divideInPlace( const ParVectorView& other, mfem::real_t tol = 1.0e-14 );
-
+  ParVector& divideInPlace( const ParVectorView& other, mfem::real_t tolerance = 1.0e-14 );
   /**
-   * @brief Replace this with its component-wise inverse
-   *
-   * @param tol Sets a tolerance to prevent division by zero
+   * @brief Invert this vector component-wise in place.
+   * @param tolerance Minimum entry magnitude accepted as nonzero.
+   * @return This vector.
    */
-  ParVector& inverseInPlace( mfem::real_t tol = 1.0e-14 );
+  ParVector& inverseInPlace( mfem::real_t tolerance = 1.0e-14 );
 
  private:
-  /**
-   * @brief Owning storage for the wrapped parallel vector
-   */
+  /// Owning storage for the wrapped parallel vector.
   std::unique_ptr<mfem::HypreParVector> owned_vec_;
 };
 
-#endif  // #ifdef TRIBOL_USE_MPI
+#endif  // TRIBOL_USE_MPI
 
 }  // namespace shared
 
-#endif /* SRC_SHARED_MATH_PARVECTOR_HPP_ */
+#endif  // SRC_SHARED_MATH_PARVECTOR_HPP_

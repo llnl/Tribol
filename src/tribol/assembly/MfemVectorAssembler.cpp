@@ -41,9 +41,15 @@ MfemVectorAssembler::MfemVectorAssembler( MfemVectorSpace space, std::vector<Mfe
 shared::ParVector MfemVectorAssembler::assemble( ExecutionMode execution_mode ) const
 {
   const bool use_device = isOnDevice( execution_mode );
-  const auto memory_space = use_device ? shared::ParVectorMemory::Device : shared::ParVectorMemory::Host;
+  auto memory_space = MemorySpace::Host;
+#ifdef TRIBOL_USE_UMPIRE
+  if ( use_device ) {
+    memory_space = MemorySpace::Device;
+  }
+#endif
+  const shared::HyprePolicy policy( memory_space, execution_mode );
   auto* final_fes = const_cast<mfem::ParFiniteElementSpace*>( &space_.final_fes );
-  shared::ParVector result( memory_space, final_fes );
+  shared::ParVector result( policy, final_fes );
   result.fill( 0.0 );
   mfem::Vector local;
   local.UseDevice( use_device );
@@ -51,12 +57,12 @@ shared::ParVector MfemVectorAssembler::assemble( ExecutionMode execution_mode ) 
   local = 0.0;
   space_.transfer( redecomp_values_, local );
   if ( use_device ) {
-    shared::detail::HypreMemoryLocationGuard memory_guard( shared::ParVectorMemory::Device );
+    shared::detail::ScopedHyprePolicy scoped_policy( policy );
     final_fes->GetProlongationMatrix()->MultTranspose( local, result.get() );
   } else {
     // A GPU-enabled MFEM build still selects its device conforming operator for a sequential Tribol formulation. Use
     // the concrete HYPRE matrix so host execution updates the host-backed result.
-    shared::detail::HypreMemoryLocationGuard memory_guard( shared::ParVectorMemory::Host );
+    shared::detail::ScopedHyprePolicy scoped_policy( policy );
     auto* prolongation = final_fes->Dof_TrueDof_Matrix();
     prolongation->HostRead();
     prolongation->MultTranspose( local, result.get() );
