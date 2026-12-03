@@ -17,8 +17,6 @@ namespace shared {
 
 namespace {
 
-HyprePolicy HostHyprePolicy() { return { MemorySpace::Host, ExecutionMode::Sequential }; }
-
 HYPRE_ExecutionPolicy ExecutionPolicyFor( HYPRE_MemoryLocation memory_location )
 {
   return memory_location == HYPRE_MEMORY_HOST ? HYPRE_EXEC_HOST : HYPRE_EXEC_DEVICE;
@@ -64,7 +62,7 @@ void ParSparseMatView::validateMatchingPolicy( const ParVectorView& vector ) con
 
 void ParSparseMatView::normalizeHostMatrixOwnership( mfem::HypreParMatrix* mat )
 {
-  detail::ScopedHyprePolicy scoped_policy( HostHyprePolicy() );
+  HyprePolicy::Activation scoped_policy( HyprePolicy::hostSequential() );
   mat->HostReadWrite();
   auto* hypre_mat = static_cast<hypre_ParCSRMatrix*>( *mat );
   if ( hypre_mat == nullptr ) {
@@ -96,6 +94,23 @@ void ParSparseMatView::normalizeHostMatrixOwnership( mfem::HypreParMatrix* mat )
   constexpr int hypre_owned_host_arrays = -1;
   constexpr int mfem_owned_host_array = 1;
   mat->SetOwnerFlags( hypre_owned_host_arrays, hypre_owned_host_arrays, mfem_owned_host_array );
+}
+
+HyprePolicy ParSparseMatView::policyOf( const mfem::HypreParMatrix& matrix )
+{
+  return HyprePolicy::fromHypreMemoryLocation( getMemoryLocation( &matrix ) );
+}
+
+void ParSparseMatView::mult( const mfem::Vector& input, mfem::Vector& output ) const
+{
+  validatePolicy();
+  invokeHypreMethod( policy_, [&]() { mat_->Mult( input, output ); } );
+}
+
+void ParSparseMatView::multTranspose( const mfem::Vector& input, mfem::Vector& output ) const
+{
+  validatePolicy();
+  invokeHypreMethod( policy_, [&]() { mat_->MultTranspose( input, output ); } );
 }
 
 ParSparseMat operator+( const ParSparseMatView& lhs, const ParSparseMatView& rhs )
@@ -149,13 +164,14 @@ ParSparseMat ParSparseMatView::square() const { return *this * *this; }
 ParSparseMat ParSparseMatView::cloneTo( HyprePolicy policy ) const
 {
   validatePolicy();
-  detail::ScopedHyprePolicy scoped_policy( HostHyprePolicy() );
+  HyprePolicy::Activation scoped_policy( HyprePolicy::hostSequential() );
   auto* source = static_cast<hypre_ParCSRMatrix*>( *mat_ );
   auto* copy = hypre_ParCSRMatrixClone_v2( source, true, HYPRE_MEMORY_HOST );
-  ParSparseMat result( HostHyprePolicy(),
-                       createHypreParMatrix( HostHyprePolicy(), [&]() { return new mfem::HypreParMatrix( copy ); } ) );
+  ParSparseMat result( HyprePolicy::hostSequential(), createHypreParMatrix( HyprePolicy::hostSequential(), [&]() {
+                         return new mfem::HypreParMatrix( copy );
+                       } ) );
   if ( policy.memorySpace() == MemorySpace::Device ) {
-    detail::ScopedHyprePolicy device_policy( policy );
+    HyprePolicy::Activation device_policy( policy );
     result.get().HypreRead();
     result.policy_ = policy;
     result.validatePolicy();
@@ -236,7 +252,7 @@ ParSparseMat::~ParSparseMat()
 {
   if ( owned_mat_ ) {
     const auto memory_location = getMemoryLocation( owned_mat_.get() );
-    detail::ScopedHyprePolicy scoped_policy( memory_location, ExecutionPolicyFor( memory_location ) );
+    HyprePolicy::Activation scoped_policy( memory_location, ExecutionPolicyFor( memory_location ) );
     owned_mat_.reset();
     mat_ = nullptr;
   }
@@ -255,19 +271,20 @@ ParSparseMat::ParSparseMat( HyprePolicy policy, std::unique_ptr<mfem::HypreParMa
 ParSparseMat::ParSparseMat( HyprePolicy policy, MPI_Comm comm, HYPRE_Int local_num_rows, HYPRE_BigInt global_num_rows,
                             HYPRE_BigInt global_num_cols, HYPRE_Int* row_offsets, HYPRE_BigInt* column_indices,
                             RealT* values, HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts )
-    : ParSparseMatView( nullptr, HostHyprePolicy() )
+    : ParSparseMatView( nullptr, HyprePolicy::hostSequential() )
 {
-  owned_mat_.reset( createHypreParMatrix( HostHyprePolicy(), comm, local_num_rows, global_num_rows, global_num_cols,
-                                          row_offsets, column_indices, values, row_starts, col_starts ) );
+  owned_mat_.reset( createHypreParMatrix( HyprePolicy::hostSequential(), comm, local_num_rows, global_num_rows,
+                                          global_num_cols, row_offsets, column_indices, values, row_starts,
+                                          col_starts ) );
   mat_ = owned_mat_.get();
   moveToPolicy( policy );
 }
 
 ParSparseMat::ParSparseMat( HyprePolicy policy, MPI_Comm comm, HYPRE_BigInt global_size, HYPRE_BigInt* row_starts,
                             mfem::SparseMatrix&& diagonal_block )
-    : ParSparseMatView( nullptr, HostHyprePolicy() )
+    : ParSparseMatView( nullptr, HyprePolicy::hostSequential() )
 {
-  owned_mat_.reset( createHypreParMatrix( HostHyprePolicy(), [&]() {
+  owned_mat_.reset( createHypreParMatrix( HyprePolicy::hostSequential(), [&]() {
     return new mfem::HypreParMatrix( comm, global_size, row_starts, &diagonal_block );
   } ) );
   mat_ = owned_mat_.get();
@@ -278,9 +295,9 @@ ParSparseMat::ParSparseMat( HyprePolicy policy, MPI_Comm comm, HYPRE_BigInt glob
 ParSparseMat::ParSparseMat( HyprePolicy policy, MPI_Comm comm, HYPRE_BigInt global_num_rows,
                             HYPRE_BigInt global_num_cols, HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts,
                             mfem::SparseMatrix&& diagonal_block )
-    : ParSparseMatView( nullptr, HostHyprePolicy() )
+    : ParSparseMatView( nullptr, HyprePolicy::hostSequential() )
 {
-  owned_mat_.reset( createHypreParMatrix( HostHyprePolicy(), [&]() {
+  owned_mat_.reset( createHypreParMatrix( HyprePolicy::hostSequential(), [&]() {
     return new mfem::HypreParMatrix( comm, global_num_rows, global_num_cols, row_starts, col_starts, &diagonal_block );
   } ) );
   mat_ = owned_mat_.get();
@@ -306,7 +323,7 @@ ParSparseMat& ParSparseMat::operator=( ParSparseMat&& other ) noexcept
   if ( this != &other ) {
     if ( owned_mat_ ) {
       const auto memory_location = getMemoryLocation( owned_mat_.get() );
-      detail::ScopedHyprePolicy scoped_policy( memory_location, ExecutionPolicyFor( memory_location ) );
+      HyprePolicy::Activation scoped_policy( memory_location, ExecutionPolicyFor( memory_location ) );
       owned_mat_.reset();
     }
     owned_mat_ = std::move( other.owned_mat_ );

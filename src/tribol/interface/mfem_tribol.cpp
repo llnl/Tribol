@@ -27,8 +27,6 @@ namespace tribol {
 
 namespace {
 
-shared::HyprePolicy HostHyprePolicy() { return { MemorySpace::Host, ExecutionMode::Sequential }; }
-
 mfem::Array<int> BuildSolverOffsets( int max_block, int primary_size, int dual_size )
 {
   // Compatibility helper: map Tribol's current hard-coded 2x2 solver block layout (primary/dual) into
@@ -225,8 +223,9 @@ std::unique_ptr<mfem::BlockOperator> BuildMfemBlockJacobian( const CouplingSchem
       if ( cs.getContactMethod() == SINGLE_MORTAR ) {
         inactive_tdofs = ComputeSingleMortarInactiveDualTrueDofs( *mesh_data, *submesh_data );
       }
-      auto block_mat = shared::ParSparseMat::diagonalMatrix( HostHyprePolicy(), comm, dual_fes.GlobalTrueVSize(),
-                                                             dual_fes.GetTrueDofOffsets(), 1.0, inactive_tdofs, false );
+      auto block_mat =
+          shared::ParSparseMat::diagonalMatrix( shared::HyprePolicy::hostSequential(), comm, dual_fes.GlobalTrueVSize(),
+                                                dual_fes.GetTrueDofOffsets(), 1.0, inactive_tdofs, false );
       block_J->SetBlock( r_blk, c_blk, block_mat.release() );
       continue;
     }
@@ -659,20 +658,10 @@ namespace {
  */
 mfem::HypreParVector copyResultVector( const mfem::HypreParVector& vector )
 {
-  auto policy = HostHyprePolicy();
-#if defined( TRIBOL_USE_UMPIRE ) && defined( TRIBOL_USE_CUDA )
-  if ( vector.UseDevice() ) {
-    policy = { MemorySpace::Device, ExecutionMode::Cuda };
-  }
-#elif defined( TRIBOL_USE_UMPIRE ) && defined( TRIBOL_USE_HIP )
-  if ( vector.UseDevice() ) {
-    policy = { MemorySpace::Device, ExecutionMode::Hip };
-  }
-#endif
-  shared::detail::ScopedHyprePolicy scoped_policy( policy );
-  // MFEM operators can update the MFEM memory without refreshing HYPRE's data pointer. Refresh it before copying.
-  vector.HypreRead();
-  return vector;
+  const auto policy = shared::ParVectorView::policyOf( vector );
+  shared::ParVector copy( policy, vector );
+  std::unique_ptr<mfem::HypreParVector> owned_copy( copy.release() );
+  return mfem::HypreParVector( std::move( *owned_copy ) );
 }
 }  // namespace
 
@@ -709,7 +698,7 @@ std::unique_ptr<mfem::HypreParMatrix> copyResultMatrix( const std::unique_ptr<mf
   auto* hypre_matrix = static_cast<hypre_ParCSRMatrix*>( *matrix );
   SLIC_ERROR_ROOT_IF( hypre_matrix == nullptr, "Cannot copy a null formulation HYPRE matrix." );
   const auto memory_location = hypre_ParCSRMatrixMemoryLocation( hypre_matrix );
-  auto policy = HostHyprePolicy();
+  auto policy = shared::HyprePolicy::hostSequential();
   if ( memory_location == HYPRE_MEMORY_DEVICE ) {
 #if defined( TRIBOL_USE_CUDA )
     policy = { MemorySpace::Device, ExecutionMode::Cuda };
@@ -792,7 +781,7 @@ std::unique_ptr<mfem::BlockOperator> getMfemBlockJacobian( IndexT cs_id )
   const std::vector<std::pair<int, BlockSpace>> all_info{
       { 0, BlockSpace::MORTAR }, { 0, BlockSpace::NONMORTAR }, { 1, BlockSpace::LAGRANGE_MULTIPLIER } };
   if ( cs->isEnzymeEnabled() ) {
-    const auto host_policy = HostHyprePolicy();
+    const auto host_policy = shared::HyprePolicy::hostSequential();
     auto dfdx = BuildMfemBlockJacobian( *cs, *cs->getMethodData(), all_info, all_info );
     const std::vector<std::pair<int, BlockSpace>> nonmortar_info{ { 0, BlockSpace::NONMORTAR } };
     auto dfdn = BuildMfemBlockJacobian( *cs, *cs->getDfDnMethodData(), all_info, nonmortar_info );

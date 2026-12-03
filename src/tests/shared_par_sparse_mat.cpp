@@ -18,6 +18,7 @@
 
 #include "shared/math/ParVector.hpp"
 #include "shared/math/ParSparseMat.hpp"
+#include "ScopedHypreSettings.hpp"
 
 namespace {
 
@@ -69,7 +70,7 @@ class ParSparseMatTest : public ::testing::Test {
                                                                    HYPRE_MemoryLocation memory_location )
   {
     const auto execution_policy = memory_location == HYPRE_MEMORY_HOST ? HYPRE_EXEC_HOST : HYPRE_EXEC_DEVICE;
-    shared::detail::ScopedHyprePolicy policy( memory_location, execution_policy );
+    test_utils::ScopedHypreSettings policy( memory_location, execution_policy );
     if ( memory_location == HYPRE_MEMORY_HOST ) {
       lhs.get().HostRead();
       rhs.get().HostRead();
@@ -84,7 +85,7 @@ class ParSparseMatTest : public ::testing::Test {
 
   void MultAtPolicy( const shared::ParSparseMatView& matrix, const mfem::Vector& x, mfem::Vector& y )
   {
-    shared::detail::ScopedHyprePolicy policy( matrix.policy() );
+    test_utils::ScopedHypreSettings policy( matrix.policy() );
     matrix.get().Mult( x, y );
   }
 };
@@ -157,7 +158,7 @@ TEST_F( ParSparseMatTest, HostConstructionAndDestructionRestoreDeviceGlobalPolic
 {
   constexpr HYPRE_BigInt global_size = 10;
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, global_size );
-  shared::detail::ScopedHyprePolicy caller_policy( DevicePolicy() );
+  test_utils::ScopedHypreSettings caller_policy( DevicePolicy() );
 
   {
     auto matrix = shared::ParSparseMat::diagonalMatrix( HostPolicy(), MPI_COMM_WORLD, global_size, row_starts, 2.0 );
@@ -344,7 +345,7 @@ TEST_F( ParSparseMatTest, DeviceAlgebraUsesExplicitClones )
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
   if ( rank == 0 ) std::cout << "Testing explicit device matrix algebra..." << std::endl;
 
-  shared::detail::ScopedHyprePolicy caller_policy( HostPolicy() );
+  test_utils::ScopedHypreSettings caller_policy( HostPolicy() );
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
   auto A_host = shared::ParSparseMat::diagonalMatrix( HostPolicy(), MPI_COMM_WORLD, 10, row_starts, 2.0 );
   auto B_host = shared::ParSparseMat::diagonalMatrix( HostPolicy(), MPI_COMM_WORLD, 10, row_starts, 3.0 );

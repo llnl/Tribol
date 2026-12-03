@@ -31,6 +31,11 @@ ParVectorView::ParVectorView( mfem::HypreParVector* vec, HyprePolicy policy ) : 
   validatePolicy();
 }
 
+HyprePolicy ParVectorView::policyOf( const mfem::HypreParVector& vector )
+{
+  return HyprePolicy::fromHypreMemoryLocation( GetVectorMemoryLocation( &vector ) );
+}
+
 void ParVectorView::validatePolicy() const
 {
   if ( vec_ != nullptr ) {
@@ -49,21 +54,21 @@ void ParVectorView::validateMatchingPolicy( const ParVectorView& other ) const
 void ParVectorView::fill( RealT val )
 {
   validatePolicy();
-  detail::ScopedHyprePolicy scoped_policy( policy_ );
+  HyprePolicy::Activation scoped_policy( policy_ );
   *vec_ = val;
 }
 
 mfem::real_t ParVectorView::max() const
 {
   validatePolicy();
-  detail::ScopedHyprePolicy scoped_policy( policy_ );
+  HyprePolicy::Activation scoped_policy( policy_ );
   return vec_->Max();
 }
 
 mfem::real_t ParVectorView::min() const
 {
   validatePolicy();
-  detail::ScopedHyprePolicy scoped_policy( policy_ );
+  HyprePolicy::Activation scoped_policy( policy_ );
   return vec_->Min();
 }
 
@@ -72,7 +77,7 @@ ParVector::~ParVector()
   if ( owned_vec_ ) {
     const auto memory_location = GetVectorMemoryLocation( owned_vec_.get() );
     const auto execution_policy = memory_location == HYPRE_MEMORY_HOST ? HYPRE_EXEC_HOST : HYPRE_EXEC_DEVICE;
-    detail::ScopedHyprePolicy scoped_policy( memory_location, execution_policy );
+    HyprePolicy::Activation scoped_policy( memory_location, execution_policy );
     owned_vec_.reset();
     vec_ = nullptr;
   }
@@ -89,7 +94,10 @@ ParVector::ParVector( HyprePolicy policy, std::unique_ptr<mfem::HypreParVector> 
 
 ParVector::ParVector( HyprePolicy policy, const mfem::HypreParVector& vec ) : ParVectorView( nullptr, policy )
 {
-  ParVectorView source( const_cast<mfem::HypreParVector*>( &vec ), policy );
+  const auto source_policy = ParVectorView::policyOf( vec );
+  HyprePolicy::Activation source_activation( source_policy );
+  vec.HypreRead();
+  ParVectorView source( const_cast<mfem::HypreParVector*>( &vec ), source_policy );
   *this = source.cloneTo( policy );
 }
 
@@ -105,7 +113,7 @@ ParVector& ParVector::operator=( ParVector&& other ) noexcept
     if ( owned_vec_ ) {
       const auto memory_location = GetVectorMemoryLocation( owned_vec_.get() );
       const auto execution_policy = memory_location == HYPRE_MEMORY_HOST ? HYPRE_EXEC_HOST : HYPRE_EXEC_DEVICE;
-      detail::ScopedHyprePolicy scoped_policy( memory_location, execution_policy );
+      HyprePolicy::Activation scoped_policy( memory_location, execution_policy );
       owned_vec_.reset();
     }
     owned_vec_ = std::move( other.owned_vec_ );
@@ -132,7 +140,7 @@ ParVector& ParVector::operator=( const ParVector& other )
 ParVector ParVectorView::cloneTo( HyprePolicy policy ) const
 {
   validatePolicy();
-  detail::ScopedHyprePolicy scoped_policy( policy );
+  HyprePolicy::Activation scoped_policy( policy );
   auto* source = static_cast<hypre_ParVector*>( *vec_ );
   auto* copy = hypre_ParVectorCloneDeep_v2( source, policy.hypreMemoryLocation() );
   return ParVector( policy, new mfem::HypreParVector( reinterpret_cast<HYPRE_ParVector>( copy ) ) );
@@ -172,7 +180,7 @@ ParVector operator*( RealT s, const ParVectorView& vec ) { return vec * s; }
 ParVector& ParVector::operator+=( const ParVectorView& other )
 {
   validateMatchingPolicy( other );
-  detail::ScopedHyprePolicy scoped_policy( policy_ );
+  HyprePolicy::Activation scoped_policy( policy_ );
   vec_->Add( 1.0, other.get() );
   return *this;
 }
@@ -180,7 +188,7 @@ ParVector& ParVector::operator+=( const ParVectorView& other )
 ParVector& ParVector::operator-=( const ParVectorView& other )
 {
   validateMatchingPolicy( other );
-  detail::ScopedHyprePolicy scoped_policy( policy_ );
+  HyprePolicy::Activation scoped_policy( policy_ );
   vec_->Add( -1.0, other.get() );
   return *this;
 }
@@ -188,7 +196,7 @@ ParVector& ParVector::operator-=( const ParVectorView& other )
 ParVector& ParVector::operator*=( RealT s )
 {
   validatePolicy();
-  detail::ScopedHyprePolicy scoped_policy( policy_ );
+  HyprePolicy::Activation scoped_policy( policy_ );
   *vec_ *= s;
   return *this;
 }
@@ -197,7 +205,7 @@ mfem::real_t ParVectorView::dot( const ParVectorView& other ) const
 {
   validateMatchingPolicy( other );
   SLIC_ASSERT( vec_->Size() == other.get().Size() );
-  detail::ScopedHyprePolicy scoped_policy( policy_ );
+  HyprePolicy::Activation scoped_policy( policy_ );
   return mfem::InnerProduct( vec_, other.vec_ );
 }
 

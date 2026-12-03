@@ -56,16 +56,15 @@ shared::ParVector MfemVectorAssembler::assemble( ExecutionMode execution_mode ) 
   local.SetSize( final_fes->GetVSize() );
   local = 0.0;
   space_.transfer( redecomp_values_, local );
-  if ( use_device ) {
-    shared::detail::ScopedHyprePolicy scoped_policy( policy );
-    final_fes->GetProlongationMatrix()->MultTranspose( local, result.get() );
+  auto* mfem_prolongation = final_fes->Dof_TrueDof_Matrix();
+  const auto source_policy = shared::ParSparseMatView::policyOf( *mfem_prolongation );
+  if ( source_policy.memorySpace() == policy.memorySpace() ) {
+    shared::ParSparseMatView source( mfem_prolongation, policy );
+    source.multTranspose( local, result.get() );
   } else {
-    // A GPU-enabled MFEM build still selects its device conforming operator for a sequential Tribol formulation. Use
-    // the concrete HYPRE matrix so host execution updates the host-backed result.
-    shared::detail::ScopedHyprePolicy scoped_policy( policy );
-    auto* prolongation = final_fes->Dof_TrueDof_Matrix();
-    prolongation->HostRead();
-    prolongation->MultTranspose( local, result.get() );
+    shared::ParSparseMatView source( mfem_prolongation, source_policy );
+    auto owned_prolongation = source.cloneTo( policy );
+    owned_prolongation.multTranspose( local, result.get() );
   }
   return result;
 }

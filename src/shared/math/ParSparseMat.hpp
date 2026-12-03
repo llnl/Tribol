@@ -104,11 +104,34 @@ class ParSparseMatView {
   /** @return Product of the matrix transpose and the matrix. */
   ParSparseMat square() const;
   /**
-   * @brief Explicitly copy this matrix to another HYPRE policy.
+   * @brief Deep-copy this matrix to another HYPRE policy.
+   *
+   * The result has independent ownership even when policy matches this matrix, so matching policies still require a
+   * data copy.
    * @param policy Destination storage and execution policy.
    * @return Independently owned matrix using policy.
    */
   ParSparseMat cloneTo( HyprePolicy policy ) const;
+
+  /**
+   * @brief Identify the policy of an existing MFEM HYPRE matrix without moving its data.
+   * @param matrix Matrix whose concrete HYPRE memory location is already established.
+   * @return Policy matching matrix's actual storage.
+   */
+  static HyprePolicy policyOf( const mfem::HypreParMatrix& matrix );
+
+  /**
+   * @brief Apply the matrix to MFEM vectors under this matrix's policy.
+   * @param input Input vector readable in this matrix's memory space.
+   * @param output Output vector writable in this matrix's memory space.
+   */
+  void mult( const mfem::Vector& input, mfem::Vector& output ) const;
+  /**
+   * @brief Apply the matrix transpose to MFEM vectors under this matrix's policy.
+   * @param input Input vector readable in this matrix's memory space.
+   * @param output Output vector writable in this matrix's memory space.
+   */
+  void multTranspose( const mfem::Vector& input, mfem::Vector& output ) const;
   /**
    * @brief Form the Galerkin product with this matrix and a prolongation matrix.
    * @param prolongation Prolongation matrix with this view's policy.
@@ -195,7 +218,7 @@ class ParSparseMatView {
   template <typename Function>
   static auto invokeHypreMethod( const HyprePolicy& policy, Function&& function )
   {
-    detail::ScopedHyprePolicy scoped_policy( policy );
+    HyprePolicy::Activation scoped_policy( policy );
     if constexpr ( std::is_same_v<decltype( function() ), void> ) {
       function();
     } else {

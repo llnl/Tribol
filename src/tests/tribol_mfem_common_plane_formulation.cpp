@@ -18,6 +18,7 @@
 #include "axom/slic/core/SimpleLogger.hpp"
 #include "mfem.hpp"
 #include "shared/mesh/MeshBuilder.hpp"
+#include "ScopedHypreSettings.hpp"
 #include "tribol/interface/tribol.hpp"
 #include "tribol/interface/mfem_tribol.hpp"
 #include "tribol/mesh/CouplingScheme.hpp"
@@ -39,7 +40,7 @@ constexpr int three_point_polynomial_order = EdgeQuadratureRuleGenerator<3>::pol
 void ApplyHostMatrix( const mfem::HypreParMatrix& matrix, const mfem::Vector& input, mfem::Vector& output )
 {
   const shared::HyprePolicy host_policy( shared::MemorySpace::Host, shared::ExecutionMode::Sequential );
-  shared::detail::ScopedHyprePolicy policy( host_policy );
+  test_utils::ScopedHypreSettings policy( host_policy );
   matrix.HostRead();
   input.HostRead();
   output.HostWrite();

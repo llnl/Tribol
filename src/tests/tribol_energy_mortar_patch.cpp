@@ -20,6 +20,7 @@
 #include "shared/math/ParSparseMat.hpp"
 #include "shared/mesh/MeshBuilder.hpp"
 #include "redecomp/redecomp.hpp"
+#include "ScopedHypreSettings.hpp"
 
 #include "tribol/config.hpp"
 #include "tribol/common/BasicTypes.hpp"
@@ -33,10 +34,16 @@ namespace {
 
 shared::HyprePolicy HostPolicy() { return { shared::MemorySpace::Host, shared::ExecutionMode::Sequential }; }
 
-mfem::HypreParMatrix* ParallelAssembleOnHost( mfem::ParBilinearForm& form )
+shared::ParSparseMat ParallelAssembleAtPolicy( mfem::ParBilinearForm& form,
+                                               const shared::HyprePolicy& destination_policy )
 {
-  shared::detail::ScopedHyprePolicy policy( HostPolicy() );
-  return form.ParallelAssemble();
+  auto assembled = std::unique_ptr<mfem::HypreParMatrix>( form.ParallelAssemble() );
+  const auto source_policy = shared::ParSparseMatView::policyOf( *assembled );
+  shared::ParSparseMat source( source_policy, std::move( assembled ) );
+  if ( source_policy == destination_policy ) {
+    return source;
+  }
+  return source.cloneTo( destination_policy );
 }
 
 }  // namespace
@@ -183,7 +190,7 @@ class MfemMortarEnergyPatchTest
     a.AddDomainIntegrator( new mfem::ElasticityIntegrator( lambda_coeff, mu_coeff ) );
     a.Assemble();
     a.Finalize();
-    shared::ParSparseMat A_elastic( HostPolicy(), ParallelAssembleOnHost( a ) );
+    shared::ParSparseMat A_elastic = ParallelAssembleAtPolicy( a, HostPolicy() );
 
     // Visit Output
     mfem::VisItDataCollection visit_dc( "energy_patch_test", &mesh );
@@ -270,7 +277,7 @@ class MfemMortarEnergyPatchTest
                                      shared::ParSparseMatView( &A_cont.get(), HostPolicy() );
 
       mfem::Vector rhs( par_fe_space.GetTrueVSize() );
-      A_total.get().Mult( X_prescribed, rhs );
+      A_total.mult( X_prescribed, rhs );
       rhs.Neg();
       rhs += f_contact;
 
@@ -282,6 +289,9 @@ class MfemMortarEnergyPatchTest
 
       mfem::Vector X_free( par_fe_space.GetTrueVSize() );
       X_free = 0.0;
+
+      // The solver accesses the raw MFEM matrix, so its HYPRE settings must match the Tribol-owned matrix policy.
+      test_utils::ScopedHypreSettings solver_policy( A_total.policy() );
 
       // Preconditioner: BoomerAMG on CPU builds; use MFEM's built-in diagonal/Jacobi smoother on GPU builds where
       // BoomerAMG may assert/crash with GPU-enabled Hypre.

@@ -97,11 +97,21 @@ class ParVectorView {
    */
   ParVector inverse( mfem::real_t tolerance = 1.0e-14 ) const;
   /**
-   * @brief Explicitly copy this vector to another HYPRE policy.
+   * @brief Deep-copy this vector to another HYPRE policy.
+   *
+   * The result has independent ownership even when policy matches this vector, so matching policies still require a
+   * data copy.
    * @param policy Destination storage and execution policy.
    * @return Independently owned vector using policy.
    */
   ParVector cloneTo( HyprePolicy policy ) const;
+
+  /**
+   * @brief Identify the policy of an existing MFEM HYPRE vector without moving its data.
+   * @param vector Vector whose concrete HYPRE memory location is already established.
+   * @return Canonical policy matching vector's actual storage.
+   */
+  static HyprePolicy policyOf( const mfem::HypreParVector& vector );
 
   /**
    * @param lhs First vector.
@@ -162,8 +172,8 @@ class ParVector : public ParVectorView {
   ParVector( HyprePolicy policy, std::unique_ptr<mfem::HypreParVector> vec );
 
   /**
-   * @brief Clone an MFEM parallel vector without changing its storage.
-   * @param policy Concrete policy already used by vec.
+   * @brief Clone an MFEM parallel vector to a destination policy.
+   * @param policy Destination policy for the independent copy.
    * @param vec Source vector.
    */
   ParVector( HyprePolicy policy, const mfem::HypreParVector& vec );
@@ -183,7 +193,7 @@ class ParVector : public ParVectorView {
   template <typename... Args>
   ParVector( HyprePolicy policy, Args&&... args ) : ParVectorView( nullptr, policy ), owned_vec_( nullptr )
   {
-    detail::ScopedHyprePolicy scoped_policy( policy );
+    HyprePolicy::Activation scoped_policy( policy );
     owned_vec_ = std::make_unique<mfem::HypreParVector>( std::forward<Args>( args )... );
     owned_vec_->UseDevice( policy.memorySpace() == MemorySpace::Device );
     vec_ = owned_vec_.get();

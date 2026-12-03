@@ -14,6 +14,7 @@
 #include "mfem.hpp"
 
 #include "shared/math/ParVector.hpp"
+#include "ScopedHypreSettings.hpp"
 
 namespace {
 
@@ -83,7 +84,7 @@ TEST_F( ParVectorTest, Construction )
   if ( rank == 0 ) std::cout << "Testing Construction..." << std::endl;
 
   auto row_starts_array = GetRowStarts( MPI_COMM_WORLD, size );
-  shared::detail::ScopedHyprePolicy host_policy( HostPolicy() );
+  test_utils::ScopedHypreSettings host_policy( HostPolicy() );
 
   // 1. From mfem::HypreParVector*
   mfem::HypreParVector* v1 = new mfem::HypreParVector( MPI_COMM_WORLD, size, row_starts_array.GetData() );
@@ -106,10 +107,11 @@ TEST_F( ParVectorTest, DeviceConstructionCopyAndClonePreservePolicy )
 {
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
 
-  shared::detail::ScopedHyprePolicy caller_policy( HostPolicy() );
+  test_utils::ScopedHypreSettings caller_policy( HostPolicy() );
 
   shared::ParVector device_vector( DevicePolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   EXPECT_EQ( device_vector.policy(), DevicePolicy() );
+  EXPECT_EQ( shared::ParVectorView::policyOf( device_vector.get() ), DevicePolicy() );
 
   // Constructing a device vector must not leave later HYPRE allocations on the device.
   HYPRE_MemoryLocation restored_hypre_location;
@@ -131,6 +133,8 @@ TEST_F( ParVectorTest, DeviceConstructionCopyAndClonePreservePolicy )
 
   auto host_clone = device_vector.cloneTo( HostPolicy() );
   EXPECT_EQ( host_clone.policy(), HostPolicy() );
+  EXPECT_EQ( shared::ParVectorView::policyOf( device_vector.get() ), DevicePolicy() );
+  EXPECT_EQ( shared::ParVectorView::policyOf( host_clone.get() ), HostPolicy() );
   EXPECT_EQ( host_clone.max(), device_vector.size() );
   host_clone.fill( -2.0 );
   EXPECT_EQ( device_vector.max(), device_vector.size() );
@@ -147,6 +151,7 @@ TEST( HyprePolicyTest, SupportedHostPolicyMappings )
 {
   const shared::HyprePolicy host_policy( shared::MemorySpace::Host, shared::ExecutionMode::Sequential );
   EXPECT_EQ( host_policy, HostPolicy() );
+  EXPECT_EQ( host_policy, shared::HyprePolicy::hostSequential() );
   EXPECT_EQ( host_policy.memorySpace(), shared::MemorySpace::Host );
   EXPECT_EQ( host_policy.executionMode(), shared::ExecutionMode::Sequential );
   EXPECT_EQ( host_policy.hypreMemoryLocation(), HYPRE_MEMORY_HOST );

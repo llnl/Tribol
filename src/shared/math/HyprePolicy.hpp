@@ -20,6 +20,11 @@ namespace shared {
 
 #ifdef TRIBOL_USE_MPI
 
+class ParSparseMat;
+class ParSparseMatView;
+class ParVector;
+class ParVectorView;
+
 /**
  * @brief Concrete memory and execution choices for one HYPRE object.
  *
@@ -38,6 +43,33 @@ class HyprePolicy {
   {
     SLIC_ERROR_IF( !isValid( memory_space, execution_mode ),
                    "HYPRE policy requires Host with Sequential/OpenMP or Device with CUDA/HIP." );
+  }
+
+  /**
+   * @brief Return the canonical policy for host-only HYPRE algorithms.
+   * @return Policy using host storage and sequential execution.
+   */
+  static HyprePolicy hostSequential() { return { MemorySpace::Host, ExecutionMode::Sequential }; }
+
+  /**
+   * @brief Convert an object's concrete HYPRE memory location to a Tribol policy.
+   * @param memory_location HYPRE host or device memory location stored by an object.
+   * @return Concrete policy for the configured CPU or GPU backend.
+   */
+  static HyprePolicy fromHypreMemoryLocation( HYPRE_MemoryLocation memory_location )
+  {
+    if ( memory_location == HYPRE_MEMORY_HOST ) {
+      return hostSequential();
+    }
+    SLIC_ERROR_IF( memory_location != HYPRE_MEMORY_DEVICE, "A HYPRE object must use concrete host or device storage." );
+#if defined( TRIBOL_USE_UMPIRE ) && defined( TRIBOL_USE_CUDA )
+    return { MemorySpace::Device, ExecutionMode::Cuda };
+#elif defined( TRIBOL_USE_UMPIRE ) && defined( TRIBOL_USE_HIP )
+    return { MemorySpace::Device, ExecutionMode::Hip };
+#else
+    SLIC_ERROR( "A HYPRE object uses device storage, but Tribol has no enabled device backend." );
+    return hostSequential();
+#endif
   }
 
   /**
@@ -147,60 +179,56 @@ class HyprePolicy {
   friend bool operator!=( const HyprePolicy& lhs, const HyprePolicy& rhs ) { return !( lhs == rhs ); }
 
  private:
+  /** @brief Temporarily activate one policy for wrapper-owned HYPRE operations. */
+  class Activation {
+   public:
+    /**
+     * @brief Select one concrete policy until this activation is destroyed.
+     * @param policy Storage and execution choices for one wrapper operation.
+     */
+    explicit Activation( const HyprePolicy& policy )
+        : Activation( policy.hypreMemoryLocation(), policy.hypreExecutionPolicy() )
+    {
+    }
+
+    /**
+     * @brief Select raw settings when an object's stored policy is unavailable.
+     * @param memory_location Actual memory location stored by the HYPRE object.
+     * @param execution_policy Execution policy compatible with memory_location.
+     */
+    Activation( HYPRE_MemoryLocation memory_location, HYPRE_ExecutionPolicy execution_policy )
+    {
+      HYPRE_GetMemoryLocation( &previous_memory_location_ );
+      HYPRE_GetExecutionPolicy( &previous_execution_policy_ );
+      HYPRE_SetMemoryLocation( memory_location );
+      HYPRE_SetExecutionPolicy( execution_policy );
+    }
+
+    /** @brief Restore the HYPRE settings that were active before construction. */
+    ~Activation()
+    {
+      HYPRE_SetExecutionPolicy( previous_execution_policy_ );
+      HYPRE_SetMemoryLocation( previous_memory_location_ );
+    }
+
+    Activation( const Activation& ) = delete;
+    Activation& operator=( const Activation& ) = delete;
+
+   private:
+    HYPRE_MemoryLocation previous_memory_location_{};
+    HYPRE_ExecutionPolicy previous_execution_policy_{};
+  };
+
+  friend class ParSparseMat;
+  friend class ParSparseMatView;
+  friend class ParVector;
+  friend class ParVectorView;
+
   /// Concrete storage selected for HYPRE objects.
   MemorySpace memory_space_;
   /// Concrete execution mode selected for HYPRE operations.
   ExecutionMode execution_mode_;
 };
-
-namespace detail {
-
-/** @brief Restore HYPRE's process-wide memory and execution settings after one scoped operation. */
-class ScopedHyprePolicy {
- public:
-  /**
-   * @brief Select a Tribol HYPRE policy for this scope.
-   * @param policy Concrete memory and execution choices.
-   */
-  explicit ScopedHyprePolicy( const HyprePolicy& policy )
-      : ScopedHyprePolicy( policy.hypreMemoryLocation(), policy.hypreExecutionPolicy() )
-  {
-  }
-
-  /**
-   * @brief Select raw HYPRE settings for cleanup of an object whose policy metadata is unavailable.
-   * @param memory_location Active HYPRE memory location.
-   * @param execution_policy HYPRE execution policy compatible with memory_location.
-   */
-  ScopedHyprePolicy( HYPRE_MemoryLocation memory_location, HYPRE_ExecutionPolicy execution_policy )
-  {
-    HYPRE_GetMemoryLocation( &previous_memory_location_ );
-    HYPRE_GetExecutionPolicy( &previous_execution_policy_ );
-    HYPRE_SetMemoryLocation( memory_location );
-    HYPRE_SetExecutionPolicy( execution_policy );
-  }
-
-  /** @brief Restore the HYPRE settings that were active before construction. */
-  ~ScopedHyprePolicy()
-  {
-    HYPRE_SetExecutionPolicy( previous_execution_policy_ );
-    HYPRE_SetMemoryLocation( previous_memory_location_ );
-  }
-
-  /** @brief Scoped global settings cannot be copied. */
-  ScopedHyprePolicy( const ScopedHyprePolicy& ) = delete;
-
-  /** @brief Scoped global settings cannot be copy-assigned. */
-  ScopedHyprePolicy& operator=( const ScopedHyprePolicy& ) = delete;
-
- private:
-  /// HYPRE memory location restored at scope exit.
-  HYPRE_MemoryLocation previous_memory_location_{};
-  /// HYPRE execution policy restored at scope exit.
-  HYPRE_ExecutionPolicy previous_execution_policy_{};
-};
-
-}  // namespace detail
 
 #endif  // TRIBOL_USE_MPI
 

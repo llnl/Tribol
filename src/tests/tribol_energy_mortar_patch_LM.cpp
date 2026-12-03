@@ -22,6 +22,7 @@
 #include "shared/math/ParSparseMat.hpp"
 #include "shared/mesh/MeshBuilder.hpp"
 #include "redecomp/redecomp.hpp"
+#include "ScopedHypreSettings.hpp"
 
 #include "tribol/config.hpp"
 #include "tribol/common/BasicTypes.hpp"
@@ -33,10 +34,16 @@ namespace {
 
 shared::HyprePolicy HostPolicy() { return { shared::MemorySpace::Host, shared::ExecutionMode::Sequential }; }
 
-mfem::HypreParMatrix* ParallelAssembleOnHost( mfem::ParBilinearForm& form )
+shared::ParSparseMat ParallelAssembleAtPolicy( mfem::ParBilinearForm& form,
+                                               const shared::HyprePolicy& destination_policy )
 {
-  shared::detail::ScopedHyprePolicy policy( HostPolicy() );
-  return form.ParallelAssemble();
+  auto assembled = std::unique_ptr<mfem::HypreParMatrix>( form.ParallelAssemble() );
+  const auto source_policy = shared::ParSparseMatView::policyOf( *assembled );
+  shared::ParSparseMat source( source_policy, std::move( assembled ) );
+  if ( source_policy == destination_policy ) {
+    return source;
+  }
+  return source.cloneTo( destination_policy );
 }
 
 }  // namespace
@@ -181,7 +188,7 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
     a.AddDomainIntegrator( new mfem::ElasticityIntegrator( lambda_coeff, mu_coeff ) );
     a.Assemble();
     a.Finalize();
-    shared::ParSparseMat K_elastic( HostPolicy(), ParallelAssembleOnHost( a ) );
+    shared::ParSparseMat K_elastic = ParallelAssembleAtPolicy( a, HostPolicy() );
 
     // ---- VisIt output ----
 
@@ -265,8 +272,8 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         ASSERT_TRUE( G_T_ptr != nullptr );
 
         mfem::Vector R_u( disp_size );
-        K_elastic.get().Mult( U, R_u );  // R_u = K * U
-        R_u += r_contact;                // R_u += G^T * lambda
+        K_elastic.mult( U, R_u );  // R_u = K * U
+        R_u += r_contact;          // R_u += G^T * lambda
 
         mfem::Vector R_lambda( contact_size );
         R_lambda = r_gap;  // R_lambda = g_tilde
@@ -338,6 +345,8 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         mfem::BlockVector delta( block_offsets );
         delta = 0.0;
 
+        // The block solver accesses raw MFEM matrices, so its HYPRE settings must match the common block policy.
+        test_utils::ScopedHypreSettings solver_policy( J_uu.policy() );
         mfem::MINRESSolver solver( MPI_COMM_WORLD );
         solver.SetRelTol( 1.0e-10 );
         solver.SetAbsTol( 1.0e-14 );

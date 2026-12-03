@@ -20,6 +20,7 @@
 #include "axom/slic/core/SimpleLogger.hpp"
 
 #include "shared/mesh/MeshBuilder.hpp"
+#include "ScopedHypreSettings.hpp"
 
 #include "tribol/common/Parameters.hpp"
 #include "tribol/interface/tribol.hpp"
@@ -170,7 +171,7 @@ void CompareHoToLorTransfers( const mfem::Operator& F, const mfem::HypreParMatri
   mfem::Vector y_tribol( lor_fes.GetVSize() );
   y_tribol = 0.0;
   {
-    shared::detail::ScopedHyprePolicy host_policy( HostPolicy() );
+    test_utils::ScopedHypreSettings host_policy( HostPolicy() );
     T_mat.Mult( x_ho, y_tribol );
   }
 
