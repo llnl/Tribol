@@ -18,6 +18,10 @@
 
 namespace tribol {
 
+/**
+ * @brief Singleton manager for objects addressed by integer identifiers.
+ * @tparam T Managed object type.
+ */
 template <typename T>
 class DataManager {
  public:

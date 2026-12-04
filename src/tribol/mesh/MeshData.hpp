@@ -25,7 +25,7 @@ namespace tribol {
  * \brief Struct to hold method specific nodal fields
  */
 struct MeshNodalData {
-  int m_num_nodes;
+  int m_num_nodes;  ///< Number of mesh nodes.
 
   /////////////////////////
   // MORTAR NODAL FIELDS //
@@ -47,7 +47,7 @@ struct MeshNodalData {
  * \brief Struct to hold method specific element data
  */
 struct MeshElemData {
-  int m_num_cells;
+  int m_num_cells;  ///< Number of mesh cells.
 
   //////////////////////////////////////
   // PENALTY ENFORCEMENT ELEMENT DATA //
@@ -60,13 +60,13 @@ struct MeshElemData {
   RealT m_rate_penalty_stiffness{ 0. };  ///< single scalar rate penalty stiffness for each mesh
   RealT m_rate_percent_stiffness{ 0. };  ///< rate penalty is percentage of gap penalty
 
-  RealT m_viscous_damping_coeff{ 0. };
+  RealT m_viscous_damping_coeff{ 0. };  ///< Viscous damping coefficient.
 
   bool m_is_kinematic_constant_penalty_set{ false };  ///< True if single kinematic constant penalty is set
   bool m_is_kinematic_element_penalty_set{ false };   ///< True if the element-wise kinematic penalty is set
   bool m_is_rate_constant_penalty_set{ false };       ///< True if the constant rate penalty is set
   bool m_is_rate_percent_penalty_set{ false };        ///< True if the rate percent penalty is set
-  bool m_is_viscous_damping_coeff_set{ false };
+  bool m_is_viscous_damping_coeff_set{ false };       ///< True if the viscous damping coefficient is set.
 
   bool m_is_element_thickness_set{ false };  ///< True if element thickness is set
 

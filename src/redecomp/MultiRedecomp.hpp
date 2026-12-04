@@ -15,6 +15,9 @@
 
 namespace redecomp {
 
+/**
+ * @brief Manage multiple redecomposed meshes built from a shared parent communicator.
+ */
 class MultiRedecomp {
  public:
   /**

@@ -25,10 +25,11 @@ class InterfacePairs;
  *        contact element
  */
 struct SurfaceContactElem {
+  ///< Element Jacobian block types.
   enum JacBlock
   {
-    JguBlock,
-    JrpBlock
+    JguBlock,  ///< Gap-displacement Jacobian block.
+    JrpBlock   ///< Residual-pressure Jacobian block.
   };
 
   /// Default constructor
@@ -195,6 +196,9 @@ struct SurfaceContactElem {
 };  // end of SurfaceContactElem definition
 
 //------------------------------------------------------------------------------
+/**
+ * @brief Base storage for method-specific coupling data.
+ */
 class MethodData {
  public:
   /*!
@@ -229,7 +233,7 @@ class MethodData {
   /*!
    * \brief Returns the number of blocks in the Jacobian matrix
    *
-   * See @ref getElementBlockJacobians for a definition of the blocks.
+   * The public getElementBlockJacobians() API documents the block meanings.
    */
   IndexT getNSpaces() const { return m_blockJSpaces.size(); }
 
@@ -271,6 +275,9 @@ class MethodData {
 };
 
 //------------------------------------------------------------------------------
+/**
+ * @brief Mortar method data, including sparse matrix storage.
+ */
 class MortarData : public MethodData {
  public:
   /*!
@@ -283,7 +290,7 @@ class MortarData : public MethodData {
    */
   ~MortarData();
 
-  int m_numTotalNodes;
+  int m_numTotalNodes;  ///< Total number of nodes represented by the mortar data.
 
   /*!
    * \brief allocate object's mfem sparse matrix
