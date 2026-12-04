@@ -177,7 +177,3 @@ include(cmake/TribolConfig.cmake)
 # Add source directory
 #------------------------------------------------------------------------------
 add_subdirectory(src)
-
-if ( TRIBOL_ENABLE_DOCS )
-  add_subdirectory(docs)
-endif()
