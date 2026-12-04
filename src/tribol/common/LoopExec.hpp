@@ -189,9 +189,13 @@ void forAllImpl( forAllType<ExecutionMode::OpenMP>, IndexT N, BODY&& body )
 template <ExecutionMode Exec, int BLOCK_SIZE = TRIBOL_BLOCK_SIZE>
 struct toAxomExecSpace;
 
+/**
+ * @brief Axom execution-space mapping for sequential execution.
+ * @tparam BLOCK_SIZE Unused block size retained for interface consistency.
+ */
 template <int BLOCK_SIZE>
 struct toAxomExecSpace<ExecutionMode::Sequential, BLOCK_SIZE> {
-  using type = axom::SEQ_EXEC;
+  using type = axom::SEQ_EXEC;  ///< Axom sequential execution policy.
 };
 
 #ifdef TRIBOL_USE_OPENMP

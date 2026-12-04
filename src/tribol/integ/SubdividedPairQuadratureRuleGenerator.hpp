@@ -3,7 +3,10 @@
 //
 // SPDX-License-Identifier: (MIT)
 
-/** @file @brief Compose surface-element subdivision with a linear subelement-pair quadrature generator. */
+/**
+ * @file
+ * @brief Compose surface-element subdivision with a linear subelement-pair quadrature generator.
+ */
 #ifndef SRC_TRIBOL_INTEG_SUBDIVIDEDPAIRQUADRATURERULEGENERATOR_HPP_
 #define SRC_TRIBOL_INTEG_SUBDIVIDEDPAIRQUADRATURERULEGENERATOR_HPP_
 

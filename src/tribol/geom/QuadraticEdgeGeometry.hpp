@@ -3,7 +3,10 @@
 //
 // SPDX-License-Identifier: (MIT)
 
-/** @file @brief Current three-node quadratic Lagrange edge geometry. */
+/**
+ * @file
+ * @brief Current three-node quadratic Lagrange edge geometry.
+ */
 #ifndef SRC_TRIBOL_GEOM_QUADRATICEDGEGEOMETRY_HPP_
 #define SRC_TRIBOL_GEOM_QUADRATICEDGEGEOMETRY_HPP_
 

@@ -31,9 +31,9 @@ class MdArray {
   static_assert( !std::is_const<T>::value, "MdArray cannot own const-qualified values." );
 
  public:
-  using value_type = T;
-  using span_type = MdSpan<T, Extents...>;
-  using const_span_type = MdSpan<const T, Extents...>;
+  using value_type = T;                                 ///< Stored value type.
+  using span_type = MdSpan<T, Extents...>;              ///< Mutable view type.
+  using const_span_type = MdSpan<const T, Extents...>;  ///< Immutable view type.
 
   /** @brief Number of dimensions in the array */
   TRIBOL_HOST_DEVICE static constexpr IndexT rank() { return span_type::rank(); }
@@ -73,10 +73,14 @@ class MdArray {
   }
 
  public:
+  /// Construct value-initialized storage.
   TRIBOL_DEFAULT_HOST_DEVICE MdArray() = default;
+  /// Destroy owned storage.
   TRIBOL_DEFAULT_HOST_DEVICE ~MdArray() = default;
 
+  /// Copy construct owned storage.
   TRIBOL_DEFAULT_HOST_DEVICE MdArray( const MdArray& other ) = default;
+  /// Move construct owned storage.
   TRIBOL_DEFAULT_HOST_DEVICE MdArray( MdArray&& other ) = default;
 
   /**
@@ -106,7 +110,9 @@ class MdArray {
     ( CopyRow( row_index++, rows ), ... );
   }
 
+  /// Copy assign owned storage.
   TRIBOL_DEFAULT_HOST_DEVICE MdArray& operator=( const MdArray& other ) = default;
+  /// Move assign owned storage.
   TRIBOL_DEFAULT_HOST_DEVICE MdArray& operator=( MdArray&& other ) = default;
 
   /** @brief Return a mutable view of this array */

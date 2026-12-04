@@ -28,13 +28,14 @@
 #endif
 
 namespace tribol {
-// Struct to hold on-rank coupling scheme face-pair reporting data
-// generated from computational geometry issues
+/**
+ * @brief On-rank face-pair counts generated from computational geometry checks.
+ */
 struct PairReportingData {
  public:
-  int numBadOrientation{ 0 };
-  int numBadOverlaps{ 0 };
-  int numBadFaceGeometry{ 0 };
+  int numBadOrientation{ 0 };   ///< Number of face pairs with invalid orientation.
+  int numBadOverlaps{ 0 };      ///< Number of face pairs with invalid overlap.
+  int numBadFaceGeometry{ 0 };  ///< Number of face pairs with invalid geometry.
 };
 
 /**
@@ -49,23 +50,32 @@ enum class ExecutionModeError
   NO_ERROR
 };
 
-// Helper struct to handle coupling scheme errors
+/**
+ * @brief Error state collected while validating a coupling scheme.
+ */
 struct CouplingSchemeErrors {
  public:
-  ModeError cs_mode_error;
-  CaseError cs_case_error;
-  MethodError cs_method_error;
-  ModelError cs_model_error;
-  EnforcementError cs_enforcement_error;
-  EnforcementDataErrors cs_enforcement_data_error;
-  ExecutionModeError cs_execution_mode_error;
+  ModeError cs_mode_error;                          ///< Contact mode validation error.
+  CaseError cs_case_error;                          ///< Contact case validation error.
+  MethodError cs_method_error;                      ///< Contact method validation error.
+  ModelError cs_model_error;                        ///< Contact model validation error.
+  EnforcementError cs_enforcement_error;            ///< Enforcement method validation error.
+  EnforcementDataErrors cs_enforcement_data_error;  ///< Enforcement data validation error.
+  ExecutionModeError cs_execution_mode_error;       ///< Execution mode validation error.
 
+  /// Print contact mode validation errors.
   void printModeErrors();
+  /// Print contact case validation errors.
   void printCaseErrors();
+  /// Print contact method validation errors.
   void printMethodErrors();
+  /// Print contact model validation errors.
   void printModelErrors();
+  /// Print enforcement method validation errors.
   void printEnforcementErrors();
+  /// Print enforcement data validation errors.
   void printEnforcementDataErrors();
+  /// Print execution mode validation errors.
   void printExecutionModeErrors();
 };
 
@@ -78,16 +88,21 @@ enum class ExecutionModeInfo
   NO_INFO
 };
 
-// Helper struct to handle coupling scheme infomational messages
+/**
+ * @brief Informational state collected while validating a coupling scheme.
+ */
 struct CouplingSchemeInfo {
  public:
   // Add info enums as needed
-  CaseInfo cs_case_info;
-  EnforcementInfo cs_enforcement_info;
-  ExecutionModeInfo cs_execution_mode_info;
+  CaseInfo cs_case_info;                     ///< Contact case informational state.
+  EnforcementInfo cs_enforcement_info;       ///< Enforcement informational state.
+  ExecutionModeInfo cs_execution_mode_info;  ///< Execution mode informational state.
 
+  /// Print contact case informational messages.
   void printCaseInfo();
+  /// Print enforcement informational messages.
   void printEnforcementInfo();
+  /// Print execution mode informational messages.
   void printExecutionModeInfo();
 };
 
@@ -257,6 +272,7 @@ class CouplingScheme {
    * @param [in] contact_model the contact model, e.g. FRICTION_COULOMB
    * @param [in] enforcement_method the enforcement method, e.g. PENALTY
    * @param [in] binning_method the binning method, e.g. BINNING_GRID
+   * @param [in] given_exec_mode requested execution mode
    *
    * Per-cycle rebinning is enabled by default.
    */
@@ -267,8 +283,9 @@ class CouplingScheme {
   // Prevent copying
   CouplingScheme( const CouplingScheme& other ) = delete;
   CouplingScheme& operator=( const CouplingScheme& other ) = delete;
-  // Enable moving
+  /// Move construct a coupling scheme.
   CouplingScheme( CouplingScheme&& other ) = default;
+  /// Move assign a coupling scheme.
   CouplingScheme& operator=( CouplingScheme&& other ) = default;
 
   /**
@@ -347,6 +364,10 @@ class CouplingScheme {
    */
   int getAllocatorId() const { return m_allocator_id; }
 
+  /**
+   * @brief Get the total number of nodes across coupled meshes.
+   * @return Total node count.
+   */
   int getNumTotalNodes() const { return m_numTotalNodes; }
 
   /**
@@ -623,7 +644,7 @@ class CouplingScheme {
    *
    * @param [in] cycle the cycle at which this method is invoked.
    * @param [in] t the simulation time at the given cycle
-   * @param [in/out] dt the simulation dt at the given cycle sent back as Tribol timestep vote
+   * @param [in,out] dt the simulation dt at the given cycle sent back as Tribol timestep vote
    *
    * @return 0 if successful apply
    * @note Reports a SLIC error if Energy Mortar has no configured formulation.
@@ -633,7 +654,7 @@ class CouplingScheme {
   /**
    * @brief Wrapper around method specific calculation of the Tribol timestep vote
    *
-   * @param [in/out] dt simulation timestep at given cycle
+   * @param [in,out] dt simulation timestep at given cycle
    */
   void computeTimeStep( RealT& dt );
 
@@ -931,7 +952,7 @@ class CouplingScheme {
   /**
    * @brief Computes common-plane specific time step vote
    *
-   * @param [in/out] dt simulation timestep at given cycle
+   * @param [in,out] dt simulation timestep at given cycle
    */
   void computeCommonPlaneTimeStep( RealT& dt );
 
@@ -955,7 +976,7 @@ class CouplingScheme {
   /// Existing formulations and cached outputs are released before replacing the data they reference.
   void updateEnergyMortarTransferData();
 #endif
-  CommT m_problem_comm = TRIBOL_COMM_WORLD;  ///! MPI communicator for the problem
+  CommT m_problem_comm = TRIBOL_COMM_WORLD;  ///< MPI communicator for the problem
 
   IndexT m_id;  ///< Coupling Scheme id
 

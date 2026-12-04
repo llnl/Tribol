@@ -17,15 +17,24 @@
 namespace tribol {
 
 //-----------------------------------------------------------------------------
-// Computational geometry base class
-// (can be used to extend non-contact-plane classes)
-//-----------------------------------------------------------------------------
+/**
+ * @brief Computational geometry base for face-pair geometry data.
+ *
+ * This base stores the interface pair and common parameter state used by contact-plane and non-contact-plane geometry
+ * algorithms.
+ */
 class CompGeomPair {
  protected:
   InterfacePair* m_pair;  ///< Face-pair struct for two constituent faces
 
   TRIBOL_HOST_DEVICE inline CompGeomPair(){};
 
+  /**
+   * @brief Construct geometry data for one interface pair.
+   * @param pair Face-pair metadata.
+   * @param params Contact parameters used by the geometry algorithm.
+   * @param dim Spatial dimension.
+   */
   TRIBOL_HOST_DEVICE inline CompGeomPair( InterfacePair* pair, const Parameters& params, const int dim )
       : m_pair( pair ), m_dim( dim ), m_params( params )
   {
@@ -34,13 +43,13 @@ class CompGeomPair {
   TRIBOL_DEFAULT_HOST_DEVICE virtual ~CompGeomPair() = default;
 
  public:
-  int m_dim;
-  Parameters m_params;
+  int m_dim;            ///< Spatial dimension.
+  Parameters m_params;  ///< Contact parameters used by the geometry algorithm.
 };
 
-//-----------------------------------------------------------------------------
-// ContactPlane abstract base class
-//-----------------------------------------------------------------------------
+/**
+ * @brief Abstract base class for contact-plane face-pair geometry.
+ */
 class ContactPlanePair : public CompGeomPair {
  protected:
   /**
@@ -88,29 +97,29 @@ class ContactPlanePair : public CompGeomPair {
    */
   TRIBOL_HOST_DEVICE inline void computeAreaTol( const MeshData::Viewer& m1, const MeshData::Viewer& m2 );
 
-  static constexpr int max_nodes_per_overlap{ 10 };
+  static constexpr int max_nodes_per_overlap{ 10 };  ///< Maximum number of vertices in an overlap polygon.
 
-  static constexpr int max_face_nodes{ 4 };
+  static constexpr int max_face_nodes{ 4 };  ///< Maximum number of nodes on a legacy face pair.
 
  public:
-  bool m_face1_convex{ true };  // assume convex faces
-  bool m_face2_convex{ true };
+  bool m_face1_convex{ true };  ///< True when face 1 passes the convexity check.
+  bool m_face2_convex{ true };  ///< True when face 2 passes the convexity check.
 
-  RealT m_x1_prime[max_face_nodes];
-  RealT m_y1_prime[max_face_nodes];
-  RealT m_z1_prime[max_face_nodes];
+  RealT m_x1_prime[max_face_nodes];  ///< Face 1 projected x-coordinates.
+  RealT m_y1_prime[max_face_nodes];  ///< Face 1 projected y-coordinates.
+  RealT m_z1_prime[max_face_nodes];  ///< Face 1 projected z-coordinates.
 
-  RealT m_x2_prime[max_face_nodes];
-  RealT m_y2_prime[max_face_nodes];
-  RealT m_z2_prime[max_face_nodes];
+  RealT m_x2_prime[max_face_nodes];  ///< Face 2 projected x-coordinates.
+  RealT m_y2_prime[max_face_nodes];  ///< Face 2 projected y-coordinates.
+  RealT m_z2_prime[max_face_nodes];  ///< Face 2 projected z-coordinates.
 
-  RealT m_x1_bar[max_face_nodes];
-  RealT m_y1_bar[max_face_nodes];
-  RealT m_z1_bar[max_face_nodes];
+  RealT m_x1_bar[max_face_nodes];  ///< Face 1 centroid-shifted x-coordinates.
+  RealT m_y1_bar[max_face_nodes];  ///< Face 1 centroid-shifted y-coordinates.
+  RealT m_z1_bar[max_face_nodes];  ///< Face 1 centroid-shifted z-coordinates.
 
-  RealT m_x2_bar[max_face_nodes];
-  RealT m_y2_bar[max_face_nodes];
-  RealT m_z2_bar[max_face_nodes];
+  RealT m_x2_bar[max_face_nodes];  ///< Face 2 centroid-shifted x-coordinates.
+  RealT m_y2_bar[max_face_nodes];  ///< Face 2 centroid-shifted y-coordinates.
+  RealT m_z2_bar[max_face_nodes];  ///< Face 2 centroid-shifted z-coordinates.
 
   bool m_inContact;  ///< True if face-pair is in contact
   RealT m_gap;       ///< Face-pair gap
@@ -179,6 +188,12 @@ class ContactPlanePair : public CompGeomPair {
   TRIBOL_HOST_DEVICE inline virtual FaceGeomException checkEdgePair(
       const MeshData::Viewer& TRIBOL_UNUSED_PARAM( mesh1 ), const MeshData::Viewer& TRIBOL_UNUSED_PARAM( mesh2 ) ) = 0;
 
+  /*!
+   * \brief Compute contact plane normal, point, local basis, and area tolerance for this pair.
+   *
+   * \param [in] mesh1 mesh data viewer for mesh 1
+   * \param [in] mesh2 mesh data viewer for mesh 2
+   */
   TRIBOL_HOST_DEVICE inline void computePlaneData( const MeshData::Viewer& mesh1, const MeshData::Viewer& mesh2 )
   {
     computeNormal( mesh1, mesh2 );
@@ -189,14 +204,43 @@ class ContactPlanePair : public CompGeomPair {
     }
   }
 
+  /*!
+   * \brief Get mesh1 face coordinates stored on this contact plane pair.
+   *
+   * \param [out] x1 output coordinate array
+   * \param [in] num_coords number of scalar coordinates to write
+   */
   TRIBOL_HOST_DEVICE inline void getFace1Coords( RealT* x1, int num_coords ) const;
 
+  /*!
+   * \brief Get mesh2 face coordinates stored on this contact plane pair.
+   *
+   * \param [out] x2 output coordinate array
+   * \param [in] num_coords number of scalar coordinates to write
+   */
   TRIBOL_HOST_DEVICE inline void getFace2Coords( RealT* x2, int num_coords ) const;
 
+  /*!
+   * \brief Get projected mesh1 face coordinates stored on this contact plane pair.
+   *
+   * \param [out] x1_proj output projected coordinate array
+   * \param [in] num_coords number of scalar coordinates to write
+   */
   TRIBOL_HOST_DEVICE inline void getFace1ProjectedCoords( RealT* x1_proj, int num_coords ) const;
 
+  /*!
+   * \brief Get projected mesh2 face coordinates stored on this contact plane pair.
+   *
+   * \param [out] x2_proj output projected coordinate array
+   * \param [in] num_coords number of scalar coordinates to write
+   */
   TRIBOL_HOST_DEVICE inline void getFace2ProjectedCoords( RealT* x2_proj, int num_coords ) const;
 
+  /*!
+   * \brief Get the contact plane normal.
+   *
+   * \param [out] normal output normal array
+   */
   TRIBOL_HOST_DEVICE inline void getContactPlaneNormal( RealT* normal ) const
   {
     normal[0] = m_nX;
@@ -206,6 +250,11 @@ class ContactPlanePair : public CompGeomPair {
     }
   }
 
+  /*!
+   * \brief Get overlap vertices stored on this contact plane pair.
+   *
+   * \param [out] overlap_verts output overlap vertex coordinate array
+   */
   TRIBOL_HOST_DEVICE inline void getOverlapVertices( RealT* overlap_verts ) const;
 
   /*!
@@ -269,6 +318,7 @@ class ContactPlanePair : public CompGeomPair {
    * \param [in] pZ global z coordinate of point
    * \param [in,out] pLX local x coordinate of point on contact plane
    * \param [in,out] pLY local y coordinate of point on contact plane
+   * \param [in] size unused size argument retained for legacy API compatibility
    *
    * \note Overloaded member function to compute local coordinates of
    *  a single point on the contact plane
@@ -325,8 +375,9 @@ class ContactPlanePair : public CompGeomPair {
 };
 
 //-----------------------------------------------------------------------------
-// Common Plane Computational Geometry Class
-//-----------------------------------------------------------------------------
+/**
+ * @brief Common Plane computational geometry for one face pair.
+ */
 class CommonPlanePair : public ContactPlanePair {
  public:
   /*!
@@ -374,7 +425,7 @@ class CommonPlanePair : public ContactPlanePair {
   // you can have a max of 5 vertices associated with the interpenetrating portion of the
   // four node quadrilateral face. This configuration is a 1-3 configuration with 3 nodes
   // interpenetrating and one node not.
-  static constexpr int max_nodes_per_intersection{ 5 };
+  static constexpr int max_nodes_per_intersection{ 5 };  ///< Maximum interpenetrating polygon vertices.
 
   /*!
    * \brief Compute the unit normal that defines the contact plane
@@ -503,7 +554,7 @@ class CommonPlanePair : public ContactPlanePair {
    * \param [in] mesh2 mesh data viewer for mesh 2
    * \param [in] faceId1 face id for face belonging to mesh 1
    * \param [in] faceId2 face id for face belonging to mesh 2
-   * \param [in] auto_contact_pen_frac Allowable interpenetration as a fraction of element thickness for auto-contact
+   * \param [in] params contact parameters containing the allowable auto-contact interpenetration fraction
    * \param [in] gap the contact plane gap
    *
    * \return true if the gap exceeds the max allowable interpenetration
@@ -519,8 +570,9 @@ class CommonPlanePair : public ContactPlanePair {
 };  // end class CommonPlanePair
 
 //-----------------------------------------------------------------------------
-// Single Mortar Computational Geometry Class
-//-----------------------------------------------------------------------------
+/**
+ * @brief Single Mortar computational geometry for one face pair.
+ */
 class MortarPlanePair : public ContactPlanePair {
  public:
   /*!
@@ -616,8 +668,9 @@ class MortarPlanePair : public ContactPlanePair {
 };  // end class MortarPlanePair
 
 //-----------------------------------------------------------------------------
-// Aligned Mortar Computational Geometry Class
-//-----------------------------------------------------------------------------
+/**
+ * @brief Aligned Mortar computational geometry for one face pair.
+ */
 class AlignedMortarPlanePair : public ContactPlanePair {
  public:
   /*!
@@ -715,8 +768,9 @@ class AlignedMortarPlanePair : public ContactPlanePair {
 };  // end class AlignedMortarPlanePair
 
 //-----------------------------------------------------------------------------
-// Comp geom container class
-//-----------------------------------------------------------------------------
+/**
+ * @brief Owns computational geometry data for active contact pairs.
+ */
 class CompGeom {
  public:
   /**
@@ -760,6 +814,12 @@ class CompGeom {
       return m_aligned_mortar_plane_pairs[id];
     }
 
+    /**
+     * @brief Get a plane object from the matching array for the plane type.
+     * @tparam T Plane type to retrieve.
+     * @param id Plane index.
+     * @return Reference to the requested plane.
+     */
     template <typename T>
     TRIBOL_HOST_DEVICE inline T& getPlane( IndexT id );
 
@@ -785,8 +845,9 @@ class CompGeom {
   // Prevent copying
   CompGeom( const CompGeom& other ) = delete;
   CompGeom& operator=( const CompGeom& other ) = delete;
-  // Enable moving
+  /// Move construct the geometry container.
   CompGeom( CompGeom&& other ) = default;
+  /// Move assign the geometry container.
   CompGeom& operator=( CompGeom&& other ) = default;
 
   /**
@@ -866,6 +927,11 @@ class CompGeom {
     }  // end switch
   }
 
+  /**
+   * @brief Get the number of active plane pairs for a contact method.
+   * @param method Contact method.
+   * @return Number of active plane pairs.
+   */
   IndexT getNumActivePairs( const ContactMethod method ) const
   {
     switch ( method ) {
@@ -2778,18 +2844,30 @@ TRIBOL_HOST_DEVICE inline FaceGeomException CommonPlanePair::computeOverlap2D( c
 }  // end CommonPlanePair::computeOverlap2D()
 
 //------------------------------------------------------------------------------
+/**
+ * @brief Get a common-plane pair from a computational geometry view.
+ * @return Common-plane pair.
+ */
 template <>
 TRIBOL_HOST_DEVICE inline CommonPlanePair& CompGeom::Viewer::getPlane<CommonPlanePair>( IndexT id )
 {
   return m_common_plane_pairs[id];
 };
 
+/**
+ * @brief Get a mortar-plane pair from a computational geometry view.
+ * @return Mortar-plane pair.
+ */
 template <>
 TRIBOL_HOST_DEVICE inline MortarPlanePair& CompGeom::Viewer::getPlane<MortarPlanePair>( IndexT id )
 {
   return m_mortar_plane_pairs[id];
 };
 
+/**
+ * @brief Get an aligned-mortar-plane pair from a computational geometry view.
+ * @return Aligned-mortar-plane pair.
+ */
 template <>
 TRIBOL_HOST_DEVICE inline AlignedMortarPlanePair& CompGeom::Viewer::getPlane<AlignedMortarPlanePair>( IndexT id )
 {
