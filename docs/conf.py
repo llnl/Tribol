@@ -13,16 +13,21 @@
 
 import sys, os
 
+# General information about the project.
+project = u'Tribol'
+copyright = u'Lawrence Livermore National Security, LLNS'
+
+doxygen_project_name = 'tribol'
+
 # Call doxygen in ReadtheDocs
 read_the_docs_build = os.environ.get('READTHEDOCS', None) == 'True'
 if read_the_docs_build:
 
-    # Modify Doxyfile for ReadTheDocs compatibility
+    # Generate a Doxyfile for ReadTheDocs compatibility. Normally CMake configures these values.
     with open('./doxygen/Doxyfile.in', 'r') as f:
         fdata = f.read()
+    fdata = fdata.replace('@PROJECT_NAME@', doxygen_project_name)
     fdata = fdata.replace('@PROJECT_SOURCE_DIR@', os.path.abspath('../..'))
-    with open('./doxygen/Doxyfile.in', 'w') as f:
-        f.write(fdata)
 
     if 'READTHEDOCS_OUTPUT' in os.environ:
         _output_dir = os.environ.get('READTHEDOCS_OUTPUT')
@@ -31,12 +36,14 @@ if read_the_docs_build:
         sys.exit(1)
     _doxygen_output_dir = os.path.join(_output_dir, "html", "doxygen")
     os.makedirs(_doxygen_output_dir, exist_ok=True)
-    with open('./doxygen/Doxyfile.in', 'a') as f:
+    _doxyfile = os.path.join(_doxygen_output_dir, 'Doxyfile')
+    with open(_doxyfile, 'w') as f:
+        f.write(fdata)
         f.write("\nOUTPUT_DIRECTORY={0}".format(_doxygen_output_dir))
 
     # Call doxygen
     from subprocess import call
-    call(['doxygen', "./doxygen/Doxyfile.in"])
+    call(['doxygen', _doxyfile])
 
 # If extensions (or modules to document with autodoc) are in another directory,
 # add these directories to sys.path here. If the directory is relative to the
@@ -71,10 +78,6 @@ source_suffix = '.rst'
 
 # The master toctree document.
 master_doc = 'index'
-
-# General information about the project.
-project = u'Tribol'
-copyright = u'Lawrence Livermore National Security, LLNS'
 
 # The version info for the project you're documenting, acts as replacement for
 # |version| and |release|, also used in various other places throughout the
