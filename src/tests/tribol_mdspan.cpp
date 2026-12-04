@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, Lawrence Livermore National Security, LLC and
+// Copyright (c) Lawrence Livermore National Security, LLC and
 // other Tribol Project Developers. See the top-level LICENSE file for details.
 //
 // SPDX-License-Identifier: (MIT)
@@ -11,8 +11,6 @@
 #include "axom/slic/core/SimpleLogger.hpp"
 
 #include "tribol/common/MdSpan.hpp"
-
-namespace {
 
 TEST( MdSpan, provides_a_fixed_extent_row_major_view )
 {
@@ -74,8 +72,6 @@ TEST( MdSpan, provides_a_fixed_extent_row_major_view )
   EXPECT_EQ( vector_values[1], 12.0 );
   EXPECT_EQ( scalar_value, 13.0 );
 }
-
-}  // namespace
 
 int main( int argc, char* argv[] )
 {

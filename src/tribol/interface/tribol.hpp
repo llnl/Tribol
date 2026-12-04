@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, Lawrence Livermore National Security, LLC and
+// Copyright (c) Lawrence Livermore National Security, LLC and
 // other Tribol Project Developers. See the top-level LICENSE file for details.
 //
 // SPDX-License-Identifier: (MIT)
@@ -137,9 +137,47 @@ void setTimestepPenFrac( IndexT cs_id, RealT frac );
  * \param [in] cs_id coupling scheme id
  * \param [in] location contact enforcement location
  *
- * \note Quadrature-point computation is only supported with penalty enforcement.
+ * @note This setting selects nodal or quadrature-point enforcement only for ENERGY_MORTAR. Other contact methods do
+ * not provide a configurable enforcement location; CommonPlaneFormulation always uses quadrature points.
+ * @note Quadrature-point ENERGY_MORTAR is only supported with penalty enforcement.
+ *
+ * ENERGY_MORTAR creates scalar submesh transfer data only for nodal enforcement. Switching locations releases the
+ * previous formulation and its cached outputs and initializes the selected transfer data on any existing decomposition.
+ * References to previous contact results must not be retained across this call.
+ * @note Reports a SLIC error, leaving the coupling scheme unchanged, if the value is not a supported location,
+ * Common Plane was given nodal enforcement, or quadrature-point Energy Mortar was given non-penalty enforcement.
  */
 void setEnforcementLocation( IndexT cs_id, EnforcementLocation location );
+
+/*!
+ * \brief Set the polynomial degree integrated exactly by contact quadrature
+ *
+ * \param [in] cs_id Registered coupling scheme ID
+ * \param [in] order Nonnegative total polynomial degree to integrate exactly
+ *
+ * On an edge the degree concerns one parent coordinate; on a surface it is the total degree in both parent
+ * coordinates. Each rule family selects enough points to meet the requested degree. The complete point count may
+ * also depend on overlap geometry and subdivision. This does not promise exact integration of a curved physical
+ * mapping or a nonpolynomial contact integrand.
+ *
+ * Supported for ENERGY_MORTAR and ContactFormulation-based COMMON_PLANE linear edges, with orders 0-5: orders 0-1 use
+ * one Gauss-Legendre point, 2-3 use two, and 4-5 use three. The default is order 5, preserving three-point integration.
+ * An existing formulation is rebuilt. Unsupported orders or methods are rejected without changing the scheme.
+ */
+void setQuadratureOrder( IndexT cs_id, int order );
+
+/**
+ * @brief Enable or disable uniform surface-element quadrature subdivision and set the number of subdivisions.
+ * @param cs_id Registered coupling scheme ID.
+ * @param enabled True to use pair-local quadrature subdivision directly on quadratic elements (disabling LOR); false to
+ * disable subdivision and restore LOR transfer.
+ * @param num_subdivisions Number of uniform subelements on each surface element when enabled.
+ * @note Requires opted-in quadratic MFEM COMMON_PLANE contact. Energy Mortar retains its current quadrature path.
+ * Reports a SLIC error for other methods, non-quadratic coordinate orders, or subdivision counts outside the supported
+ * range when enabled.
+ */
+void enableQuadratureSubdivision( IndexT cs_id, bool enabled,
+                                  int num_subdivisions = default_num_quadrature_subdivisions );
 
 /*!
  *
@@ -235,6 +273,7 @@ void setBinningProximityScale( IndexT cs_id, RealT binning_proximity_scale );
  *
  * @note Configure the residual gap after registering the coupling scheme and before its first update. For MFEM
  * coupling schemes, this must precede the first call to updateMfemParallelDecomposition().
+ * @note Reports a SLIC error, leaving the coupling scheme unchanged, if the residual gap is negative or nonfinite.
  */
 void setResidualGap( IndexT cs_id, RealT residual_gap );
 
@@ -533,6 +572,8 @@ void setInterfacePairs( IndexT cs_id, IndexT numPairs, IndexT const* mesh_id1, I
  * \param [in/out] dt the simulation timestep input with Tribol timestep vote output
  *
  * \return rc return code, a non-zero return code indicates an error.
+ * @note Reports a SLIC error if Energy Mortar penalty settings are incomplete; no contact is calculated for that
+ * scheme.
  */
 int update( int cycle, RealT t, RealT& dt );
 

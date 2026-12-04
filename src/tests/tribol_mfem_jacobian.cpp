@@ -1,9 +1,10 @@
-// Copyright (c) 2017-2025, Lawrence Livermore National Security, LLC and
+// Copyright (c) Lawrence Livermore National Security, LLC and
 // other Tribol Project Developers. See the top-level LICENSE file for details.
 //
 // SPDX-License-Identifier: (MIT)
 
-#include "tribol/config.hpp"
+#include "tribol/config.hpp"  // IWYU pragma: keep
+#include "tribol/common/BasicTypes.hpp"
 
 #include <gtest/gtest.h>
 
@@ -16,7 +17,7 @@
 // MFEM includes
 #include "mfem.hpp"
 
-#include "axom/slic.hpp"
+#include "axom/slic/core/SimpleLogger.hpp"
 
 #include "shared/mesh/MeshBuilder.hpp"
 
@@ -131,9 +132,9 @@ bool BuildConsistentHoVector( const mfem::ParFiniteElementSpace& ho_fes, mfem::V
     if ( tdof_offsets == nullptr ) {
       return false;
     }
-    const double g0 = static_cast<double>( tdof_offsets[myid] );
+    const tribol::RealT g0 = static_cast<tribol::RealT>( tdof_offsets[myid] );
     for ( int i = 0; i < x_true.Size(); ++i ) {
-      x_true[i] = std::sin( 0.1 * ( g0 + static_cast<double>( i ) + 1.0 ) );
+      x_true[i] = std::sin( 0.1 * ( g0 + static_cast<tribol::RealT>( i ) + 1.0 ) );
     }
   }
 
@@ -173,16 +174,16 @@ void CompareHoToLorTransfers( const mfem::Operator& F, const mfem::HypreParMatri
   diff += y_mfem;
   diff -= y_tribol;
 
-  double local_norm2 = diff * diff;
-  double global_norm2 = 0.0;
+  tribol::RealT local_norm2 = diff * diff;
+  tribol::RealT global_norm2 = 0.0;
   MPI_Allreduce( &local_norm2, &global_norm2, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD );
   EXPECT_LT( std::sqrt( global_norm2 ), 1e-10 );
 }
 
-double MaxAbsMatrixEntry( const shared::ParSparseMatView& mat )
+tribol::RealT MaxAbsMatrixEntry( const shared::ParSparseMatView& mat )
 {
   // Hypre stores diagonal and off-diagonal CSR blocks separately, so inspect both.
-  double local_max = 0.0;
+  tribol::RealT local_max = 0.0;
   HYPRE_ParCSRMatrix csr = mat.get();
   auto* parcsr = (hypre_ParCSRMatrix*)csr;
 
@@ -202,12 +203,12 @@ double MaxAbsMatrixEntry( const shared::ParSparseMatView& mat )
     }
   }
 
-  double global_max = 0.0;
+  tribol::RealT global_max = 0.0;
   MPI_Allreduce( &local_max, &global_max, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD );
   return global_max;
 }
 
-double LocalDiagonalEntry( const mfem::HypreParMatrix& mat, int local_row )
+tribol::RealT LocalDiagonalEntry( const mfem::HypreParMatrix& mat, int local_row )
 {
   // Helper to read the local diagonal entry (i,i) out of Hypre's diagonal CSR block. Used to validate the dual-dual
   // constraint identity block without needing a full matrix compare.
@@ -218,7 +219,7 @@ double LocalDiagonalEntry( const mfem::HypreParMatrix& mat, int local_row )
   auto& nc_mat = const_cast<mfem::HypreParMatrix&>( mat );
   nc_mat.HostReadWrite();  // Ensure the underlying Hypre data are valid on host.
 
-  double result = 0.0;
+  tribol::RealT result = 0.0;
   if ( local_row >= 0 && local_row < nc_mat.NumRows() ) {
     HYPRE_ParCSRMatrix csr = nc_mat;
     auto* parcsr = (hypre_ParCSRMatrix*)csr;
@@ -241,7 +242,7 @@ double LocalDiagonalEntry( const mfem::HypreParMatrix& mat, int local_row )
   return result;
 }
 
-mfem::DenseMatrix ConstantDenseMatrix( int rows, int cols, double value )
+mfem::DenseMatrix ConstantDenseMatrix( int rows, int cols, tribol::RealT value )
 {
   // Create a dense element matrix filled with a constant. Used to build synthetic per-element contributions with
   // predictable assembled results.
@@ -391,7 +392,7 @@ const tribol::Array1D<int>& ElemMapForBlock( const tribol::MfemMeshData& mesh_da
 
 tribol::PackedPairJacobianContribs MakeConstantContribution( const JacobianTestContext& ctx,
                                                              tribol::BlockSpace row_space, tribol::BlockSpace col_space,
-                                                             double value )
+                                                             tribol::RealT value )
 {
   // Use one local element pair and fill its dense contribution with a constant so
   // assembled values stay easy to reason about in the tests below.
@@ -444,7 +445,7 @@ tribol::PackedPairJacobianContribs MakeConstantContribution( const JacobianTestC
   RedecompFESpaceForBlock( *ctx.mesh_data, *ctx.submesh_data, col_space )
       .GetElementVDofs( col_redecomp_elem, col_dofs );
 
-  std::vector<double> values( static_cast<size_t>( row_dofs.Size() * col_dofs.Size() ), value );
+  std::vector<tribol::RealT> values( static_cast<size_t>( row_dofs.Size() * col_dofs.Size() ), value );
   contrib.reserve( 1, static_cast<int>( values.size() ) );
   contrib.append( 0, 0, values.data(), static_cast<int>( values.size() ) );
   return contrib;
@@ -467,8 +468,8 @@ TEST_F( MfemJacobianTest, computed_element_data_append_tracks_offsets )
   // reserve() takes a total scalar-value count; this test appends blocks of sizes 2 and 3 (total 5).
   contrib.reserve( 2, 5 );
 
-  const double first[] = { 1.0, 2.0 };
-  const double second[] = { 3.0, 4.0, 5.0 };
+  const tribol::RealT first[] = { 1.0, 2.0 };
+  const tribol::RealT second[] = { 3.0, 4.0, 5.0 };
 
   contrib.append( 7, 8, first, 2 );
   contrib.append( 9, 10, second, 3 );
@@ -521,7 +522,7 @@ tribol::MethodData BuildSyntheticMethodData( const tribol::MfemMeshData& mesh_da
 
   const tribol::BlockSpace spaces[] = { tribol::BlockSpace::MORTAR, tribol::BlockSpace::NONMORTAR,
                                         tribol::BlockSpace::LAGRANGE_MULTIPLIER };
-  const double values[3][3] = { { 1.0, 2.0, 3.0 }, { 4.0, 5.0, 6.0 }, { 7.0, 8.0, 0.0 } };
+  const tribol::RealT values[3][3] = { { 1.0, 2.0, 3.0 }, { 4.0, 5.0, 6.0 }, { 7.0, 8.0, 0.0 } };
 
   for ( int i = 0; i < 3; ++i ) {
     for ( int j = 0; j < 3; ++j ) {
@@ -584,7 +585,7 @@ std::vector<int> BuildInactiveDualTdofs( const tribol::MfemMeshData& mesh_data,
 }
 
 void ExpectParMatricesNear( const mfem::HypreParMatrix& actual, const shared::ParSparseMat& expected,
-                            double tol = 1e-12 )
+                            tribol::RealT tol = 1e-12 )
 {
   // Compare two parallel sparse matrices by subtracting and checking the maximum absolute entry.
   // This avoids relying on Hypre internal equality checks and keeps the failure signal simple.
@@ -623,7 +624,7 @@ TEST_F( MfemJacobianTest, lor_or_submesh_jacobian_and_solver_composition_smoke )
         tribol::PackedPairJacobianContribs contrib(
             primary_surface_fes, primary_surface_fes, *mesh_data->GetRedecompResponse().FESpace(),
             *mesh_data->GetRedecompResponse().FESpace(), mesh_data->GetElemMap1(), mesh_data->GetElemMap1() );
-        std::vector<double> values( static_cast<size_t>( mat_size ), 1.0 );
+        std::vector<tribol::RealT> values( static_cast<size_t>( mat_size ), 1.0 );
         contrib.reserve( 1, mat_size );
         contrib.append( 0, 0, values.data(), mat_size );
 
@@ -764,7 +765,7 @@ TEST_F( MfemJacobianTest, jacobian_dual_dual_inactive_dofs_form_identity )
     // Avoid copying mfem::HypreParMatrix (unsafe with Hypre GPU memory-location tracking).
     const mfem::HypreParMatrix& hypre = mat.get();
     for ( int i = 0; i < hypre.NumRows(); ++i ) {
-      const double expected = is_inactive[static_cast<size_t>( i )] ? 1.0 : 0.0;
+      const tribol::RealT expected = is_inactive[static_cast<size_t>( i )] ? 1.0 : 0.0;
       EXPECT_DOUBLE_EQ( LocalDiagonalEntry( hypre, i ), expected );
     }
   } );
@@ -951,47 +952,51 @@ TEST_P( MfemLorTransferParamTest, lor_transfer_matches_mfem )
     tribol::setMfemLORFactor( cs_id, p.lor_factor );
   }
 
-  tribol::updateMfemParallelDecomposition( n_ranks, true );
-
   auto* submesh_data = cs->getMfemSubmeshData();
   ASSERT_NE( submesh_data, nullptr );
+
+  const mfem::ParFiniteElementSpace* ho_fes = nullptr;
+  const mfem::ParFiniteElementSpace* lor_fes = nullptr;
+  if ( p.field == FieldKind::Displacement ) {
+    ho_fes = &mesh_data->GetSubmeshFESpace();
+    lor_fes = mesh_data->GetLORMeshFESpace();
+  } else {
+    ho_fes = &submesh_data->GetSubmeshFESpace();
+    lor_fes = submesh_data->GetLORMeshFESpace();
+  }
+  ASSERT_NE( ho_fes, nullptr );
+  ASSERT_NE( lor_fes, nullptr );
+
+  // Capture MFEM's reference operator before updateMfemParallelDecomposition() overwrites the LOR nodal grid
+  // function with projected coordinates, matching the geometry used by SubmeshLORTransfer and MfemJacobianData.
+  auto& ho_fes_nc = const_cast<mfem::ParFiniteElementSpace&>( *ho_fes );
+  auto& lor_fes_nc = const_cast<mfem::ParFiniteElementSpace&>( *lor_fes );
+  mfem::L2ProjectionGridTransfer mfem_xfer( ho_fes_nc, lor_fes_nc );
+  mfem_xfer.UseEA( false );
+  const mfem::Operator& F = mfem_xfer.ForwardOperator();
+
+  tribol::updateMfemParallelDecomposition( n_ranks, true );
 
   cs->setMfemJacobianData( std::make_unique<tribol::MfemJacobianData>( *mesh_data, *submesh_data ) );
   auto* jac_data = cs->getMfemJacobianData();
   ASSERT_NE( jac_data, nullptr );
   jac_data->UpdateJacobianXfer();
 
-  const mfem::ParFiniteElementSpace* ho_fes = nullptr;
-  const mfem::ParFiniteElementSpace* lor_fes = nullptr;
   const shared::ParSparseMat* T = nullptr;
 
   if ( p.field == FieldKind::Displacement ) {
-    ho_fes = &mesh_data->GetSubmeshFESpace();
-    lor_fes = mesh_data->GetLORMeshFESpace();
-    ASSERT_NE( lor_fes, nullptr );
     ASSERT_EQ( jac_data->ParentPath().surface_fes, lor_fes );
     // ParentPath(): [P_parent, parent->submesh, submesh->lor]
     ASSERT_GE( jac_data->ParentPath().owned_ops.size(), 2u );
     T = jac_data->ParentPath().owned_ops.back().get();
   } else {
-    ho_fes = &submesh_data->GetSubmeshFESpace();
-    lor_fes = submesh_data->GetLORMeshFESpace();
-    ASSERT_NE( lor_fes, nullptr );
     ASSERT_EQ( jac_data->SubmeshPath().surface_fes, lor_fes );
     // SubmeshPath(): [P_dual, submesh->lor]
     ASSERT_GE( jac_data->SubmeshPath().owned_ops.size(), 1u );
     T = jac_data->SubmeshPath().owned_ops.back().get();
   }
 
-  ASSERT_NE( ho_fes, nullptr );
-  ASSERT_NE( lor_fes, nullptr );
   ASSERT_NE( T, nullptr );
-
-  auto& ho_fes_nc = const_cast<mfem::ParFiniteElementSpace&>( *ho_fes );
-  auto& lor_fes_nc = const_cast<mfem::ParFiniteElementSpace&>( *lor_fes );
-  mfem::L2ProjectionGridTransfer mfem_xfer( ho_fes_nc, lor_fes_nc );
-  mfem_xfer.UseEA( false );
-  const mfem::Operator& F = mfem_xfer.ForwardOperator();
 
   CompareHoToLorTransfers( F, T->get(), *ho_fes, *lor_fes );
 }
@@ -1066,12 +1071,14 @@ TEST_F( MfemJacobianTest, mfem_penalty_jacobian_retrieval )
 
   auto* cs = tribol::CouplingSchemeManager::getInstance().findData( cs_id );
   ASSERT_NE( cs, nullptr );
-  EXPECT_TRUE( cs->getMesh1().getNodalFields().m_is_node_gap_set );
-  EXPECT_TRUE( cs->getMesh1().getNodalFields().m_is_node_pressure_set );
+  // Quadrature-point Energy Mortar assembles the displacement Jacobian without pressure or nodal-gap fields.
+  EXPECT_FALSE( cs->hasMfemSubmeshData() );
+  EXPECT_FALSE( cs->getMesh1().getNodalFields().m_is_node_gap_set );
+  EXPECT_FALSE( cs->getMesh1().getNodalFields().m_is_node_pressure_set );
   EXPECT_FALSE( cs->getMesh2().getNodalFields().m_is_node_gap_set );
   EXPECT_FALSE( cs->getMesh2().getNodalFields().m_is_node_pressure_set );
 
-  double dt = 1.0;
+  tribol::RealT dt = 1.0;
   tribol::update( 1, 1.0, dt );
 
   auto DfDx = tribol::getMfemDfDx( cs_id );
@@ -1083,23 +1090,25 @@ TEST_F( MfemJacobianTest, mfem_penalty_jacobian_retrieval )
     }
   }
 
-  // Changing penalties after the first force calculation must scale forces at unchanged coordinates.
+  // Changing penalties after the first residual calculation must scale residuals at unchanged coordinates.
   // Use unequal mesh penalties to check that their average supplies the stiffness.
   constexpr tribol::RealT updated_mesh1_penalty = 2.0;
   constexpr tribol::RealT updated_mesh2_penalty = 4.0;
   constexpr tribol::RealT stiffness_ratio = 0.5 * ( updated_mesh1_penalty + updated_mesh2_penalty ) / initial_penalty;
-  constexpr double relative_force_tolerance = 1.0e-10;
-  const auto initial_force = tribol::getMfemContactForce( cs_id );
-  const double initial_force_norm = std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, initial_force, initial_force ) );
-  ASSERT_GT( initial_force_norm, 0.0 );
+  constexpr tribol::RealT relative_residual_tolerance = 1.0e-10;
+  const auto initial_residual = tribol::getMfemContactResidual( cs_id );
+  const tribol::RealT initial_residual_norm =
+      std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, initial_residual, initial_residual ) );
+  ASSERT_GT( initial_residual_norm, 0.0 );
 
   tribol::setMfemKinematicConstantPenalty( cs_id, updated_mesh1_penalty, updated_mesh2_penalty );
   tribol::update( 2, 2.0, dt );
 
-  auto force_error = tribol::getMfemContactForce( cs_id );
-  force_error.Add( -stiffness_ratio, initial_force );
-  const double force_error_norm = std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, force_error, force_error ) );
-  EXPECT_LE( force_error_norm, relative_force_tolerance * stiffness_ratio * initial_force_norm );
+  auto residual_error = tribol::getMfemContactResidual( cs_id );
+  residual_error.Add( -stiffness_ratio, initial_residual );
+  const tribol::RealT residual_error_norm =
+      std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, residual_error, residual_error ) );
+  EXPECT_LE( residual_error_norm, relative_residual_tolerance * stiffness_ratio * initial_residual_norm );
 }
 
 #endif

@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, Lawrence Livermore National Security, LLC and
+// Copyright (c) Lawrence Livermore National Security, LLC and
 // other Tribol Project Developers. See the top-level LICENSE file for details.
 //
 // SPDX-License-Identifier: (MIT)
@@ -8,6 +8,7 @@
 #include "mfem.hpp"
 
 #include "tribol/config.hpp"
+#include "shared/common/BasicTypes.hpp"
 #include "redecomp/redecomp.hpp"
 #include "redecomp/utils/ArrayUtility.hpp"
 
@@ -21,7 +22,7 @@ namespace redecomp {
  */
 class MassMatrixTest : public testing::TestWithParam<std::pair<std::string, int>> {
  protected:
-  double max_error_;
+  shared::RealT max_error_;
   void SetUp() override
   {
     auto mesh_file = GetParam().first;

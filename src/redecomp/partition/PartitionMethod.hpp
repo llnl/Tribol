@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, Lawrence Livermore National Security, LLC and
+// Copyright (c) Lawrence Livermore National Security, LLC and
 // other Tribol Project Developers. See the top-level LICENSE file for details.
 //
 // SPDX-License-Identifier: (MIT)
@@ -38,7 +38,7 @@ class PartitionMethod {
    */
   virtual std::vector<EntityIndexByRank> generatePartitioning( int n_parts,
                                                                const std::vector<CoordList<NDIMS>>& coords_by_mesh,
-                                                               double ghost_size ) const = 0;
+                                                               RealT ghost_size ) const = 0;
 
   /**
    * @brief Returns the MPIUtility

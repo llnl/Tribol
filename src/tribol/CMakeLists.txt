@@ -1,4 +1,4 @@
-# Copyright (c) 2017-2025, Lawrence Livermore National Security, LLC and
+# Copyright (c) Lawrence Livermore National Security, LLC and
 # other Tribol Project Developers. See the top-level LICENSE file for details.
 #
 # SPDX-License-Identifier: (MIT)
@@ -11,26 +11,54 @@ endif()
 ## list of headers
 set(tribol_headers
 
+    assembly/AssemblePairs.hpp
+    assembly/ElementBlockStorage.hpp
+    assembly/EnzymePairDerivative.hpp
+    assembly/EvaluatePairs.hpp
+    assembly/MfemMatrixAssembler.hpp
+    assembly/MfemVectorAssembler.hpp
+    assembly/PairBuffers.hpp
+    assembly/PairDerivativeData.hpp
+    assembly/PairFunctionData.hpp
+
     common/ArrayTypes.hpp
     common/Atomics.hpp
     common/BasicTypes.hpp
     common/Containers.hpp
     common/Enzyme.hpp
     common/ExecModel.hpp
+    common/GlobalScalarAssembler.hpp
     common/LoopExec.hpp
     common/MdArray.hpp
     common/MdSpan.hpp
     common/Parameters.hpp
+    common/Reductions.hpp
+
+    enforcement/PenaltyEnergy.hpp
+    enforcement/PenaltyStiffness.hpp
 
     geom/CompGeom.hpp
     geom/ElementNormal.hpp
     geom/GeomUtilities.hpp
     geom/Hyperplane.hpp
+    geom/OpposingNormalGap.hpp
+    geom/OffsetGap.hpp
+    geom/CommonPlaneEdgeMapping.hpp
+    geom/CommonPlaneQuadraticEdgeProjection.hpp
+    geom/CommonPlaneGap.hpp
+    geom/LinearEdgeGeometry.hpp
+    geom/QuadraticEdgeGeometry.hpp
     geom/NodalNormal.hpp
+    geom/SmoothedProjectedEdgeMapping.hpp
 
     integ/BasisFunction.hpp
+    integ/EdgeQuadratureRuleGenerator.hpp
     integ/FE.hpp
     integ/Integration.hpp
+    integ/PairQuadratureRuleGenerator.hpp
+    integ/QuadratureCommon.hpp
+    integ/QuadratureRuleGeneratorFactory.hpp
+    integ/SubdividedPairQuadratureRuleGenerator.hpp
 
     interface/mfem_tribol.hpp
     interface/simple_tribol.hpp
@@ -42,13 +70,16 @@ set(tribol_headers
     mesh/MethodCouplingData.hpp
     mesh/MfemData.hpp
 
+    physics/integrals/PairIntegrals.hpp
+    
     physics/AlignedMortar.hpp
     physics/CommonPlane.hpp
+    physics/CommonPlaneFormulation.hpp
     physics/ContactFormulation.hpp
     physics/ContactFormulationFactory.hpp
     physics/Mortar.hpp
-    physics/EnergyMortar.hpp
-    physics/EnergyMortarAdapter.hpp
+    physics/NodalEnergyMortar.hpp
+    physics/QuadraturePointEnergyMortar.hpp
     physics/Physics.hpp
 
     search/CoarseSearch.hpp
@@ -59,6 +90,7 @@ set(tribol_headers
     search/InterfacePairFinder.hpp
     search/RefinedSearch.hpp
     search/ProjectedEdgeSearch.hpp
+    search/PairListBuilder.hpp
 
     utils/Algorithm.hpp
     utils/ContactPlaneOutput.hpp
@@ -70,6 +102,9 @@ set(tribol_headers
 
 ## list of sources
 set(tribol_sources
+
+    assembly/MfemMatrixAssembler.cpp
+    assembly/MfemVectorAssembler.cpp
      
     geom/CompGeom.cpp
     geom/GeomUtilities.cpp
@@ -77,6 +112,7 @@ set(tribol_sources
 
     integ/FE.cpp
     integ/Integration.cpp
+    integ/QuadratureCommon.cpp
 
     interface/mfem_tribol.cpp
     interface/simple_tribol.cpp
@@ -91,8 +127,7 @@ set(tribol_sources
     physics/CommonPlane.cpp
     physics/ContactFormulationFactory.cpp
     physics/Mortar.cpp
-    physics/EnergyMortar.cpp
-    physics/EnergyMortarAdapter.cpp
+    physics/NodalEnergyMortar.cpp
     physics/Physics.cpp
      
     search/CoarseSearchFactory.cpp
@@ -130,6 +165,13 @@ blt_list_append(TO tribol_depends ELEMENTS umpire::umpire IF TRIBOL_USE_UMPIRE )
 blt_list_append(TO tribol_depends ELEMENTS RAJA IF TRIBOL_USE_RAJA )
 blt_list_append(TO tribol_depends ELEMENTS ClangEnzymeFlags IF TRIBOL_USE_ENZYME)
 message(STATUS "Tribol library dependencies: ${tribol_depends}")
+
+if(TRIBOL_USE_ENZYME)
+    # At -O0, Enzyme rejects Clang 19's aggregate-heavy IR or silently generates incorrect fixed-rule derivatives.
+    # Optimize the translation units that generate those derivatives; other Debug sources remain at -O0.
+    set_property(SOURCE physics/ContactFormulationFactory.cpp APPEND PROPERTY COMPILE_OPTIONS
+        "$<$<CONFIG:Debug>:-O2>")
+endif()
 
 ## create the library
 blt_add_library(

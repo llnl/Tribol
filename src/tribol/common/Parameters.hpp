@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, Lawrence Livermore National Security, LLC and
+// Copyright (c) Lawrence Livermore National Security, LLC and
 // other Tribol Project Developers. See the top-level LICENSE file for details.
 //
 // SPDX-License-Identifier: (MIT)
@@ -24,6 +24,10 @@ inline bool in_range( int target, int N )
 }  // end anonymous namespace
 
 constexpr int ANY_MESH = -1;
+
+inline constexpr int min_num_quadrature_subdivisions = 1;      ///< Smallest accepted number of uniform subelements.
+inline constexpr int max_num_quadrature_subdivisions = 4;      ///< Fixed-capacity bound on uniform subelements.
+inline constexpr int default_num_quadrature_subdivisions = 2;  ///< Default for quadratic edge geometry.
 
 /*!
  * \brief Enumerates the logging level options
@@ -495,7 +499,7 @@ struct Parameters {
 
   bool auto_interpen_check = false;  ///! True if the auto-contact interpenetration check is used for full-overlap pairs
 
-  double auto_contact_len_scale_factor;  ///! Scale factor applied to element thickness for auto contact length scale
+  RealT auto_contact_len_scale_factor;  ///! Scale factor applied to element thickness for auto contact length scale
 
   // Interpenetration check for auto-contact. If true, this will check a full-overlap
   // face-pair configuration in the computational geoemtry routines to preclude
@@ -506,8 +510,16 @@ struct Parameters {
   bool auto_contact_check = false;  ///! True if auto-contact checks should be enabled
 
   EnforcementLocation enforcement_location =
-      EnforcementLocation::QuadraturePoint;  ///! Defaults to quadrature-point enforcement
-  RealT residual_gap = 0.0;                  ///! Nonnegative gap constraint; positive values enforce separation
+      EnforcementLocation::QuadraturePoint;   ///! Defaults to quadrature-point enforcement
+  bool use_common_plane_formulation = false;  ///< Opt in to composed MFEM Common Plane assembly.
+  bool common_plane_compute_jacobian = true;  ///< Whether the Common Plane formulation calculates df_dx.
+  ///! Requested polynomial degree to integrate exactly.
+  ///! The default (5) corresponds to a three-point Gauss-Legendre rule in 1D.
+  int quadrature_order = 5;
+  bool use_quadrature_subdivision =
+      false;  ///< Use pair-local quadrature subdivision instead of LOR on quadratic edges.
+  int num_quadrature_subdivisions = default_num_quadrature_subdivisions;  ///< Uniform subelements per quadratic edge.
+  RealT residual_gap = 0.0;  ///! Nonnegative gap constraint; positive values enforce separation
 };
 
 }  // namespace tribol

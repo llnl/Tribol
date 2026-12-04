@@ -1,8 +1,9 @@
-// Copyright (c) 2017-2025, Lawrence Livermore National Security, LLC and
+// Copyright (c) Lawrence Livermore National Security, LLC and
 // other Tribol Project Developers. See the top-level LICENSE file for details.
 //
 // SPDX-License-Identifier: (MIT)
 
+#include "tribol/common/BasicTypes.hpp"
 #include "tribol/utils/TestUtils.hpp"
 #include "tribol/utils/Math.hpp"
 
@@ -1843,7 +1844,7 @@ namespace mfem_ext {
 
 CentralDiffSolver::CentralDiffSolver( const mfem::Array<int>& bc_vdofs_ ) : bc_vdofs( bc_vdofs_ ), first_step{ true } {}
 
-void CentralDiffSolver::Step( mfem::Vector& x, mfem::Vector& dxdt, double& t, double& dt )
+void CentralDiffSolver::Step( mfem::Vector& x, mfem::Vector& dxdt, tribol::RealT& t, tribol::RealT& dt )
 {
   // acceleration at t
   f->SetTime( t );

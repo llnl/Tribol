@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, Lawrence Livermore National Security, LLC and
+// Copyright (c) Lawrence Livermore National Security, LLC and
 // other Tribol Project Developers. See the top-level LICENSE file for details.
 //
 // SPDX-License-Identifier: (MIT)
@@ -44,7 +44,7 @@ TRIBOL_HOST_DEVICE inline bool geomFilter( const CouplingScheme::Viewer& cs_view
     return false;
   }
 
-  int dim = mesh1.spatialDimension();
+  int dim = mesh1.spatialDim();
 
   /// CHECK #2: Auto-contact precludes faces that share a common
   ///           node(s). We want to preclude two adjacent faces from interacting

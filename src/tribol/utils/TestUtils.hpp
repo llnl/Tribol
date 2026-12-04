@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, Lawrence Livermore National Security, LLC and
+// Copyright (c) Lawrence Livermore National Security, LLC and
 // other Tribol Project Developers. See the top-level LICENSE file for details.
 //
 // SPDX-License-Identifier: (MIT)
@@ -6,6 +6,7 @@
 #ifndef SRC_TRIBOL_UTILS_TESTUTILS_HPP_
 #define SRC_TRIBOL_UTILS_TESTUTILS_HPP_
 
+#include "tribol/common/BasicTypes.hpp"
 #include "tribol/common/Parameters.hpp"
 
 // MFEM includes
@@ -496,7 +497,7 @@ class CentralDiffSolver : public mfem::SecondOrderODESolver {
    * @param t Current time
    * @param dt Timestep size
    */
-  void Step( mfem::Vector& x, mfem::Vector& dxdt, double& t, double& dt ) override;
+  void Step( mfem::Vector& x, mfem::Vector& dxdt, tribol::RealT& t, tribol::RealT& dt ) override;
 
  private:
   /**

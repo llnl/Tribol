@@ -1,9 +1,12 @@
-// Copyright (c) 2017-2025, Lawrence Livermore National Security, LLC and
+// Copyright (c) Lawrence Livermore National Security, LLC and
 // other Tribol Project Developers. See the top-level LICENSE file for details.
 //
 // SPDX-License-Identifier: (MIT)
 
 #include "tribol.hpp"
+
+#include <cmath>
+#include "axom/slic/interface/slic.hpp"
 
 // Tribol includes
 #include "tribol/common/Parameters.hpp"
@@ -11,25 +14,24 @@
 #include "tribol/mesh/CouplingScheme.hpp"
 #include "tribol/mesh/MethodCouplingData.hpp"
 #include "tribol/mesh/InterfacePairs.hpp"
-
-// #include "tribol/geom/CompGeom.hpp"
-#include "tribol/geom/GeomUtilities.hpp"
+#ifdef BUILD_REDECOMP
+#include "tribol/mesh/MfemData.hpp"
+#endif
 
 #include "tribol/physics/Physics.hpp"
+#include "tribol/integ/QuadratureRuleGeneratorFactory.hpp"
 
 #include "tribol/search/InterfacePairFinder.hpp"
 
-#include "tribol/utils/Math.hpp"
-
 // Axom includes
-#include "axom/core.hpp"
-#include "axom/slic.hpp"
+#include "axom/core/utilities/FileUtilities.hpp"
+#include "axom/slic/interface/slic_macros.hpp"
 
 // C/C++ includes
 
+#include <memory>
 #include <string>
-#include <unordered_map>
-#include <fstream>
+#include <utility>
 
 //------------------------------------------------------------------------------
 // Interface Implementation
@@ -70,11 +72,14 @@ void setPenaltyOptions( IndexT cs_id, PenaltyConstraintType pen_enfrc_option,
   // get access to struct on coupling scheme holding penalty options
   EnforcementOptions& enforcement_options = cs->getEnforcementOptions();
   PenaltyEnforcementOptions& penalty_options = enforcement_options.penalty_options;
+  bool configuration_changed = false;
 
   // check that penalty enforcement option is valid
   if ( !in_range( pen_enfrc_option, NUM_PENALTY_OPTIONS ) ) {
     SLIC_WARNING_ROOT( "tribol::setPenaltyOptions(): penalty enforcement option not available." );
   } else {
+    configuration_changed = configuration_changed || !penalty_options.constraint_type_set ||
+                            penalty_options.constraint_type != pen_enfrc_option;
     penalty_options.constraint_type = pen_enfrc_option;
     penalty_options.constraint_type_set = true;
   }
@@ -83,6 +88,8 @@ void setPenaltyOptions( IndexT cs_id, PenaltyConstraintType pen_enfrc_option,
   if ( !in_range( kinematic_calc, NUM_KINEMATIC_PENALTY_CALCULATION ) ) {
     SLIC_WARNING_ROOT( "tribol::setPenaltyOptions(): kinematic penalty calculation not available." );
   } else {
+    configuration_changed = configuration_changed || !penalty_options.kinematic_calc_set ||
+                            penalty_options.kinematic_calculation != kinematic_calc;
     penalty_options.kinematic_calculation = kinematic_calc;
     penalty_options.kinematic_calc_set = true;
   }
@@ -91,8 +98,14 @@ void setPenaltyOptions( IndexT cs_id, PenaltyConstraintType pen_enfrc_option,
   if ( !in_range( rate_calc, NUM_RATE_PENALTY_CALCULATION ) ) {
     SLIC_WARNING_ROOT( "tribol::setPenaltyOptions(): rate penalty calculation not available." );
   } else {
+    configuration_changed =
+        configuration_changed || !penalty_options.rate_calc_set || penalty_options.rate_calculation != rate_calc;
     penalty_options.rate_calculation = rate_calc;
     penalty_options.rate_calc_set = true;
+  }
+
+  if ( configuration_changed && cs->usesContactFormulation() ) {
+    cs->invalidateContactFormulation();
   }
 
 }  // end setPenaltyOptions()
@@ -179,10 +192,95 @@ void setEnforcementLocation( IndexT cs_id, EnforcementLocation location )
   SLIC_ERROR_ROOT_IF( !cs, "tribol::setEnforcementLocation(): call tribol::registerCouplingScheme() "
                                << "prior to calling this routine." );
 
-  cs->getParameters().enforcement_location = location;
+  if ( cs->getParameters().use_common_plane_formulation && location != EnforcementLocation::QuadraturePoint ) {
+    SLIC_ERROR_ROOT( "Common Plane requires quadrature-point enforcement." );
+    return;
+  }
+  if ( location != EnforcementLocation::Nodal && location != EnforcementLocation::QuadraturePoint ) {
+    SLIC_ERROR_ROOT( "Unsupported enforcement location." );
+    return;
+  }
+  if ( cs->getContactMethod() == ENERGY_MORTAR && location == EnforcementLocation::QuadraturePoint &&
+       cs->getEnforcementMethod() != PENALTY ) {
+    SLIC_ERROR_ROOT( "Quadrature-point Energy Mortar requires penalty enforcement." );
+    return;
+  }
+  if ( cs->getParameters().enforcement_location != location ) {
+    cs->getParameters().enforcement_location = location;
+    if ( cs->usesContactFormulation() ) {
+      cs->invalidateContactFormulation();
+    }
+  }
+}
 
-  // Automatically rebuild the formulation to reflect the new setting
-  cs->updateContactFormulation();
+//------------------------------------------------------------------------------
+void setQuadratureOrder( IndexT cs_id, int order )
+{
+  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
+  if ( !cs ||
+       ( cs->getContactMethod() != ENERGY_MORTAR &&
+         !( cs->getContactMethod() == COMMON_PLANE && cs->getParameters().use_common_plane_formulation ) ) ||
+       order < minimum_supported_quadrature_order || order > maximum_supported_quadrature_order ) {
+    SLIC_ERROR_ROOT( "setQuadratureOrder requires ENERGY_MORTAR or opted-in COMMON_PLANE and an order from "
+                     << minimum_supported_quadrature_order << " through " << maximum_supported_quadrature_order
+                     << "." );
+    return;
+  }
+  if ( cs->getParameters().quadrature_order != order ) {
+    cs->getParameters().quadrature_order = order;
+    cs->invalidateContactFormulation();
+  }
+}
+
+//------------------------------------------------------------------------------
+void enableQuadratureSubdivision( IndexT cs_id, bool enabled, int num_subdivisions )
+{
+  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
+#ifdef BUILD_REDECOMP
+  const bool has_opted_in_quadratic_common_plane =
+      cs && cs->getContactMethod() == COMMON_PLANE && cs->getParameters().use_common_plane_formulation &&
+      cs->hasMfemData() && cs->getMfemMeshData()->GetParentCoords().ParFESpace()->FEColl()->GetOrder() == 2;
+  const bool valid_num_subdivisions = !enabled || ( num_subdivisions >= min_num_quadrature_subdivisions &&
+                                                    num_subdivisions <= max_num_quadrature_subdivisions );
+  if ( !has_opted_in_quadratic_common_plane || !valid_num_subdivisions ) {
+    SLIC_ERROR_ROOT(
+        "enableQuadratureSubdivision requires opted-in quadratic MFEM COMMON_PLANE contact and "
+        "num_subdivisions from "
+        << min_num_quadrature_subdivisions << " through " << max_num_quadrature_subdivisions << " when enabled." );
+    return;
+  }
+  const bool mode_changed = cs->getParameters().use_quadrature_subdivision != enabled;
+  const bool num_subdivisions_changed = enabled && cs->getParameters().num_quadrature_subdivisions != num_subdivisions;
+  if ( !mode_changed && !num_subdivisions_changed ) {
+    return;
+  }
+  cs->invalidateContactFormulation();
+  cs->getParameters().use_quadrature_subdivision = enabled;
+  if ( enabled ) {
+    cs->getParameters().num_quadrature_subdivisions = num_subdivisions;
+  }
+  if ( mode_changed ) {
+    auto& mesh_data = *cs->getMfemMeshData();
+    const bool rebuild_jacobian = cs->hasMfemJacobianData();
+    if ( rebuild_jacobian ) {
+      cs->setMfemJacobianData( nullptr );
+    }
+    if ( !enabled && cs->getParameters().common_plane_compute_jacobian ) {
+      mesh_data.EnableLORJacobianTransfer();
+    }
+    mesh_data.SetLORFieldTransferEnabled( !enabled );
+    if ( rebuild_jacobian ) {
+      auto jacobian = std::make_unique<MfemJacobianData>( mesh_data );
+      jacobian->UpdateJacobianXfer();
+      cs->setMfemJacobianData( std::move( jacobian ) );
+    }
+  }
+#else
+  (void)cs;
+  (void)enabled;
+  (void)num_subdivisions;
+  SLIC_ERROR_ROOT( "Quadrature subdivision requires Redecomp." );
+#endif
 }
 
 //------------------------------------------------------------------------------
@@ -348,9 +446,11 @@ void setBinningProximityScale( IndexT cs_id, RealT binning_proximity_scale )
         "Setting binning proximity to less than 2.0 can lead to missed contact pairs.  Resetting to 2.0." );
   }
 
-  cs->getParameters().binning_proximity_scale = binning_proximity_scale;
-  if ( cs->hasContactFormulation() ) {
-    cs->updateContactFormulation();
+  if ( cs->getParameters().binning_proximity_scale != binning_proximity_scale ) {
+    cs->getParameters().binning_proximity_scale = binning_proximity_scale;
+    if ( cs->usesContactFormulation() ) {
+      cs->invalidateContactFormulation();
+    }
   }
 
 }  // end setBinningProximityScale()
@@ -363,11 +463,16 @@ void setResidualGap( IndexT cs_id, RealT residual_gap )
   // check to see if coupling scheme exists
   SLIC_ERROR_ROOT_IF(
       !cs, "tribol::setResidualGap(): call tribol::registerCouplingScheme() " << "prior to calling this routine." );
-  SLIC_ERROR_ROOT_IF( residual_gap < 0.0, "tribol::setResidualGap(): residual gap must be nonnegative." );
+  if ( !std::isfinite( residual_gap ) || residual_gap < 0.0 ) {
+    SLIC_ERROR_ROOT( "tribol::setResidualGap(): residual gap must be nonnegative and finite." );
+    return;
+  }
 
-  cs->getParameters().residual_gap = residual_gap;
-  if ( cs->hasContactFormulation() ) {
-    cs->updateContactFormulation();
+  if ( cs->getParameters().residual_gap != residual_gap ) {
+    cs->getParameters().residual_gap = residual_gap;
+    if ( cs->usesContactFormulation() ) {
+      cs->invalidateContactFormulation();
+    }
   }
 
 }  // end setResidualGap()
@@ -424,7 +529,7 @@ void registerNodalDisplacements( IndexT mesh_id, const RealT* dx, const RealT* d
     mesh->getNodalFields().m_is_nodal_displacement_set = false;
   }
 
-  if ( mesh->spatialDimension() == 3 ) {
+  if ( mesh->spatialDim() == 3 ) {
     if ( dz == nullptr ) {
       mesh->getNodalFields().m_is_nodal_displacement_set = false;
     }
@@ -447,7 +552,7 @@ void registerNodalVelocities( IndexT mesh_id, const RealT* vx, const RealT* vy, 
     mesh->getNodalFields().m_is_velocity_set = false;
   }
 
-  if ( mesh->spatialDimension() == 3 ) {
+  if ( mesh->spatialDim() == 3 ) {
     if ( vz == nullptr ) {
       mesh->getNodalFields().m_is_velocity_set = false;
     }
@@ -480,7 +585,7 @@ void registerNodalResponse( IndexT mesh_id, RealT* rx, RealT* ry, RealT* rz )
     mesh->getNodalFields().m_is_nodal_response_set = false;
   }
 
-  if ( mesh->spatialDimension() == 3 ) {
+  if ( mesh->spatialDim() == 3 ) {
     if ( rz == nullptr ) {
       mesh->getNodalFields().m_is_nodal_response_set = false;
     }
@@ -823,7 +928,7 @@ void setInterfacePairs( IndexT cs_id, IndexT numPairs, IndexT const* const pairI
   SLIC_ERROR_ROOT_IF( !cs, "tribol::setInterfacePairs(): invalid coupling scheme index." );
 
   // Formulations own pair search and filtering so externally supplied pairs cannot bypass method-specific checks.
-  if ( cs->hasContactFormulation() || cs->getContactMethod() == ENERGY_MORTAR ) {
+  if ( cs->usesContactFormulation() ) {
     SLIC_ERROR_ROOT( "tribol::setInterfacePairs() is not supported for formulation-backed contact methods." );
     return;
   }

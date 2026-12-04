@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, Lawrence Livermore National Security, LLC and
+// Copyright (c) Lawrence Livermore National Security, LLC and
 // other Tribol Project Developers. See the top-level LICENSE file for details.
 //
 // SPDX-License-Identifier: (MIT)
@@ -22,6 +22,16 @@ ParVector::ParVector( std::unique_ptr<mfem::HypreParVector> vec )
 {
 }
 
+ParVector::ParVector( const mfem::HypreParVector& vec ) : ParVectorView( nullptr ), owned_vec_( nullptr )
+{
+  const auto memory_space = vec.UseDevice() ? ParVectorMemory::Device : ParVectorMemory::Host;
+  detail::HypreMemoryLocationGuard memory_guard( memory_space );
+  vec.HypreRead();
+  owned_vec_ = std::make_unique<mfem::HypreParVector>( vec );
+  owned_vec_->UseDevice( memory_space == ParVectorMemory::Device );
+  vec_ = owned_vec_.get();
+}
+
 ParVector::ParVector( ParVector&& other ) noexcept
     : ParVectorView( other.owned_vec_.get() ), owned_vec_( std::move( other.owned_vec_ ) )
 {
@@ -38,25 +48,13 @@ ParVector& ParVector::operator=( ParVector&& other ) noexcept
   return *this;
 }
 
-ParVector::ParVector( const ParVector& other ) : ParVectorView( nullptr ), owned_vec_( nullptr )
-{
-  HYPRE_MemoryLocation old_hypre_mem_location;
-  HYPRE_GetMemoryLocation( &old_hypre_mem_location );
-  HYPRE_SetMemoryLocation( HYPRE_MEMORY_HOST );
-  owned_vec_ = std::make_unique<mfem::HypreParVector>( *other.vec_ );
-  HYPRE_SetMemoryLocation( old_hypre_mem_location );
-  vec_ = owned_vec_.get();
-}
+ParVector::ParVector( const ParVector& other ) : ParVector( other.get() ) {}
 
 ParVector& ParVector::operator=( const ParVector& other )
 {
   if ( this != &other ) {
-    HYPRE_MemoryLocation old_hypre_mem_location;
-    HYPRE_GetMemoryLocation( &old_hypre_mem_location );
-    HYPRE_SetMemoryLocation( HYPRE_MEMORY_HOST );
-    owned_vec_ = std::make_unique<mfem::HypreParVector>( *other.vec_ );
-    HYPRE_SetMemoryLocation( old_hypre_mem_location );
-    vec_ = owned_vec_.get();
+    ParVector copy( other );
+    *this = std::move( copy );
   }
   return *this;
 }
@@ -81,14 +79,14 @@ ParVector operator-( const ParVectorView& lhs, const ParVectorView& rhs )
   return result;
 }
 
-ParVector ParVectorView::operator*( double s ) const
+ParVector ParVectorView::operator*( RealT s ) const
 {
   ParVector result( *vec_ );
   result.get() *= s;
   return result;
 }
 
-ParVector operator*( double s, const ParVectorView& vec ) { return vec * s; }
+ParVector operator*( RealT s, const ParVectorView& vec ) { return vec * s; }
 
 ParVector& ParVector::operator+=( const ParVectorView& other )
 {
@@ -102,7 +100,7 @@ ParVector& ParVector::operator-=( const ParVectorView& other )
   return *this;
 }
 
-ParVector& ParVector::operator*=( double s )
+ParVector& ParVector::operator*=( RealT s )
 {
   *vec_ *= s;
   return *this;

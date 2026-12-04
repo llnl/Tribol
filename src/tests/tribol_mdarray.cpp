@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, Lawrence Livermore National Security, LLC and
+// Copyright (c) Lawrence Livermore National Security, LLC and
 // other Tribol Project Developers. See the top-level LICENSE file for details.
 //
 // SPDX-License-Identifier: (MIT)
@@ -10,8 +10,6 @@
 #include "axom/slic/core/SimpleLogger.hpp"
 
 #include "tribol/common/MdArray.hpp"
-
-namespace {
 
 TEST( MdArray, owns_fixed_extent_row_major_data )
 {
@@ -60,8 +58,6 @@ TEST( MdArray, owns_fixed_extent_row_major_data )
   EXPECT_EQ( values( 0, 1 ), 1.0 );
   EXPECT_EQ( copied_values( 0, 1 ), 8.0 );
 }
-
-}  // namespace
 
 int main( int argc, char* argv[] )
 {
