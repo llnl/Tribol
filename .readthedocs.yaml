@@ -16,11 +16,11 @@ build:
 
 # Build documentation in the "docs/" directory with Sphinx
 sphinx:
-   configuration: docs/conf.py
+   configuration: src/docs/conf.py
 
 python:
   install:
-    - requirements: docs/requirements.txt
+    - requirements: src/docs/requirements.txt
 
 submodules:
   exclude:
