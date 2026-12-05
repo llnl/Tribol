@@ -14,6 +14,20 @@
 #include "mfem.hpp"
 
 #include "shared/math/ParVector.hpp"
+#include "ScopedHypreSettings.hpp"
+#include "SlicErrorTest.hpp"
+
+namespace {
+
+shared::HyprePolicy HostPolicy() { return { shared::MemorySpace::Host, shared::ExecutionMode::Sequential }; }
+
+#if defined( TRIBOL_USE_CUDA )
+shared::HyprePolicy DevicePolicy() { return { shared::MemorySpace::Device, shared::ExecutionMode::Cuda }; }
+#elif defined( TRIBOL_USE_HIP )
+shared::HyprePolicy DevicePolicy() { return { shared::MemorySpace::Device, shared::ExecutionMode::Hip }; }
+#endif
+
+}  // namespace
 
 #if defined( TRIBOL_USE_CUDA ) || defined( TRIBOL_USE_HIP )
 namespace {
@@ -71,67 +85,104 @@ TEST_F( ParVectorTest, Construction )
   if ( rank == 0 ) std::cout << "Testing Construction..." << std::endl;
 
   auto row_starts_array = GetRowStarts( MPI_COMM_WORLD, size );
+  test_utils::ScopedHypreSettings host_policy( HostPolicy() );
 
   // 1. From mfem::HypreParVector*
-  HYPRE_MemoryLocation old_hypre_mem_location;
-  HYPRE_GetMemoryLocation( &old_hypre_mem_location );
-  HYPRE_SetMemoryLocation( HYPRE_MEMORY_HOST );
   mfem::HypreParVector* v1 = new mfem::HypreParVector( MPI_COMM_WORLD, size, row_starts_array.GetData() );
-  HYPRE_SetMemoryLocation( old_hypre_mem_location );
-  shared::ParVector pv1( v1 );
+  shared::ParVector pv1( HostPolicy(), v1 );
   EXPECT_EQ( pv1.size(), local_size );
 
   // 2. From unique_ptr
-  HYPRE_GetMemoryLocation( &old_hypre_mem_location );
-  HYPRE_SetMemoryLocation( HYPRE_MEMORY_HOST );
   auto v2 = std::make_unique<mfem::HypreParVector>( MPI_COMM_WORLD, size, row_starts_array.GetData() );
-  HYPRE_SetMemoryLocation( old_hypre_mem_location );
-  shared::ParVector pv2( std::move( v2 ) );
+  shared::ParVector pv2( HostPolicy(), std::move( v2 ) );
   EXPECT_EQ( pv2.size(), local_size );
 
   // 3. Template constructor
-  shared::ParVector pv3( MPI_COMM_WORLD, size, row_starts_array.GetData() );
+  shared::ParVector pv3( HostPolicy(), MPI_COMM_WORLD, size, row_starts_array.GetData() );
   EXPECT_EQ( pv3.size(), local_size );
 }
 
 #if defined( TRIBOL_USE_CUDA ) || defined( TRIBOL_USE_HIP )
-// Device construction and copies retain device preference while restoring HYPRE's process-wide allocation setting.
-TEST_F( ParVectorTest, DeviceConstructionAndCopyPreserveMemorySpace )
+// Device construction and copies retain their policy while restoring HYPRE's process-wide settings.
+TEST_F( ParVectorTest, DeviceConstructionCopyAndClonePreservePolicy )
 {
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
 
-  // Start from host allocation so device construction must temporarily change HYPRE's process-wide location. Save the
-  // original location because other tests may rely on the device configuration selected in main().
-  HYPRE_MemoryLocation initial_hypre_location;
-  HYPRE_GetMemoryLocation( &initial_hypre_location );
-  HYPRE_SetMemoryLocation( HYPRE_MEMORY_HOST );
+  test_utils::ScopedHypreSettings caller_policy( HostPolicy() );
 
-  shared::ParVector device_vector( shared::ParVectorMemory::Device, MPI_COMM_WORLD, 10, row_starts.GetData() );
-  EXPECT_EQ( device_vector.memorySpace(), shared::ParVectorMemory::Device );
+  shared::ParVector device_vector( DevicePolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
+  EXPECT_EQ( device_vector.policy(), DevicePolicy() );
+  EXPECT_EQ( shared::ParVectorView::policyOf( device_vector.get() ), DevicePolicy() );
 
   // Constructing a device vector must not leave later HYPRE allocations on the device.
   HYPRE_MemoryLocation restored_hypre_location;
   HYPRE_GetMemoryLocation( &restored_hypre_location );
   EXPECT_EQ( restored_hypre_location, HYPRE_MEMORY_HOST );
+  HYPRE_ExecutionPolicy restored_execution_policy;
+  HYPRE_GetExecutionPolicy( &restored_execution_policy );
+  EXPECT_EQ( restored_execution_policy, HYPRE_EXEC_HOST );
 
   setDeviceValues( device_vector );
   shared::ParVector copied_vector( device_vector );
-  EXPECT_EQ( copied_vector.memorySpace(), shared::ParVectorMemory::Device );
+  EXPECT_EQ( copied_vector.policy(), DevicePolicy() );
   EXPECT_EQ( copied_vector.max(), device_vector.size() );
 
-  shared::ParVector assigned_vector( MPI_COMM_WORLD, 10, row_starts.GetData() );
+  shared::ParVector assigned_vector( HostPolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   assigned_vector = device_vector;
-  EXPECT_EQ( assigned_vector.memorySpace(), shared::ParVectorMemory::Device );
+  EXPECT_EQ( assigned_vector.policy(), DevicePolicy() );
   EXPECT_EQ( assigned_vector.max(), device_vector.size() );
+
+  auto host_clone = device_vector.cloneTo( HostPolicy() );
+  EXPECT_EQ( host_clone.policy(), HostPolicy() );
+  EXPECT_EQ( shared::ParVectorView::policyOf( device_vector.get() ), DevicePolicy() );
+  EXPECT_EQ( shared::ParVectorView::policyOf( host_clone.get() ), HostPolicy() );
+  EXPECT_EQ( host_clone.max(), device_vector.size() );
+  host_clone.fill( -2.0 );
+  EXPECT_EQ( device_vector.max(), device_vector.size() );
 
   // Device-preserving copies also allocate through HYPRE and must restore the caller's allocation location.
   HYPRE_GetMemoryLocation( &restored_hypre_location );
   EXPECT_EQ( restored_hypre_location, HYPRE_MEMORY_HOST );
+  HYPRE_GetExecutionPolicy( &restored_execution_policy );
+  EXPECT_EQ( restored_execution_policy, HYPRE_EXEC_HOST );
+}
 
-  // Restore the process state that existed before this test.
-  HYPRE_SetMemoryLocation( initial_hypre_location );
+TEST_F( ParVectorTest, RejectsWrongDeclaredPolicy )
+{
+  constexpr HYPRE_BigInt global_size = 10;
+  auto row_starts = GetRowStarts( MPI_COMM_WORLD, global_size );
+  shared::ParVector host_vector( HostPolicy(), MPI_COMM_WORLD, global_size, row_starts.GetData() );
+
+  EXPECT_SLIC_ERROR( shared::ParVectorView( &host_vector.get(), DevicePolicy() ) );
 }
 #endif
+
+TEST( HyprePolicyTest, SupportedHostPolicyMappings )
+{
+  const shared::HyprePolicy host_policy( shared::MemorySpace::Host, shared::ExecutionMode::Sequential );
+  EXPECT_EQ( host_policy, HostPolicy() );
+  EXPECT_EQ( host_policy, shared::HyprePolicy::hostSequential() );
+  EXPECT_EQ( host_policy.memorySpace(), shared::MemorySpace::Host );
+  EXPECT_EQ( host_policy.executionMode(), shared::ExecutionMode::Sequential );
+  EXPECT_EQ( host_policy.hypreMemoryLocation(), HYPRE_MEMORY_HOST );
+  EXPECT_EQ( host_policy.hypreExecutionPolicy(), HYPRE_EXEC_HOST );
+  EXPECT_TRUE( shared::HyprePolicy::isValid( shared::MemorySpace::Host, shared::ExecutionMode::Sequential ) );
+  EXPECT_FALSE( shared::HyprePolicy::isValid( shared::MemorySpace::Dynamic, shared::ExecutionMode::Sequential ) );
+  EXPECT_FALSE( shared::HyprePolicy::isValid( shared::MemorySpace::Host, shared::ExecutionMode::Dynamic ) );
+#ifdef TRIBOL_USE_OPENMP
+  EXPECT_TRUE( shared::HyprePolicy::isValid( shared::MemorySpace::Host, shared::ExecutionMode::OpenMP ) );
+#endif
+#ifdef TRIBOL_USE_UMPIRE
+  EXPECT_FALSE( shared::HyprePolicy::isValid( shared::MemorySpace::Unified, shared::ExecutionMode::Sequential ) );
+#endif
+#if defined( TRIBOL_USE_CUDA ) || defined( TRIBOL_USE_HIP )
+  const auto device_policy = DevicePolicy();
+  EXPECT_EQ( device_policy.hypreMemoryLocation(), HYPRE_MEMORY_DEVICE );
+  EXPECT_EQ( device_policy.hypreExecutionPolicy(), HYPRE_EXEC_DEVICE );
+  EXPECT_NE( device_policy, host_policy );
+  EXPECT_TRUE( shared::HyprePolicy::isValid( device_policy.memorySpace(), device_policy.executionMode() ) );
+#endif
+}
 
 // Test View
 TEST_F( ParVectorTest, View )
@@ -141,11 +192,11 @@ TEST_F( ParVectorTest, View )
   if ( rank == 0 ) std::cout << "Testing View..." << std::endl;
 
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParVector v( MPI_COMM_WORLD, 10, row_starts.GetData() );
+  shared::ParVector v( HostPolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   v.fill( 1.0 );
 
   // Construct View
-  shared::ParVectorView view( &v.get() );
+  shared::ParVectorView view( &v.get(), HostPolicy() );
 
   EXPECT_EQ( view.size(), v.size() );
   EXPECT_NEAR( view.max(), 1.0, 1e-12 );
@@ -163,7 +214,7 @@ TEST_F( ParVectorTest, Accessors )
   if ( rank == 0 ) std::cout << "Testing Accessors..." << std::endl;
 
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParVector v( MPI_COMM_WORLD, 10, row_starts.GetData() );
+  shared::ParVector v( HostPolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   v.fill( 0.0 );
   if ( v.size() > 0 ) {
     v[0] = 5.0;
@@ -184,8 +235,8 @@ TEST_F( ParVectorTest, AddSub )
   if ( rank == 0 ) std::cout << "Testing Addition and Subtraction..." << std::endl;
 
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParVector v1( MPI_COMM_WORLD, 10, row_starts.GetData() );
-  shared::ParVector v2( MPI_COMM_WORLD, 10, row_starts.GetData() );
+  shared::ParVector v1( HostPolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
+  shared::ParVector v2( HostPolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   v1.fill( 2.0 );
   v2.fill( 3.0 );
 
@@ -214,7 +265,7 @@ TEST_F( ParVectorTest, ScalarMult )
   if ( rank == 0 ) std::cout << "Testing Scalar Multiplication..." << std::endl;
 
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParVector v( MPI_COMM_WORLD, 10, row_starts.GetData() );
+  shared::ParVector v( HostPolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   v.fill( 2.0 );
 
   // v * s
@@ -238,8 +289,8 @@ TEST_F( ParVectorTest, ComponentWise )
   if ( rank == 0 ) std::cout << "Testing Component-wise operations..." << std::endl;
 
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParVector v1( MPI_COMM_WORLD, 10, row_starts.GetData() );
-  shared::ParVector v2( MPI_COMM_WORLD, 10, row_starts.GetData() );
+  shared::ParVector v1( HostPolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
+  shared::ParVector v2( HostPolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   v1.fill( 2.0 );
   v2.fill( 4.0 );
 
@@ -268,7 +319,7 @@ TEST_F( ParVectorTest, Inverse )
   if ( rank == 0 ) std::cout << "Testing Inverse..." << std::endl;
 
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParVector v1( MPI_COMM_WORLD, 10, row_starts.GetData() );
+  shared::ParVector v1( HostPolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   v1.fill( 2.0 );
 
   // inverse
@@ -282,7 +333,7 @@ TEST_F( ParVectorTest, Inverse )
   EXPECT_NEAR( v1.min(), 0.5, 1e-12 );
 
   // Test with zero and tolerance
-  shared::ParVector v3( MPI_COMM_WORLD, 10, row_starts.GetData() );
+  shared::ParVector v3( HostPolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   v3.fill( 0.0 );
   v3.inverseInPlace( 1e-14 );
   EXPECT_NEAR( v3.max(), 0.0, 1e-12 );
@@ -296,7 +347,7 @@ TEST_F( ParVectorTest, MoveAndRelease )
   if ( rank == 0 ) std::cout << "Testing Move and Release..." << std::endl;
 
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParVector v1( MPI_COMM_WORLD, 10, row_starts.GetData() );
+  shared::ParVector v1( HostPolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   v1.fill( 7.0 );
 
   // Move constructor
@@ -305,7 +356,7 @@ TEST_F( ParVectorTest, MoveAndRelease )
   EXPECT_EQ( v1.operator->(), nullptr );
 
   // Move assignment
-  shared::ParVector v3( MPI_COMM_WORLD, 10, row_starts.GetData() );
+  shared::ParVector v3( HostPolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   v3 = std::move( v2 );
   EXPECT_NEAR( v3.max(), 7.0, 1e-12 );
   EXPECT_EQ( v2.operator->(), nullptr );
@@ -325,7 +376,7 @@ TEST_F( ParVectorTest, Fill )
   if ( rank == 0 ) std::cout << "Testing Fill..." << std::endl;
 
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParVector v( MPI_COMM_WORLD, 10, row_starts.GetData() );
+  shared::ParVector v( HostPolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
 
   v.fill( 1.0 );
   EXPECT_NEAR( v.max(), 1.0, 1e-12 );
@@ -344,7 +395,7 @@ TEST_F( ParVectorTest, Copy )
   if ( rank == 0 ) std::cout << "Testing Copy..." << std::endl;
 
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParVector v1( MPI_COMM_WORLD, 10, row_starts.GetData() );
+  shared::ParVector v1( HostPolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   v1.fill( 3.0 );
 
   // Copy constructor
@@ -357,7 +408,7 @@ TEST_F( ParVectorTest, Copy )
   EXPECT_NEAR( v2.max(), 3.0, 1e-12 );
 
   // Copy assignment
-  shared::ParVector v3( MPI_COMM_WORLD, 10, row_starts.GetData() );
+  shared::ParVector v3( HostPolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   v3.fill( 5.0 );
   v3 = v2;
   EXPECT_NEAR( v3.max(), 3.0, 1e-12 );
@@ -384,11 +435,13 @@ int main( int argc, char* argv[] )
 #elif defined( TRIBOL_USE_HIP )
   mfem::Device device( "hip" );
 #endif
+  mfem::Hypre::Init();
 
   axom::slic::SimpleLogger logger;
 
   result = RUN_ALL_TESTS();
 
+  mfem::Hypre::Finalize();
   MPI_Finalize();
 
   return result;

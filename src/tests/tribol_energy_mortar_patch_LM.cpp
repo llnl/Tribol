@@ -22,12 +22,26 @@
 #include "shared/math/ParSparseMat.hpp"
 #include "shared/mesh/MeshBuilder.hpp"
 #include "redecomp/redecomp.hpp"
+#include "ScopedHypreSettings.hpp"
 
 #include "tribol/config.hpp"
 #include "tribol/common/BasicTypes.hpp"
 #include "tribol/common/Parameters.hpp"
 #include "tribol/interface/tribol.hpp"
 #include "tribol/interface/mfem_tribol.hpp"
+#include "tribol/mesh/CouplingScheme.hpp"
+#include "tribol/mesh/MfemData.hpp"
+
+namespace {
+
+shared::ParSparseMat ParallelAssemble( mfem::ParBilinearForm& form )
+{
+  auto assembled = std::unique_ptr<mfem::HypreParMatrix>( form.ParallelAssemble() );
+  const auto source_policy = shared::ParSparseMatView::policyOf( *assembled );
+  return shared::ParSparseMat( source_policy, std::move( assembled ) );
+}
+
+}  // namespace
 
 /**
  * @brief Contact patch test using ENERGY_MORTAR with Lagrange multiplier
@@ -169,7 +183,7 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
     a.AddDomainIntegrator( new mfem::ElasticityIntegrator( lambda_coeff, mu_coeff ) );
     a.Assemble();
     a.Finalize();
-    shared::ParSparseMat K_elastic( a.ParallelAssemble() );
+    shared::ParSparseMat K_elastic = ParallelAssemble( a );
 
     // ---- VisIt output ----
 
@@ -196,6 +210,13 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
                                         tribol::SURFACE_TO_SURFACE, tribol::NO_SLIDING, tribol::ENERGY_MORTAR,
                                         tribol::FRICTIONLESS, tribol::LAGRANGE_MULTIPLIER, tribol::BINNING_GRID );
     tribol::setLagrangeMultiplierOptions( cs_id, tribol::ImplicitEvalMode::MORTAR_RESIDUAL_JACOBIAN );
+    auto* coupling_scheme = tribol::CouplingSchemeManager::getInstance().findData( cs_id );
+    ASSERT_NE( coupling_scheme, nullptr );
+    const auto algebra_policy =
+        shared::HyprePolicy::fromExecutionMode( coupling_scheme->getMfemMeshData()->GetExecutionMode() );
+    if ( K_elastic.policy() != algebra_policy ) {
+      K_elastic = K_elastic.cloneTo( algebra_policy );
+    }
 
     auto& pressure = tribol::getMfemPressure( cs_id );
     auto& contact_fes = *pressure.ParFESpace();
@@ -253,8 +274,8 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         ASSERT_TRUE( G_T_ptr != nullptr );
 
         mfem::Vector R_u( disp_size );
-        K_elastic.get().Mult( U, R_u );  // R_u = K * U
-        R_u += r_contact;                // R_u += G^T * lambda
+        K_elastic.mult( U, R_u );  // R_u = K * U
+        R_u += r_contact;          // R_u += G^T * lambda
 
         mfem::Vector R_lambda( contact_size );
         R_lambda = r_gap;  // R_lambda = g_tilde
@@ -280,16 +301,16 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         // NOTE: H may be null on the first Newton iteration when lambda = 0
         std::optional<shared::ParSparseMat> H;
         if ( H_ptr ) {
-          H.emplace( std::move( H_ptr ) );
+          H.emplace( algebra_policy, std::move( H_ptr ) );
         }
 
-        shared::ParSparseMat J_uu =
-            ( H && H->get().NumRows() > 0 )
-                ? ( shared::ParSparseMatView( &K_elastic.get() ) + shared::ParSparseMatView( &H->get() ) )
-                : ( shared::ParSparseMatView( &K_elastic.get() ) * 1.0 );
+        shared::ParSparseMat J_uu = ( H && H->get().NumRows() > 0 )
+                                        ? ( shared::ParSparseMatView( &K_elastic.get(), algebra_policy ) +
+                                            shared::ParSparseMatView( &H->get(), algebra_policy ) )
+                                        : ( shared::ParSparseMatView( &K_elastic.get(), algebra_policy ) * 1.0 );
 
         // G^T for the (0,1) block
-        shared::ParSparseMat G_T( std::move( G_T_ptr ) );
+        shared::ParSparseMat G_T( algebra_policy, std::move( G_T_ptr ) );
 
         // ---- Apply essential BCs ----
         // Zero out essential DOF rows/cols in J_uu
@@ -326,6 +347,8 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         mfem::BlockVector delta( block_offsets );
         delta = 0.0;
 
+        // The block solver accesses raw MFEM matrices, so its HYPRE settings must match the common block policy.
+        test_utils::ScopedHypreSettings solver_policy( J_uu.policy() );
         mfem::MINRESSolver solver( MPI_COMM_WORLD );
         solver.SetRelTol( 1.0e-10 );
         solver.SetAbsTol( 1.0e-14 );

@@ -13,6 +13,8 @@
 
 #include <cmath>
 
+#include <_hypre_parcsr_mv.h>
+
 #include "axom/slic/interface/slic_macros.hpp"
 
 #include "shared/infrastructure/Profiling.hpp"
@@ -26,6 +28,34 @@
 namespace tribol {
 
 namespace {
+
+/**
+ * @brief Identify the concrete policy of an MFEM-owned matrix before borrowing it.
+ * @param matrix MFEM matrix whose HYPRE storage is already established.
+ * @return Policy matching the matrix's active HYPRE data.
+ */
+shared::HyprePolicy MfemMatrixPolicy( mfem::HypreParMatrix& matrix )
+{
+  return shared::ParSparseMatView::policyOf( matrix );
+}
+
+/**
+ * @brief Copy an MFEM-owned matrix to Tribol-owned storage without changing the source.
+ * @param matrix MFEM matrix to borrow for the duration of the copy.
+ * @param policy Destination policy for the independent copy.
+ * @return Independently owned matrix.
+ */
+shared::ParSparseMat CloneMfemMatrix( mfem::HypreParMatrix* matrix, shared::HyprePolicy policy )
+{
+  SLIC_ERROR_ROOT_IF( matrix == nullptr, "Cannot clone a null MFEM HYPRE matrix." );
+  shared::ParSparseMatView source( matrix, MfemMatrixPolicy( *matrix ) );
+  return source.cloneTo( policy );
+}
+
+shared::ParSparseMat CloneMfemMatrixToHost( mfem::HypreParMatrix* matrix )
+{
+  return CloneMfemMatrix( matrix, shared::HyprePolicy::hostSequential() );
+}
 
 std::unique_ptr<shared::ParSparseMat> TryGetMfemTrueRestrictionMatrix(
     const mfem::ParFiniteElementSpace& ho_scalar_fes, const mfem::ParFiniteElementSpace& lor_scalar_fes )
@@ -53,7 +83,8 @@ std::unique_ptr<shared::ParSparseMat> TryGetMfemTrueRestrictionMatrix(
     return nullptr;
   }
 
-  return std::make_unique<shared::ParSparseMat>( std::make_unique<mfem::HypreParMatrix>( *R_hypre ) );
+  return std::make_unique<shared::ParSparseMat>(
+      CloneMfemMatrixToHost( const_cast<mfem::HypreParMatrix*>( R_hypre ) ) );
 }
 
 void TDofsListByVDim( const mfem::ParFiniteElementSpace& fes, int vdim, mfem::Array<int>& tdofs_list )
@@ -89,19 +120,14 @@ shared::ParSparseMat BuildTrueDofExtract( const mfem::ParFiniteElementSpace& vec
   const int nrows = scalar_fes.GetTrueVSize();
   const int ncols = vec_fes.GetTrueVSize();
 
-  auto* I = new int[nrows + 1];
-  auto* J = new int[nrows];
-  auto* data = new RealT[nrows];
-  for ( int i = 0; i < nrows + 1; ++i ) {
-    I[i] = i;
-  }
+  mfem::SparseMatrix diag( nrows, ncols );
   for ( int r = 0; r < nrows; ++r ) {
-    J[r] = tdofs_list[r];
-    data[r] = 1.0;
+    diag.Set( r, tdofs_list[r], 1.0 );
   }
-  mfem::SparseMatrix diag( I, J, data, nrows, ncols, true, true, true );
-  return shared::ParSparseMat( scalar_fes.GetComm(), scalar_fes.GlobalTrueVSize(), vec_fes.GlobalTrueVSize(),
-                               scalar_fes.GetTrueDofOffsets(), vec_fes.GetTrueDofOffsets(), std::move( diag ) );
+  diag.Finalize();
+  return shared::ParSparseMat( shared::HyprePolicy::hostSequential(), scalar_fes.GetComm(),
+                               scalar_fes.GlobalTrueVSize(), vec_fes.GlobalTrueVSize(), scalar_fes.GetTrueDofOffsets(),
+                               vec_fes.GetTrueDofOffsets(), std::move( diag ) );
 }
 
 shared::ParSparseMat BuildTrueDofInject( const mfem::ParFiniteElementSpace& vec_fes,
@@ -117,39 +143,16 @@ shared::ParSparseMat BuildTrueDofInject( const mfem::ParFiniteElementSpace& vec_
   const int nrows = vec_fes.GetTrueVSize();
   const int ncols = scalar_fes.GetTrueVSize();
 
-  std::vector<int> row_counts( static_cast<size_t>( nrows ), 0 );
+  mfem::SparseMatrix diag( nrows, ncols );
   for ( int c = 0; c < ncols; ++c ) {
     const int r = tdofs_list[c];
     SLIC_ERROR_ROOT_IF( r < 0 || r >= nrows, "TDof index out of bounds in LOR transfer." );
-    row_counts[static_cast<size_t>( r )] += 1;
+    diag.Set( r, c, 1.0 );
   }
-
-  auto* I = new int[nrows + 1];
-  I[0] = 0;
-  for ( int r = 0; r < nrows; ++r ) {
-    I[r + 1] = I[r] + row_counts[static_cast<size_t>( r )];
-  }
-  const int nnz = I[nrows];
-  auto* J = new int[nnz];
-  auto* data = new RealT[nnz];
-  for ( int k = 0; k < nnz; ++k ) {
-    data[k] = 1.0;
-  }
-
-  std::vector<int> next( static_cast<size_t>( nrows ), 0 );
-  for ( int r = 0; r < nrows; ++r ) {
-    next[static_cast<size_t>( r )] = I[r];
-  }
-
-  for ( int c = 0; c < ncols; ++c ) {
-    const int r = tdofs_list[c];
-    const int pos = next[static_cast<size_t>( r )]++;
-    J[pos] = c;
-  }
-
-  mfem::SparseMatrix diag( I, J, data, nrows, ncols, true, true, true );
-  return shared::ParSparseMat( vec_fes.GetComm(), vec_fes.GlobalTrueVSize(), scalar_fes.GlobalTrueVSize(),
-                               vec_fes.GetTrueDofOffsets(), scalar_fes.GetTrueDofOffsets(), std::move( diag ) );
+  diag.Finalize();
+  return shared::ParSparseMat( shared::HyprePolicy::hostSequential(), vec_fes.GetComm(), vec_fes.GlobalTrueVSize(),
+                               scalar_fes.GlobalTrueVSize(), vec_fes.GetTrueDofOffsets(),
+                               scalar_fes.GetTrueDofOffsets(), std::move( diag ) );
 }
 
 }  // namespace
@@ -187,7 +190,7 @@ shared::ParSparseMat HoToLorTransferMat::Assemble() const
   SLIC_ERROR_ROOT_IF( ho_scalar_fes_.GetVDim() != 1 || lor_scalar_fes_.GetVDim() != 1,
                       "Scalar FE spaces must be vdim=1." );
 
-  shared::ParSparseMatView P_lor( const_cast<mfem::HypreParMatrix*>( lor_scalar_fes_.Dof_TrueDof_Matrix() ) );
+  auto P_lor = CloneMfemMatrixToHost( lor_scalar_fes_.Dof_TrueDof_Matrix() );
   std::unique_ptr<shared::ParSparseMat> R_true_owned =
       TryGetMfemTrueRestrictionMatrix( ho_scalar_fes_, lor_scalar_fes_ );
   SLIC_ERROR_ROOT_IF(
@@ -198,22 +201,21 @@ shared::ParSparseMat HoToLorTransferMat::Assemble() const
 
   const mfem::HypreParMatrix* P_ho_scalar = ho_scalar_fes_.Dof_TrueDof_Matrix();
   SLIC_ERROR_ROOT_IF( P_ho_scalar == nullptr, "Null HO scalar Dof_TrueDof_Matrix() in LOR transfer build." );
-  std::unique_ptr<mfem::HypreParMatrix> P_ho_scalar_T( P_ho_scalar->Transpose() );
-  SLIC_ERROR_ROOT_IF( P_ho_scalar_T == nullptr, "Failed to transpose HO scalar Dof_TrueDof_Matrix()." );
+  auto P_ho_scalar_T = CloneMfemMatrixToHost( const_cast<mfem::HypreParMatrix*>( P_ho_scalar ) ).transpose();
 
   if ( ho_fes_.GetVDim() == 1 ) {
-    shared::ParSparseMatView P_ho_T_view( P_ho_scalar_T.get() );
-    return P_lor * ( *R_true_owned ) * P_ho_T_view;
+    auto transfer = P_lor * ( *R_true_owned ) * P_ho_scalar_T;
+    transfer.get().CopyRowStarts();
+    transfer.get().CopyColStarts();
+    return transfer;
   }
 
   const int vdim = ho_fes_.GetVDim();
-  shared::ParSparseMatView P_lor_vec( const_cast<mfem::HypreParMatrix*>( lor_fes_.Dof_TrueDof_Matrix() ) );
+  auto P_lor_vec = CloneMfemMatrixToHost( lor_fes_.Dof_TrueDof_Matrix() );
 
   const mfem::HypreParMatrix* P_ho_vec = ho_fes_.Dof_TrueDof_Matrix();
   SLIC_ERROR_ROOT_IF( P_ho_vec == nullptr, "Null HO vector Dof_TrueDof_Matrix() in LOR transfer build." );
-  std::unique_ptr<mfem::HypreParMatrix> P_ho_vec_T( P_ho_vec->Transpose() );
-  SLIC_ERROR_ROOT_IF( P_ho_vec_T == nullptr, "Failed to transpose HO vector Dof_TrueDof_Matrix()." );
-  shared::ParSparseMatView R_ho_vec( P_ho_vec_T.get() );
+  auto R_ho_vec = CloneMfemMatrixToHost( const_cast<mfem::HypreParMatrix*>( P_ho_vec ) ).transpose();
 
   std::unique_ptr<shared::ParSparseMat> R_vec_true;
   for ( int d = 0; d < vdim; ++d ) {
@@ -231,7 +233,12 @@ shared::ParSparseMat HoToLorTransferMat::Assemble() const
     }
   }
 
-  return P_lor_vec * ( *R_vec_true ) * R_ho_vec;
+  auto transfer = P_lor_vec * ( *R_vec_true ) * R_ho_vec;
+  // The scalar FE spaces that define the product partitioning can be temporary. Own the offsets before they leave
+  // scope so rebuilding an LOR transfer cannot read partition data from a destroyed space.
+  transfer.get().CopyRowStarts();
+  transfer.get().CopyColStarts();
+  return transfer;
 }
 
 SubmeshParentTransferMat::SubmeshParentTransferMat( const mfem::ParFiniteElementSpace& submesh_fes,
@@ -241,7 +248,7 @@ SubmeshParentTransferMat::SubmeshParentTransferMat( const mfem::ParFiniteElement
 {
 }
 
-shared::ParSparseMat SubmeshParentTransferMat::Assemble() const
+shared::ParSparseMat SubmeshParentTransferMat::Assemble( shared::HyprePolicy policy ) const
 {
   // Build a pure injection matrix that maps submesh vdofs into the parent space.
   // Each submesh vdof contributes directly to exactly one parent vdof with a unit entry.
@@ -249,14 +256,15 @@ shared::ParSparseMat SubmeshParentTransferMat::Assemble() const
   mfem::Vector submesh_parent_data( submesh2parent_vdof_list_.Size() );
   submesh_parent_data = 1.0;
   return shared::ParSparseMat(
-      parent_fes_.GetComm(), submesh_fes_.GetVSize(), submesh_fes_.GlobalVSize(), parent_fes_.GlobalVSize(),
+      policy, parent_fes_.GetComm(), submesh_fes_.GetVSize(), submesh_fes_.GlobalVSize(), parent_fes_.GlobalVSize(),
       submesh_parent_I.data(), const_cast<HYPRE_BigInt*>( submesh2parent_vdof_list_.GetData() ),
       submesh_parent_data.GetData(), submesh_fes_.GetDofOffsets(), parent_fes_.GetDofOffsets() );
 }
 
 RedecompJacobianAssembler::RedecompJacobianAssembler( const redecomp::MatrixTransfer& transfer,
-                                                      std::vector<PackedPairJacobianContribs> contributions )
-    : transfer_( transfer ), contributions_( std::move( contributions ) )
+                                                      std::vector<PackedPairJacobianContribs> contributions,
+                                                      shared::HyprePolicy policy )
+    : transfer_( transfer ), contributions_( std::move( contributions ) ), policy_( policy )
 {
 }
 
@@ -274,15 +282,17 @@ shared::ParSparseMat RedecompJacobianAssembler::Assemble() const
     SLIC_ERROR_ROOT_IF( contrib.row_elem_map == nullptr || contrib.col_elem_map == nullptr,
                         "PackedPairJacobianContribs must provide row/col element maps for redecomp transfer." );
 
+    const Array1D<int, MemorySpace::Host> row_elem_map( *contrib.row_elem_map );
+    const Array1D<int, MemorySpace::Host> col_elem_map( *contrib.col_elem_map );
     const int current_offset = jacobian_data.size();
     row_redecomp_ids.reserve( row_redecomp_ids.size() + contrib.numEntries() );
     for ( auto id : contrib.row_elem_ids ) {
-      row_redecomp_ids.push_back( ( *contrib.row_elem_map )[static_cast<size_t>( id )] );
+      row_redecomp_ids.push_back( row_elem_map[static_cast<size_t>( id )] );
     }
 
     col_redecomp_ids.reserve( col_redecomp_ids.size() + contrib.numEntries() );
     for ( auto id : contrib.col_elem_ids ) {
-      col_redecomp_ids.push_back( ( *contrib.col_elem_map )[static_cast<size_t>( id )] );
+      col_redecomp_ids.push_back( col_elem_map[static_cast<size_t>( id )] );
     }
 
     if ( contrib.jacobian_data.size() > 0 ) {
@@ -297,7 +307,8 @@ shared::ParSparseMat RedecompJacobianAssembler::Assemble() const
     }
   }
 
-  return transfer_.TransferToParallel( row_redecomp_ids, col_redecomp_ids, jacobian_data, value_offsets, false );
+  return transfer_.TransferToParallel( row_redecomp_ids, col_redecomp_ids, jacobian_data, value_offsets, policy_,
+                                       false );
 }
 
 MfemJacobianTransfer::MfemJacobianTransfer( const MfemJacobianPath& row_path, const MfemJacobianPath& col_path )
@@ -309,6 +320,8 @@ MfemJacobianTransfer::MfemJacobianTransfer( const MfemJacobianPath& row_path, co
                       "MfemJacobianTransfer: col_path must provide non-null final_fes and surface_fes." );
   SLIC_ERROR_ROOT_IF( row_path_.ops.empty() || col_path_.ops.empty(),
                       "MfemJacobianTransfer: row/col operator chains must be non-empty." );
+  SLIC_ERROR_ROOT_IF( row_path_.policy != col_path_.policy,
+                      "MfemJacobianTransfer: row and column paths must use the same HYPRE policy." );
 }
 
 shared::ParSparseMat MfemJacobianTransfer::Assemble(
@@ -360,41 +373,52 @@ shared::ParSparseMat MfemJacobianTransfer::Assemble(
     if ( global_pairs == 0 ) {
       mfem::SparseMatrix empty_diag( row_surface_fes->GetVSize(), col_surface_fes->GetVSize() );
       empty_diag.Finalize();
-      return shared::ParSparseMat( row_surface_fes->GetComm(), row_surface_fes->GlobalVSize(),
+      return shared::ParSparseMat( row_path_.policy, row_surface_fes->GetComm(), row_surface_fes->GlobalVSize(),
                                    col_surface_fes->GlobalVSize(), row_surface_fes->GetDofOffsets(),
                                    col_surface_fes->GetDofOffsets(), std::move( empty_diag ) );
     }
 
     redecomp::MatrixTransfer transfer( *row_surface_fes, *col_surface_fes, *row_redecomp_fes, *col_redecomp_fes );
-    RedecompJacobianAssembler redecomp_to_surface( transfer, contributions );
+    RedecompJacobianAssembler redecomp_to_surface( transfer, contributions, row_path_.policy );
     return redecomp_to_surface.Assemble();
   }();
 
-  JacobianAssembler assembler( row_path_.ops, col_path_.ops );
+  JacobianAssembler assembler( row_path_.ops, col_path_.ops, row_path_.policy );
   return assembler.Assemble( std::move( surface_jacobian ) );
 }
 
 JacobianAssembler::JacobianAssembler( std::vector<shared::ParSparseMatView> row_transfer_ops,
-                                      std::vector<shared::ParSparseMatView> col_transfer_ops )
-    : row_transfer_ops_( std::move( row_transfer_ops ) ), col_transfer_ops_( std::move( col_transfer_ops ) )
+                                      std::vector<shared::ParSparseMatView> col_transfer_ops,
+                                      shared::HyprePolicy policy )
+    : row_transfer_ops_( std::move( row_transfer_ops ) ),
+      col_transfer_ops_( std::move( col_transfer_ops ) ),
+      policy_( policy )
 {
+  for ( const auto& transfer : row_transfer_ops_ ) {
+    SLIC_ERROR_ROOT_IF( transfer.policy() != policy_, "Row Jacobian transfer operator has the wrong HYPRE policy." );
+  }
+  for ( const auto& transfer : col_transfer_ops_ ) {
+    SLIC_ERROR_ROOT_IF( transfer.policy() != policy_, "Column Jacobian transfer operator has the wrong HYPRE policy." );
+  }
 }
 
 shared::ParSparseMat JacobianAssembler::Assemble( shared::ParSparseMat lor_or_submesh_jacobian ) const
 {
   // Apply column transfers on the right (reverse order) to build A * M_col.
   // Then apply row transfers on the left (reverse order, transposed) to build M_row^T * ( ... ).
+  SLIC_ERROR_ROOT_IF( lor_or_submesh_jacobian.policy() != policy_,
+                      "Surface Jacobian and retained transfer operators must use the same HYPRE policy." );
   shared::ParSparseMat assembled = std::move( lor_or_submesh_jacobian );
 
   for ( size_t i = col_transfer_ops_.size(); i-- > 0; ) {
-    shared::ParSparseMatView lhs( &assembled.get() );
+    shared::ParSparseMatView lhs( &assembled.get(), policy_ );
     assembled = lhs * col_transfer_ops_[i];
   }
 
   for ( size_t i = row_transfer_ops_.size(); i-- > 0; ) {
     auto op_t = row_transfer_ops_[i].transpose();
-    shared::ParSparseMatView lhs( &op_t.get() );
-    shared::ParSparseMatView rhs( &assembled.get() );
+    shared::ParSparseMatView lhs( &op_t.get(), policy_ );
+    shared::ParSparseMatView rhs( &assembled.get(), policy_ );
     assembled = lhs * rhs;
   }
 
@@ -978,8 +1002,15 @@ void MfemMeshData::SetLORFactor( int lor_factor )
   lor_mesh_ = std::make_unique<mfem::ParMesh>(
       mfem::ParMesh::MakeRefined( submesh_, lor_factor, mfem::BasisType::ClosedUniform ) );
   lor_mesh_->EnsureNodes();
+  const bool can_reuse_transfer = cached_lor_transfer_mat_ && cached_lor_factor_ == lor_factor;
   submesh_lor_xfer_ = std::make_unique<SubmeshLORTransfer>( *submesh_xfer_gridfn_.ParFESpace(), *lor_mesh_, use_device_,
-                                                            retains_lor_jacobian_transfer_ );
+                                                            retains_lor_jacobian_transfer_ && !can_reuse_transfer );
+  if ( can_reuse_transfer ) {
+    submesh_lor_xfer_->transfer_mat_ = std::move( cached_lor_transfer_mat_ );
+  } else {
+    cached_lor_transfer_mat_.reset();
+  }
+  cached_lor_factor_ = 0;
 }
 
 void MfemMeshData::SetLORFieldTransferEnabled( bool enabled )
@@ -1001,6 +1032,10 @@ void MfemMeshData::SetLORFieldTransferEnabled( bool enabled )
 
   transfers_fields_through_lor_ = enabled;
   if ( !enabled ) {
+    if ( submesh_lor_xfer_ && submesh_lor_xfer_->transfer_mat_ ) {
+      cached_lor_transfer_mat_ = std::move( submesh_lor_xfer_->transfer_mat_ );
+      cached_lor_factor_ = lor_factor_;
+    }
     submesh_lor_xfer_.reset();
     lor_mesh_.reset();
     return;
@@ -1391,7 +1426,8 @@ MfemJacobianData::MfemJacobianData( const MfemMeshData& parent_data, const MfemS
   }
 }
 
-MfemJacobianData::MfemJacobianData( const MfemMeshData& parent_data ) : parent_data_{ parent_data }
+MfemJacobianData::MfemJacobianData( const MfemMeshData& parent_data )
+    : parent_data_{ parent_data }, policy_{ shared::HyprePolicy::fromExecutionMode( parent_data.GetExecutionMode() ) }
 {
   mfem::Array<int> vdof_list_int;
 
@@ -1408,11 +1444,13 @@ MfemJacobianData::MfemJacobianData( const MfemMeshData& parent_data ) : parent_d
 
 void MfemJacobianData::UpdateJacobianXfer()
 {
-  update_data_ = std::make_unique<UpdateData>( parent_data_, submesh_data_, submesh2parent_vdof_list_ );
+  update_data_ = std::make_unique<UpdateData>( parent_data_, submesh_data_, submesh2parent_vdof_list_, policy_ );
 }
 
 MfemJacobianData::UpdateData::UpdateData( const MfemMeshData& parent_data, const MfemSubmeshData* dual_data,
-                                          const mfem::Array<HYPRE_BigInt>& submesh2parent_vdof_list )
+                                          const mfem::Array<HYPRE_BigInt>& submesh2parent_vdof_list,
+                                          shared::HyprePolicy policy )
+    : parent_path_( policy ), submesh_path_( policy )
 {
   // Build cached pathways that map final true dofs into the selected surface DOF layouts.
   // Here, "surface" refers to the parent FE spaces of the redecomp FE spaces used during redecomp transfer.
@@ -1422,15 +1460,17 @@ MfemJacobianData::UpdateData::UpdateData( const MfemMeshData& parent_data, const
   parent_path_.final_fes = parent_data.GetParentCoords().ParFESpace();
   parent_path_.owned_ops.clear();
   parent_path_.ops.clear();
-  parent_path_.ops.emplace_back( parent_path_.final_fes->Dof_TrueDof_Matrix() );
+  parent_path_.owned_ops.push_back( std::make_unique<shared::ParSparseMat>(
+      CloneMfemMatrix( parent_path_.final_fes->Dof_TrueDof_Matrix(), policy ) ) );
+  parent_path_.ops.emplace_back( &parent_path_.owned_ops.back()->get(), policy );
 
   // Always include the parent->submesh restriction (primary variables live on the boundary submesh).
   {
     SubmeshParentTransferMat submesh_parent_xfer(
         parent_data.GetSubmeshFESpace(), *parent_data.GetParentCoords().ParFESpace(), submesh2parent_vdof_list );
-    auto submesh_parent_mat = submesh_parent_xfer.Assemble();
+    auto submesh_parent_mat = submesh_parent_xfer.Assemble( policy );
     parent_path_.owned_ops.push_back( std::make_unique<shared::ParSparseMat>( std::move( submesh_parent_mat ) ) );
-    parent_path_.ops.emplace_back( &parent_path_.owned_ops.back()->get() );
+    parent_path_.ops.emplace_back( &parent_path_.owned_ops.back()->get(), policy );
   }
 
   if ( parent_data.GetLORMesh() ) {
@@ -1438,12 +1478,11 @@ MfemJacobianData::UpdateData::UpdateData( const MfemMeshData& parent_data, const
     const auto* lor_xfer = parent_data.GetSubmeshLORTransfer();
     SLIC_ERROR_ROOT_IF( lor_xfer == nullptr || lor_xfer->GetTransferMatrix() == nullptr,
                         "Missing SubmeshLORTransfer matrix for primary LOR Jacobian pathway." );
-    auto ho_to_lor_mat = std::make_unique<shared::ParSparseMat>(
-        std::make_unique<mfem::HypreParMatrix>( lor_xfer->GetTransferMatrix()->get() ) );
+    auto ho_to_lor_mat = std::make_unique<shared::ParSparseMat>( lor_xfer->GetTransferMatrix()->cloneTo( policy ) );
     ho_to_lor_mat->get().CopyRowStarts();
     ho_to_lor_mat->get().CopyColStarts();
     parent_path_.owned_ops.push_back( std::move( ho_to_lor_mat ) );
-    parent_path_.ops.emplace_back( &parent_path_.owned_ops.back()->get() );
+    parent_path_.ops.emplace_back( &parent_path_.owned_ops.back()->get(), policy );
   } else {
     parent_path_.surface_fes = &parent_data.GetSubmeshFESpace();
   }
@@ -1453,19 +1492,20 @@ MfemJacobianData::UpdateData::UpdateData( const MfemMeshData& parent_data, const
     submesh_path_.final_fes = &submesh_data.GetSubmeshFESpace();
     submesh_path_.owned_ops.clear();
     submesh_path_.ops.clear();
-    submesh_path_.ops.emplace_back( submesh_path_.final_fes->Dof_TrueDof_Matrix() );
+    submesh_path_.owned_ops.push_back( std::make_unique<shared::ParSparseMat>(
+        CloneMfemMatrix( submesh_path_.final_fes->Dof_TrueDof_Matrix(), policy ) ) );
+    submesh_path_.ops.emplace_back( &submesh_path_.owned_ops.back()->get(), policy );
 
     if ( parent_data.GetLORMesh() ) {
       submesh_path_.surface_fes = submesh_data.GetLORMeshFESpace();
       const auto* lor_xfer = submesh_data.GetSubmeshLORTransfer();
       SLIC_ERROR_ROOT_IF( lor_xfer == nullptr || lor_xfer->GetTransferMatrix() == nullptr,
                           "Missing SubmeshLORTransfer matrix for dual LOR Jacobian pathway." );
-      auto ho_to_lor_mat = std::make_unique<shared::ParSparseMat>(
-          std::make_unique<mfem::HypreParMatrix>( lor_xfer->GetTransferMatrix()->get() ) );
+      auto ho_to_lor_mat = std::make_unique<shared::ParSparseMat>( lor_xfer->GetTransferMatrix()->cloneTo( policy ) );
       ho_to_lor_mat->get().CopyRowStarts();
       ho_to_lor_mat->get().CopyColStarts();
       submesh_path_.owned_ops.push_back( std::move( ho_to_lor_mat ) );
-      submesh_path_.ops.emplace_back( &submesh_path_.owned_ops.back()->get() );
+      submesh_path_.ops.emplace_back( &submesh_path_.owned_ops.back()->get(), policy );
     } else {
       submesh_path_.surface_fes = &submesh_data.GetSubmeshFESpace();
     }

@@ -41,25 +41,30 @@ MfemVectorAssembler::MfemVectorAssembler( MfemVectorSpace space, std::vector<Mfe
 shared::ParVector MfemVectorAssembler::assemble( ExecutionMode execution_mode ) const
 {
   const bool use_device = isOnDevice( execution_mode );
-  const auto memory_space = use_device ? shared::ParVectorMemory::Device : shared::ParVectorMemory::Host;
+  auto memory_space = MemorySpace::Host;
+#ifdef TRIBOL_USE_UMPIRE
+  if ( use_device ) {
+    memory_space = MemorySpace::Device;
+  }
+#endif
+  const shared::HyprePolicy policy( memory_space, execution_mode );
   auto* final_fes = const_cast<mfem::ParFiniteElementSpace*>( &space_.final_fes );
-  shared::ParVector result( memory_space, final_fes );
+  shared::ParVector result( policy, final_fes );
   result.fill( 0.0 );
   mfem::Vector local;
   local.UseDevice( use_device );
   local.SetSize( final_fes->GetVSize() );
   local = 0.0;
   space_.transfer( redecomp_values_, local );
-  if ( use_device ) {
-    shared::detail::HypreMemoryLocationGuard memory_guard( shared::ParVectorMemory::Device );
-    final_fes->GetProlongationMatrix()->MultTranspose( local, result.get() );
+  auto* mfem_prolongation = final_fes->Dof_TrueDof_Matrix();
+  const auto source_policy = shared::ParSparseMatView::policyOf( *mfem_prolongation );
+  if ( source_policy.memorySpace() == policy.memorySpace() ) {
+    shared::ParSparseMatView source( mfem_prolongation, policy );
+    source.multTranspose( local, result.get() );
   } else {
-    // A GPU-enabled MFEM build still selects its device conforming operator for a sequential Tribol formulation. Use
-    // the concrete HYPRE matrix so host execution updates the host-backed result.
-    shared::detail::HypreMemoryLocationGuard memory_guard( shared::ParVectorMemory::Host );
-    auto* prolongation = final_fes->Dof_TrueDof_Matrix();
-    prolongation->HostRead();
-    prolongation->MultTranspose( local, result.get() );
+    shared::ParSparseMatView source( mfem_prolongation, source_policy );
+    auto owned_prolongation = source.cloneTo( policy );
+    owned_prolongation.multTranspose( local, result.get() );
   }
   return result;
 }

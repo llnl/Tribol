@@ -20,6 +20,7 @@
 #include "shared/math/ParSparseMat.hpp"
 #include "shared/mesh/MeshBuilder.hpp"
 #include "redecomp/redecomp.hpp"
+#include "ScopedHypreSettings.hpp"
 
 #include "tribol/config.hpp"
 #include "tribol/common/BasicTypes.hpp"
@@ -28,6 +29,17 @@
 #include "tribol/interface/mfem_tribol.hpp"
 #include "tribol/mesh/CouplingScheme.hpp"
 #include "tribol/mesh/MfemData.hpp"
+
+namespace {
+
+shared::ParSparseMat ParallelAssemble( mfem::ParBilinearForm& form )
+{
+  auto assembled = std::unique_ptr<mfem::HypreParMatrix>( form.ParallelAssemble() );
+  const auto source_policy = shared::ParSparseMatView::policyOf( *assembled );
+  return shared::ParSparseMat( source_policy, std::move( assembled ) );
+}
+
+}  // namespace
 
 /**
  * @brief Contact patch test using ENERGY_MORTAR with zero initial gap
@@ -171,7 +183,7 @@ class MfemMortarEnergyPatchTest
     a.AddDomainIntegrator( new mfem::ElasticityIntegrator( lambda_coeff, mu_coeff ) );
     a.Assemble();
     a.Finalize();
-    shared::ParSparseMat A_elastic( a.ParallelAssemble() );
+    shared::ParSparseMat A_elastic = ParallelAssemble( a );
 
     // Visit Output
     mfem::VisItDataCollection visit_dc( "energy_patch_test", &mesh );
@@ -191,6 +203,13 @@ class MfemMortarEnergyPatchTest
                                         tribol::FRICTIONLESS, tribol::PENALTY, binning_method );
     tribol::setEnforcementLocation( cs_id, enforcement_location );
     tribol::setMfemKinematicConstantPenalty( cs_id, 100.0, 100.0 );
+    auto* coupling_scheme = tribol::CouplingSchemeManager::getInstance().findData( cs_id );
+    ASSERT_NE( coupling_scheme, nullptr );
+    const auto algebra_policy =
+        shared::HyprePolicy::fromExecutionMode( coupling_scheme->getMfemMeshData()->GetExecutionMode() );
+    if ( A_elastic.policy() != algebra_policy ) {
+      A_elastic = A_elastic.cloneTo( algebra_policy );
+    }
 
     mfem::Vector X( par_fe_space.GetTrueVSize() );
     X = 0.0;
@@ -247,18 +266,17 @@ class MfemMortarEnergyPatchTest
 
       auto A_cont_ptr = tribol::getMfemDfDx( cs_id );
       ASSERT_TRUE( A_cont_ptr != nullptr );
-      shared::ParSparseMat A_cont( std::move( A_cont_ptr ) );
+      shared::ParSparseMat A_cont( algebra_policy, std::move( A_cont_ptr ) );
 
       auto f_contact = tribol::getMfemContactResidual( cs_id );
       f_contact.Neg();
 
       // Inhomogeneous Dirichlet: rhs = f_contact - K * u_prescribed
-      // Form A_total on host; mfem::Add may dispatch through Hypre device paths in HIP builds.
-      shared::ParSparseMat A_total =
-          shared::ParSparseMatView( &A_elastic.get() ) + shared::ParSparseMatView( &A_cont.get() );
+      shared::ParSparseMat A_total = shared::ParSparseMatView( &A_elastic.get(), algebra_policy ) +
+                                     shared::ParSparseMatView( &A_cont.get(), algebra_policy );
 
       mfem::Vector rhs( par_fe_space.GetTrueVSize() );
-      A_total.get().Mult( X_prescribed, rhs );
+      A_total.mult( X_prescribed, rhs );
       rhs.Neg();
       rhs += f_contact;
 
@@ -270,6 +288,9 @@ class MfemMortarEnergyPatchTest
 
       mfem::Vector X_free( par_fe_space.GetTrueVSize() );
       X_free = 0.0;
+
+      // The solver accesses the raw MFEM matrix, so its HYPRE settings must match the Tribol-owned matrix policy.
+      test_utils::ScopedHypreSettings solver_policy( A_total.policy() );
 
       // Preconditioner: BoomerAMG on CPU builds; use MFEM's built-in diagonal/Jacobi smoother on GPU builds where
       // BoomerAMG may assert/crash with GPU-enabled Hypre.
