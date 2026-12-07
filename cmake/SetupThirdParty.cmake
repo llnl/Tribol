@@ -59,6 +59,9 @@ if (UMPIRE_DIR)
 
   set(umpire_DIR ${UMPIRE_DIR})
   find_dependency(umpire REQUIRED PATHS "${UMPIRE_DIR}")
+  if(TARGET umpire AND NOT TARGET umpire::umpire)
+    add_library(umpire::umpire ALIAS umpire)
+  endif()
 
   set(TRIBOL_USE_UMPIRE TRUE)
 else()
