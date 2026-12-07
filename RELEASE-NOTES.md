@@ -16,6 +16,7 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
 - Added `SubdividedPairQuadratureRuleGenerator`, which uniformly subdivides parent-edge parametric domains, applies a
   configurable linear pair rule to each subelement pair, and maps accepted quadrature points back to the parent
   elements.
+- Added Tribol documentation readthedocs page
 
 ### Fixed
 
