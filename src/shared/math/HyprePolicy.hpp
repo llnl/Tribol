@@ -183,14 +183,14 @@ class HyprePolicy {
 
  private:
   /** @brief Temporarily activate one policy for wrapper-owned HYPRE operations. */
-  class Activation {
+  class ScopedActivation {
    public:
     /**
      * @brief Select one concrete policy until this activation is destroyed.
      * @param policy Storage and execution choices for one wrapper operation.
      */
-    explicit Activation( const HyprePolicy& policy )
-        : Activation( policy.hypreMemoryLocation(), policy.hypreExecutionPolicy() )
+    explicit ScopedActivation( const HyprePolicy& policy )
+        : ScopedActivation( policy.hypreMemoryLocation(), policy.hypreExecutionPolicy() )
     {
     }
 
@@ -199,7 +199,7 @@ class HyprePolicy {
      * @param memory_location Actual memory location stored by the HYPRE object.
      * @param execution_policy Execution policy compatible with memory_location.
      */
-    Activation( HYPRE_MemoryLocation memory_location, HYPRE_ExecutionPolicy execution_policy )
+    ScopedActivation( HYPRE_MemoryLocation memory_location, HYPRE_ExecutionPolicy execution_policy )
     {
       HYPRE_GetMemoryLocation( &previous_memory_location_ );
       HYPRE_GetExecutionPolicy( &previous_execution_policy_ );
@@ -208,14 +208,14 @@ class HyprePolicy {
     }
 
     /** @brief Restore the HYPRE settings that were active before construction. */
-    ~Activation()
+    ~ScopedActivation()
     {
       HYPRE_SetExecutionPolicy( previous_execution_policy_ );
       HYPRE_SetMemoryLocation( previous_memory_location_ );
     }
 
-    Activation( const Activation& ) = delete;
-    Activation& operator=( const Activation& ) = delete;
+    ScopedActivation( const ScopedActivation& ) = delete;
+    ScopedActivation& operator=( const ScopedActivation& ) = delete;
 
    private:
     HYPRE_MemoryLocation previous_memory_location_{};

@@ -203,7 +203,7 @@ class ParVector : public ParVectorView {
   template <typename... Args>
   ParVector( HyprePolicy policy, Args&&... args ) : ParVectorView( nullptr, policy ), owned_vec_( nullptr )
   {
-    HyprePolicy::Activation scoped_policy( policy );
+    HyprePolicy::ScopedActivation scoped_policy( policy );
     owned_vec_ = std::make_unique<mfem::HypreParVector>( std::forward<Args>( args )... );
     owned_vec_->UseDevice( policy.memorySpace() == MemorySpace::Device );
     vec_ = owned_vec_.get();

@@ -228,7 +228,7 @@ class ParSparseMatView {
   template <typename Function>
   static auto invokeHypreMethod( const HyprePolicy& policy, Function&& function )
   {
-    HyprePolicy::Activation scoped_policy( policy );
+    HyprePolicy::ScopedActivation scoped_policy( policy );
     if constexpr ( std::is_same_v<decltype( function() ), void> ) {
       function();
     } else {

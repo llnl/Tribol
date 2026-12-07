@@ -62,7 +62,7 @@ void ParSparseMatView::validateMatchingPolicy( const ParVectorView& vector ) con
 
 void ParSparseMatView::normalizeHostMatrixOwnership( mfem::HypreParMatrix* mat )
 {
-  HyprePolicy::Activation scoped_policy( HyprePolicy::hostSequential() );
+  HyprePolicy::ScopedActivation scoped_policy( HyprePolicy::hostSequential() );
   mat->HostReadWrite();
   auto* hypre_mat = static_cast<hypre_ParCSRMatrix*>( *mat );
   if ( hypre_mat == nullptr ) {
@@ -164,14 +164,14 @@ ParSparseMat ParSparseMatView::square() const { return *this * *this; }
 ParSparseMat ParSparseMatView::cloneTo( HyprePolicy policy ) const
 {
   validatePolicy();
-  HyprePolicy::Activation scoped_policy( HyprePolicy::hostSequential() );
+  HyprePolicy::ScopedActivation scoped_policy( HyprePolicy::hostSequential() );
   auto* source = static_cast<hypre_ParCSRMatrix*>( *mat_ );
   auto* copy = hypre_ParCSRMatrixClone_v2( source, true, HYPRE_MEMORY_HOST );
   ParSparseMat result( HyprePolicy::hostSequential(), createHypreParMatrix( HyprePolicy::hostSequential(), [&]() {
                          return new mfem::HypreParMatrix( copy );
                        } ) );
   if ( policy.memorySpace() == MemorySpace::Device ) {
-    HyprePolicy::Activation device_policy( policy );
+    HyprePolicy::ScopedActivation device_policy( policy );
     result.get().HypreRead();
   }
   result.policy_ = policy;
@@ -252,7 +252,7 @@ ParSparseMat::~ParSparseMat()
 {
   if ( owned_mat_ ) {
     const auto memory_location = getMemoryLocation( owned_mat_.get() );
-    HyprePolicy::Activation scoped_policy( memory_location, ExecutionPolicyFor( memory_location ) );
+    HyprePolicy::ScopedActivation scoped_policy( memory_location, ExecutionPolicyFor( memory_location ) );
     owned_mat_.reset();
     mat_ = nullptr;
   }
@@ -323,7 +323,7 @@ ParSparseMat& ParSparseMat::operator=( ParSparseMat&& other ) noexcept
   if ( this != &other ) {
     if ( owned_mat_ ) {
       const auto memory_location = getMemoryLocation( owned_mat_.get() );
-      HyprePolicy::Activation scoped_policy( memory_location, ExecutionPolicyFor( memory_location ) );
+      HyprePolicy::ScopedActivation scoped_policy( memory_location, ExecutionPolicyFor( memory_location ) );
       owned_mat_.reset();
     }
     owned_mat_ = std::move( other.owned_mat_ );
