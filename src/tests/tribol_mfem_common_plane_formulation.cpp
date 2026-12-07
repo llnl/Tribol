@@ -35,13 +35,13 @@ constexpr int one_point_polynomial_order = EdgeQuadratureRuleGenerator<1>::polyn
 constexpr int two_point_polynomial_order = EdgeQuadratureRuleGenerator<2>::polynomial_order;
 constexpr int three_point_polynomial_order = EdgeQuadratureRuleGenerator<3>::polynomial_order;
 
+#ifdef TRIBOL_USE_ENZYME
 /** @brief Apply a Jacobian under the policy matching its current HYPRE storage. */
 void ApplyMatrix( const mfem::HypreParMatrix& matrix, const mfem::Vector& input, mfem::Vector& output )
 {
   shared::ParSparseMatView( const_cast<mfem::HypreParMatrix&>( matrix ) ).mult( input, output );
 }
 
-#ifdef TRIBOL_USE_ENZYME
 /**
  * @brief Check whether a factory result contains the requested Common Plane Gauss rule.
  * @tparam NumPoints Number of Gauss points in the expected concrete formulation.
