@@ -22,7 +22,20 @@ HYPRE_ExecutionPolicy ExecutionPolicyFor( HYPRE_MemoryLocation memory_location )
   return memory_location == HYPRE_MEMORY_HOST ? HYPRE_EXEC_HOST : HYPRE_EXEC_DEVICE;
 }
 
+mfem::HypreParMatrix& RequireMatrix( mfem::HypreParMatrix* matrix )
+{
+  SLIC_ERROR_IF( matrix == nullptr, "Cannot wrap a null MFEM HYPRE matrix." );
+  return *matrix;
+}
+
 }  // namespace
+
+ParSparseMatView::ParSparseMatView( mfem::HypreParMatrix& matrix ) : ParSparseMatView( &matrix, policyOf( matrix ) ) {}
+
+ParSparseMatView::ParSparseMatView( mfem::HypreParMatrix& matrix, ExecutionMode execution_mode )
+    : ParSparseMatView( &matrix, HyprePolicy( policyOf( matrix ).memorySpace(), execution_mode ) )
+{
+}
 
 ParSparseMatView::ParSparseMatView( mfem::HypreParMatrix* mat, HyprePolicy policy ) : mat_( mat ), policy_( policy )
 {
@@ -128,8 +141,9 @@ ParSparseMat ParSparseMatView::operator*( RealT scalar ) const { return add( sca
 ParSparseMat operator*( const ParSparseMatView& lhs, const ParSparseMatView& rhs )
 {
   lhs.validateMatchingPolicy( rhs );
-  return ParSparseMat( lhs.policy_, ParSparseMatView::createHypreParMatrix(
-                                        lhs.policy_, [&]() { return mfem::ParMult( lhs.mat_, rhs.mat_, true ); } ) );
+  return ParSparseMat( ParSparseMatView::createHypreParMatrix(
+                           lhs.policy_, [&]() { return mfem::ParMult( lhs.mat_, rhs.mat_, true ); } ),
+                       lhs.executionMode() );
 }
 
 ParVector ParSparseMatView::operator*( const ParVectorView& vector ) const
@@ -146,7 +160,7 @@ ParVector operator*( const ParVectorView& vector, const ParSparseMatView& mat )
 {
   mat.validateMatchingPolicy( vector );
   return ParSparseMatView::invokeHypreMethod( mat.policy_, [&]() {
-    ParVector result( mat.policy_, new mfem::HypreParVector( *mat.mat_, 0 ) );
+    ParVector result( new mfem::HypreParVector( *mat.mat_, 0 ), mat.executionMode() );
     mat.mat_->MultTranspose( static_cast<const mfem::Vector&>( vector.get() ),
                              static_cast<mfem::Vector&>( result.get() ) );
     return result;
@@ -256,6 +270,23 @@ ParSparseMat::~ParSparseMat()
     owned_mat_.reset();
     mat_ = nullptr;
   }
+}
+
+ParSparseMat::ParSparseMat( mfem::HypreParMatrix* mat ) : ParSparseMatView( RequireMatrix( mat ) ), owned_mat_( mat ) {}
+
+ParSparseMat::ParSparseMat( mfem::HypreParMatrix* mat, ExecutionMode execution_mode )
+    : ParSparseMatView( RequireMatrix( mat ), execution_mode ), owned_mat_( mat )
+{
+}
+
+ParSparseMat::ParSparseMat( std::unique_ptr<mfem::HypreParMatrix> mat )
+    : ParSparseMatView( RequireMatrix( mat.get() ) ), owned_mat_( std::move( mat ) )
+{
+}
+
+ParSparseMat::ParSparseMat( std::unique_ptr<mfem::HypreParMatrix> mat, ExecutionMode execution_mode )
+    : ParSparseMatView( RequireMatrix( mat.get() ), execution_mode ), owned_mat_( std::move( mat ) )
+{
 }
 
 ParSparseMat::ParSparseMat( HyprePolicy policy, mfem::HypreParMatrix* mat )

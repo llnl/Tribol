@@ -107,13 +107,13 @@ TEST_F( ParSparseMatTest, Construction )
   // 1. From mfem::HypreParMatrix*
   mfem::HypreParMatrix* m1 =
       shared::ParSparseMat::diagonalMatrix( HostPolicy(), MPI_COMM_WORLD, size, row_starts_array, 1.0 ).release();
-  shared::ParSparseMat psm1( HostPolicy(), m1 );
+  shared::ParSparseMat psm1( m1 );
   EXPECT_EQ( psm1.height(), local_size );
 
   // 2. From unique_ptr
   auto m2 = std::unique_ptr<mfem::HypreParMatrix>(
       shared::ParSparseMat::diagonalMatrix( HostPolicy(), MPI_COMM_WORLD, size, row_starts_array, 2.0 ).release() );
-  shared::ParSparseMat psm2( HostPolicy(), std::move( m2 ) );
+  shared::ParSparseMat psm2( std::move( m2 ) );
   EXPECT_EQ( psm2.height(), local_size );
 
   // 3. From SparseMatrix rvalue
@@ -186,7 +186,7 @@ TEST_F( ParSparseMatTest, RejectsWrongDeclaredPolicy )
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, global_size );
   auto host_matrix = shared::ParSparseMat::diagonalMatrix( HostPolicy(), MPI_COMM_WORLD, global_size, row_starts, 1.0 );
 
-  EXPECT_SLIC_ERROR( shared::ParSparseMatView( &host_matrix.get(), DevicePolicy() ) );
+  EXPECT_SLIC_ERROR( shared::ParSparseMatView( host_matrix.get(), DevicePolicy().executionMode() ) );
 }
 #endif
 
@@ -236,9 +236,14 @@ TEST_F( ParSparseMatTest, View )
   shared::ParSparseMat A = shared::ParSparseMat::diagonalMatrix( HostPolicy(), MPI_COMM_WORLD, 10, row_starts, 2.0 );
 
   // Construct View
-  shared::ParSparseMatView view( &A.get(), HostPolicy() );
+  shared::ParSparseMatView view( A.get() );
 
   EXPECT_EQ( view.height(), A.height() );
+  EXPECT_EQ( view.policy(), HostPolicy() );
+#ifdef TRIBOL_USE_OPENMP
+  shared::ParSparseMatView openmp_view( A.get(), shared::ExecutionMode::OpenMP );
+  EXPECT_EQ( openmp_view.executionMode(), shared::ExecutionMode::OpenMP );
+#endif
 
   // Operate on View
   shared::ParSparseMat B = view * 2.0;
@@ -367,7 +372,11 @@ TEST_F( ParSparseMatTest, DeviceAlgebraUsesExplicitClones )
   auto raw_mult = ParMultWithMemoryLocation( A, B, HYPRE_MEMORY_DEVICE );
   ASSERT_NE( raw_mult, nullptr );
 
-  shared::ParSparseMat external_result( DevicePolicy(), std::move( raw_mult ) );
+  shared::ParSparseMatView device_view( A.get() );
+  EXPECT_EQ( device_view.policy(), DevicePolicy() );
+
+  shared::ParSparseMat external_result( std::move( raw_mult ) );
+  EXPECT_EQ( external_result.policy(), DevicePolicy() );
   shared::ParVector x( DevicePolicy(), external_result.get(), 0 );
   x.fill( 1.0 );
 
@@ -413,7 +422,7 @@ TEST_F( ParSparseMatTest, MatVecMult )
   mfem::HypreParVector x_hypre( A.get(), 1 );
   HYPRE_SetMemoryLocation( old_hypre_mem_location );
   x_hypre = 1.0;
-  shared::ParVectorView x( &x_hypre, HostPolicy() );
+  shared::ParVectorView x( x_hypre, HostPolicy().executionMode() );
 
   // y = A * x
   shared::ParVector y = A * x;

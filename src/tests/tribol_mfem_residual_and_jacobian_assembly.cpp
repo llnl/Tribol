@@ -34,8 +34,7 @@ constexpr RealT assembly_tolerance = 1.0e-10;  ///< Roundoff allowance for MPI s
 
 void ApplyMatrix( const mfem::HypreParMatrix& matrix, const mfem::Vector& input, mfem::Vector& output )
 {
-  const auto policy = shared::ParSparseMatView::policyOf( matrix );
-  shared::ParSparseMatView( const_cast<mfem::HypreParMatrix*>( &matrix ), policy ).mult( input, output );
+  shared::ParSparseMatView( const_cast<mfem::HypreParMatrix&>( matrix ) ).mult( input, output );
 }
 
 /**

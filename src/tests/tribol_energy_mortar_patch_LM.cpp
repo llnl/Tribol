@@ -37,8 +37,7 @@ namespace {
 shared::ParSparseMat ParallelAssemble( mfem::ParBilinearForm& form )
 {
   auto assembled = std::unique_ptr<mfem::HypreParMatrix>( form.ParallelAssemble() );
-  const auto source_policy = shared::ParSparseMatView::policyOf( *assembled );
-  return shared::ParSparseMat( source_policy, std::move( assembled ) );
+  return shared::ParSparseMat( std::move( assembled ) );
 }
 
 }  // namespace
@@ -301,16 +300,17 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         // NOTE: H may be null on the first Newton iteration when lambda = 0
         std::optional<shared::ParSparseMat> H;
         if ( H_ptr ) {
-          H.emplace( algebra_policy, std::move( H_ptr ) );
+          H.emplace( std::move( H_ptr ), algebra_policy.executionMode() );
         }
 
-        shared::ParSparseMat J_uu = ( H && H->get().NumRows() > 0 )
-                                        ? ( shared::ParSparseMatView( &K_elastic.get(), algebra_policy ) +
-                                            shared::ParSparseMatView( &H->get(), algebra_policy ) )
-                                        : ( shared::ParSparseMatView( &K_elastic.get(), algebra_policy ) * 1.0 );
+        shared::ParSparseMat J_uu =
+            ( H && H->get().NumRows() > 0 )
+                ? ( shared::ParSparseMatView( K_elastic.get(), algebra_policy.executionMode() ) +
+                    shared::ParSparseMatView( H->get(), algebra_policy.executionMode() ) )
+                : ( shared::ParSparseMatView( K_elastic.get(), algebra_policy.executionMode() ) * 1.0 );
 
         // G^T for the (0,1) block
-        shared::ParSparseMat G_T( algebra_policy, std::move( G_T_ptr ) );
+        shared::ParSparseMat G_T( std::move( G_T_ptr ), algebra_policy.executionMode() );
 
         // ---- Apply essential BCs ----
         // Zero out essential DOF rows/cols in J_uu

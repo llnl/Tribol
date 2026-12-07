@@ -32,7 +32,7 @@ ProlongationOperand PrepareProlongation( mfem::HypreParMatrix* matrix, shared::H
   if ( source_policy.memorySpace() == operation_policy.memorySpace() ) {
     return { nullptr, matrix };
   }
-  shared::ParSparseMatView source( matrix, source_policy );
+  shared::ParSparseMatView source( *matrix );
   auto owned = std::make_unique<shared::ParSparseMat>( source.cloneTo( operation_policy ) );
   auto* owned_matrix = &owned->get();
   return { std::move( owned ), owned_matrix };
@@ -59,8 +59,8 @@ shared::ParSparseMat AssembleTrueMatrix( shared::ParSparseMat matrix, mfem::Hypr
   const auto operation_policy = SelectAssemblyPolicy( test_policy, trial_policy, destination_policy );
   auto test_operand = PrepareProlongation( test_prolongation, test_policy, operation_policy );
   auto trial_operand = PrepareProlongation( trial_prolongation, trial_policy, operation_policy );
-  shared::ParSparseMatView test_view( test_operand.matrix, operation_policy );
-  shared::ParSparseMatView trial_view( trial_operand.matrix, operation_policy );
+  shared::ParSparseMatView test_view( *test_operand.matrix, operation_policy.executionMode() );
+  shared::ParSparseMatView trial_view( *trial_operand.matrix, operation_policy.executionMode() );
   auto result = shared::ParSparseMat::rap( test_view, matrix, trial_view );
   if ( result.policy() == destination_policy ) {
     return result;

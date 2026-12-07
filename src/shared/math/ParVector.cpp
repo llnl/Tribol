@@ -24,7 +24,20 @@ HYPRE_MemoryLocation GetVectorMemoryLocation( const mfem::HypreParVector* vec )
   return hypre_ParVectorMemoryLocation( hypre_vec );
 }
 
+mfem::HypreParVector& RequireVector( mfem::HypreParVector* vector )
+{
+  SLIC_ERROR_IF( vector == nullptr, "Cannot wrap a null MFEM HYPRE vector." );
+  return *vector;
+}
+
 }  // namespace
+
+ParVectorView::ParVectorView( mfem::HypreParVector& vector ) : ParVectorView( &vector, policyOf( vector ) ) {}
+
+ParVectorView::ParVectorView( mfem::HypreParVector& vector, ExecutionMode execution_mode )
+    : ParVectorView( &vector, HyprePolicy( policyOf( vector ).memorySpace(), execution_mode ) )
+{
+}
 
 ParVectorView::ParVectorView( mfem::HypreParVector* vec, HyprePolicy policy ) : vec_( vec ), policy_( policy )
 {
@@ -83,6 +96,23 @@ ParVector::~ParVector()
   }
 }
 
+ParVector::ParVector( mfem::HypreParVector* vec ) : ParVectorView( RequireVector( vec ) ), owned_vec_( vec ) {}
+
+ParVector::ParVector( mfem::HypreParVector* vec, ExecutionMode execution_mode )
+    : ParVectorView( RequireVector( vec ), execution_mode ), owned_vec_( vec )
+{
+}
+
+ParVector::ParVector( std::unique_ptr<mfem::HypreParVector> vec )
+    : ParVectorView( RequireVector( vec.get() ) ), owned_vec_( std::move( vec ) )
+{
+}
+
+ParVector::ParVector( std::unique_ptr<mfem::HypreParVector> vec, ExecutionMode execution_mode )
+    : ParVectorView( RequireVector( vec.get() ), execution_mode ), owned_vec_( std::move( vec ) )
+{
+}
+
 ParVector::ParVector( HyprePolicy policy, mfem::HypreParVector* vec ) : ParVectorView( vec, policy ), owned_vec_( vec )
 {
 }
@@ -97,7 +127,7 @@ ParVector::ParVector( HyprePolicy policy, const mfem::HypreParVector& vec ) : Pa
   const auto source_policy = ParVectorView::policyOf( vec );
   HyprePolicy::ScopedActivation source_activation( source_policy );
   vec.HypreRead();
-  ParVectorView source( const_cast<mfem::HypreParVector*>( &vec ), source_policy );
+  ParVectorView source( const_cast<mfem::HypreParVector&>( vec ), source_policy.executionMode() );
   *this = source.cloneTo( policy );
 }
 

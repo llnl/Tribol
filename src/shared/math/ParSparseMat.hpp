@@ -25,18 +25,28 @@ namespace shared {
 class ParSparseMat;
 
 /**
- * @brief Non-owning parallel sparse-matrix access with an explicit HYPRE policy.
+ * @brief Non-owning parallel sparse-matrix access using its detected residency and selected execution mode.
  *
  * Borrowing never moves matrix data. Algebra validates both operands and never migrates either one implicitly.
  */
 class ParSparseMatView {
  public:
   /**
-   * @brief Wrap an MFEM parallel matrix without taking ownership.
-   * @param mat Matrix to borrow.
-   * @param policy Concrete policy already used by mat.
+   * @brief Wrap an MFEM parallel matrix using the canonical policy for its current residency.
+   * @param matrix Matrix to borrow without moving its data.
    */
-  ParSparseMatView( mfem::HypreParMatrix* mat, HyprePolicy policy );
+  explicit ParSparseMatView( mfem::HypreParMatrix& matrix );
+
+  /**
+   * @brief Wrap an MFEM parallel matrix with a caller-selected execution mode.
+   *
+   * The matrix's current HYPRE memory location determines the policy memory space. The constructor rejects an
+   * execution mode that is incompatible with that location.
+   *
+   * @param matrix Matrix to borrow without moving its data.
+   * @param execution_mode Execution mode for wrapper-controlled operations.
+   */
+  ParSparseMatView( mfem::HypreParMatrix& matrix, ExecutionMode execution_mode );
 
   /** @brief Preserve borrowed matrix ownership when the view is destroyed. */
   virtual ~ParSparseMatView() = default;
@@ -126,7 +136,8 @@ class ParSparseMatView {
   /**
    * @brief Identify the policy of an existing MFEM HYPRE matrix without moving its data.
    * @param matrix Matrix whose concrete HYPRE memory location is already established.
-   * @return Policy matching matrix's actual storage.
+   * @return Canonical policy matching matrix's actual storage. Host storage maps to Host/Sequential because HYPRE does
+   * not record a Tribol host execution mode.
    */
   static HyprePolicy policyOf( const mfem::HypreParMatrix& matrix );
 
@@ -276,6 +287,16 @@ class ParSparseMatView {
   mfem::HypreParMatrix* mat_;
   /// Required storage and execution choices for mat_.
   HyprePolicy policy_;
+
+ private:
+  /**
+   * @brief Build wrapper-owned objects with an already established policy.
+   * @param mat Matrix to wrap, or null while an owning wrapper constructs its matrix.
+   * @param policy Policy selected by the owning wrapper.
+   */
+  ParSparseMatView( mfem::HypreParMatrix* mat, HyprePolicy policy );
+
+  friend class ParSparseMat;
 };
 
 /**
@@ -290,14 +311,23 @@ class ParSparseMat : public ParSparseMatView {
   ~ParSparseMat() override;
 
   /**
-   * @brief Take ownership of an MFEM matrix already using policy.
-   * @param policy Concrete policy already used by mat.
+   * @brief Take ownership of an MFEM matrix using the canonical policy for its current residency.
    * @param mat Matrix whose ownership is transferred.
    */
-  ParSparseMat( HyprePolicy policy, mfem::HypreParMatrix* mat );
+  explicit ParSparseMat( mfem::HypreParMatrix* mat );
 
-  /** @copydoc ParSparseMat(HyprePolicy,mfem::HypreParMatrix*) */
-  ParSparseMat( HyprePolicy policy, std::unique_ptr<mfem::HypreParMatrix> mat );
+  /**
+   * @brief Take ownership of an MFEM matrix with a caller-selected execution mode.
+   * @param mat Matrix whose ownership is transferred.
+   * @param execution_mode Execution mode for wrapper-controlled operations.
+   */
+  ParSparseMat( mfem::HypreParMatrix* mat, ExecutionMode execution_mode );
+
+  /** @copydoc ParSparseMat(mfem::HypreParMatrix*) */
+  explicit ParSparseMat( std::unique_ptr<mfem::HypreParMatrix> mat );
+
+  /** @copydoc ParSparseMat(mfem::HypreParMatrix*,ExecutionMode) */
+  ParSparseMat( std::unique_ptr<mfem::HypreParMatrix> mat, ExecutionMode execution_mode );
 
   /**
    * @brief Build from host CSR arrays, then move the owned matrix to policy when needed.
@@ -420,6 +450,14 @@ class ParSparseMat : public ParSparseMatView {
                                       HYPRE_BigInt* row_starts, const mfem::Vector& diagonal_values );
 
  private:
+  /** @brief Take ownership of an internally created matrix whose full policy is already known. */
+  ParSparseMat( HyprePolicy policy, mfem::HypreParMatrix* mat );
+
+  /** @copydoc ParSparseMat(HyprePolicy,mfem::HypreParMatrix*) */
+  ParSparseMat( HyprePolicy policy, std::unique_ptr<mfem::HypreParMatrix> mat );
+
+  friend class ParSparseMatView;
+
   /**
    * @brief Transfer the owned matrix from its host staging policy to policy.
    * @param policy Destination policy.

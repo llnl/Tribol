@@ -35,8 +35,7 @@ namespace {
 shared::ParSparseMat ParallelAssemble( mfem::ParBilinearForm& form )
 {
   auto assembled = std::unique_ptr<mfem::HypreParMatrix>( form.ParallelAssemble() );
-  const auto source_policy = shared::ParSparseMatView::policyOf( *assembled );
-  return shared::ParSparseMat( source_policy, std::move( assembled ) );
+  return shared::ParSparseMat( std::move( assembled ) );
 }
 
 }  // namespace
@@ -266,14 +265,14 @@ class MfemMortarEnergyPatchTest
 
       auto A_cont_ptr = tribol::getMfemDfDx( cs_id );
       ASSERT_TRUE( A_cont_ptr != nullptr );
-      shared::ParSparseMat A_cont( algebra_policy, std::move( A_cont_ptr ) );
+      shared::ParSparseMat A_cont( std::move( A_cont_ptr ), algebra_policy.executionMode() );
 
       auto f_contact = tribol::getMfemContactResidual( cs_id );
       f_contact.Neg();
 
       // Inhomogeneous Dirichlet: rhs = f_contact - K * u_prescribed
-      shared::ParSparseMat A_total = shared::ParSparseMatView( &A_elastic.get(), algebra_policy ) +
-                                     shared::ParSparseMatView( &A_cont.get(), algebra_policy );
+      shared::ParSparseMat A_total = shared::ParSparseMatView( A_elastic.get(), algebra_policy.executionMode() ) +
+                                     shared::ParSparseMatView( A_cont.get(), algebra_policy.executionMode() );
 
       mfem::Vector rhs( par_fe_space.GetTrueVSize() );
       A_total.mult( X_prescribed, rhs );

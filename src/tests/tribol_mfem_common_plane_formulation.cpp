@@ -38,8 +38,7 @@ constexpr int three_point_polynomial_order = EdgeQuadratureRuleGenerator<3>::pol
 /** @brief Apply a Jacobian under the policy matching its current HYPRE storage. */
 void ApplyMatrix( const mfem::HypreParMatrix& matrix, const mfem::Vector& input, mfem::Vector& output )
 {
-  const auto policy = shared::ParSparseMatView::policyOf( matrix );
-  shared::ParSparseMatView( const_cast<mfem::HypreParMatrix*>( &matrix ), policy ).mult( input, output );
+  shared::ParSparseMatView( const_cast<mfem::HypreParMatrix&>( matrix ) ).mult( input, output );
 }
 
 #ifdef TRIBOL_USE_ENZYME

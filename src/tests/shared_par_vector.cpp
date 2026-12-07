@@ -89,12 +89,12 @@ TEST_F( ParVectorTest, Construction )
 
   // 1. From mfem::HypreParVector*
   mfem::HypreParVector* v1 = new mfem::HypreParVector( MPI_COMM_WORLD, size, row_starts_array.GetData() );
-  shared::ParVector pv1( HostPolicy(), v1 );
+  shared::ParVector pv1( v1 );
   EXPECT_EQ( pv1.size(), local_size );
 
   // 2. From unique_ptr
   auto v2 = std::make_unique<mfem::HypreParVector>( MPI_COMM_WORLD, size, row_starts_array.GetData() );
-  shared::ParVector pv2( HostPolicy(), std::move( v2 ) );
+  shared::ParVector pv2( std::move( v2 ) );
   EXPECT_EQ( pv2.size(), local_size );
 
   // 3. Template constructor
@@ -113,6 +113,8 @@ TEST_F( ParVectorTest, DeviceConstructionCopyAndClonePreservePolicy )
   shared::ParVector device_vector( DevicePolicy(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   EXPECT_EQ( device_vector.policy(), DevicePolicy() );
   EXPECT_EQ( shared::ParVectorView::policyOf( device_vector.get() ), DevicePolicy() );
+  shared::ParVectorView device_view( device_vector.get() );
+  EXPECT_EQ( device_view.policy(), DevicePolicy() );
 
   // Constructing a device vector must not leave later HYPRE allocations on the device.
   HYPRE_MemoryLocation restored_hypre_location;
@@ -153,7 +155,7 @@ TEST_F( ParVectorTest, RejectsWrongDeclaredPolicy )
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, global_size );
   shared::ParVector host_vector( HostPolicy(), MPI_COMM_WORLD, global_size, row_starts.GetData() );
 
-  EXPECT_SLIC_ERROR( shared::ParVectorView( &host_vector.get(), DevicePolicy() ) );
+  EXPECT_SLIC_ERROR( shared::ParVectorView( host_vector.get(), DevicePolicy().executionMode() ) );
 }
 #endif
 
@@ -196,9 +198,14 @@ TEST_F( ParVectorTest, View )
   v.fill( 1.0 );
 
   // Construct View
-  shared::ParVectorView view( &v.get(), HostPolicy() );
+  shared::ParVectorView view( v.get() );
 
   EXPECT_EQ( view.size(), v.size() );
+  EXPECT_EQ( view.policy(), HostPolicy() );
+#ifdef TRIBOL_USE_OPENMP
+  shared::ParVectorView openmp_view( v.get(), shared::ExecutionMode::OpenMP );
+  EXPECT_EQ( openmp_view.executionMode(), shared::ExecutionMode::OpenMP );
+#endif
   EXPECT_NEAR( view.max(), 1.0, 1e-12 );
 
   // Operate on View

@@ -59,10 +59,10 @@ shared::ParVector MfemVectorAssembler::assemble( ExecutionMode execution_mode ) 
   auto* mfem_prolongation = final_fes->Dof_TrueDof_Matrix();
   const auto source_policy = shared::ParSparseMatView::policyOf( *mfem_prolongation );
   if ( source_policy.memorySpace() == policy.memorySpace() ) {
-    shared::ParSparseMatView source( mfem_prolongation, policy );
+    shared::ParSparseMatView source( *mfem_prolongation, policy.executionMode() );
     source.multTranspose( local, result.get() );
   } else {
-    shared::ParSparseMatView source( mfem_prolongation, source_policy );
+    shared::ParSparseMatView source( *mfem_prolongation );
     auto owned_prolongation = source.cloneTo( policy );
     owned_prolongation.multTranspose( local, result.get() );
   }

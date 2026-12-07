@@ -23,18 +23,28 @@ class ParVector;
 class ParSparseMatView;
 
 /**
- * @brief Non-owning parallel-vector access with an explicit HYPRE policy.
+ * @brief Non-owning parallel-vector access using its detected residency and selected execution mode.
  *
  * Borrowing never moves vector data. Algebra validates both operands and never migrates either one implicitly.
  */
 class ParVectorView {
  public:
   /**
-   * @brief Wrap an MFEM parallel vector without taking ownership.
-   * @param vec Vector to borrow.
-   * @param policy Concrete policy already used by vec.
+   * @brief Wrap an MFEM parallel vector using the canonical policy for its current residency.
+   * @param vector Vector to borrow without moving its data.
    */
-  ParVectorView( mfem::HypreParVector* vec, HyprePolicy policy );
+  explicit ParVectorView( mfem::HypreParVector& vector );
+
+  /**
+   * @brief Wrap an MFEM parallel vector with a caller-selected execution mode.
+   *
+   * The vector's current HYPRE memory location determines the policy memory space. The constructor rejects an
+   * execution mode that is incompatible with that location.
+   *
+   * @param vector Vector to borrow without moving its data.
+   * @param execution_mode Execution mode for wrapper-controlled operations.
+   */
+  ParVectorView( mfem::HypreParVector& vector, ExecutionMode execution_mode );
 
   /** @brief Preserve borrowed vector ownership when the view is destroyed. */
   virtual ~ParVectorView() = default;
@@ -119,7 +129,8 @@ class ParVectorView {
   /**
    * @brief Identify the policy of an existing MFEM HYPRE vector without moving its data.
    * @param vector Vector whose concrete HYPRE memory location is already established.
-   * @return Canonical policy matching vector's actual storage.
+   * @return Canonical policy matching vector's actual storage. Host storage maps to Host/Sequential because HYPRE does
+   * not record a Tribol host execution mode.
    */
   static HyprePolicy policyOf( const mfem::HypreParVector& vector );
 
@@ -163,6 +174,16 @@ class ParVectorView {
   mfem::HypreParVector* vec_;
   /// Required storage and execution choices for vec_.
   HyprePolicy policy_;
+
+ private:
+  /**
+   * @brief Build wrapper-owned objects with an already established policy.
+   * @param vec Vector to wrap, or null while an owning wrapper constructs its vector.
+   * @param policy Policy selected by the owning wrapper.
+   */
+  ParVectorView( mfem::HypreParVector* vec, HyprePolicy policy );
+
+  friend class ParVector;
 };
 
 /** @brief Owning parallel vector with an explicit HYPRE policy. */
@@ -172,14 +193,23 @@ class ParVector : public ParVectorView {
   ~ParVector() override;
 
   /**
-   * @brief Take ownership of an MFEM parallel vector already using policy.
-   * @param policy Concrete policy already used by vec.
+   * @brief Take ownership of an MFEM vector using the canonical policy for its current residency.
    * @param vec Vector whose ownership is transferred.
    */
-  ParVector( HyprePolicy policy, mfem::HypreParVector* vec );
+  explicit ParVector( mfem::HypreParVector* vec );
 
-  /** @copydoc ParVector(HyprePolicy,mfem::HypreParVector*) */
-  ParVector( HyprePolicy policy, std::unique_ptr<mfem::HypreParVector> vec );
+  /**
+   * @brief Take ownership of an MFEM vector with a caller-selected execution mode.
+   * @param vec Vector whose ownership is transferred.
+   * @param execution_mode Execution mode for wrapper-controlled operations.
+   */
+  ParVector( mfem::HypreParVector* vec, ExecutionMode execution_mode );
+
+  /** @copydoc ParVector(mfem::HypreParVector*) */
+  explicit ParVector( std::unique_ptr<mfem::HypreParVector> vec );
+
+  /** @copydoc ParVector(mfem::HypreParVector*,ExecutionMode) */
+  ParVector( std::unique_ptr<mfem::HypreParVector> vec, ExecutionMode execution_mode );
 
   /**
    * @brief Clone an MFEM parallel vector to a destination policy.
@@ -277,6 +307,15 @@ class ParVector : public ParVectorView {
   ParVector& inverseInPlace( mfem::real_t tolerance = 1.0e-14 );
 
  private:
+  /** @brief Take ownership of an internally created vector whose full policy is already known. */
+  ParVector( HyprePolicy policy, mfem::HypreParVector* vec );
+
+  /** @copydoc ParVector(HyprePolicy,mfem::HypreParVector*) */
+  ParVector( HyprePolicy policy, std::unique_ptr<mfem::HypreParVector> vec );
+
+  friend class ParVectorView;
+  friend class ParSparseMatView;
+
   /// Owning storage for the wrapped parallel vector.
   std::unique_ptr<mfem::HypreParVector> owned_vec_;
 };

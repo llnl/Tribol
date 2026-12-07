@@ -41,8 +41,7 @@ namespace {
 
 void ApplyMatrix( const mfem::HypreParMatrix& matrix, const mfem::Vector& input, mfem::Vector& output )
 {
-  const auto policy = shared::ParSparseMatView::policyOf( matrix );
-  shared::ParSparseMatView( const_cast<mfem::HypreParMatrix*>( &matrix ), policy ).mult( input, output );
+  shared::ParSparseMatView( const_cast<mfem::HypreParMatrix&>( matrix ) ).mult( input, output );
 }
 constexpr int one_point_polynomial_order = tribol::EdgeQuadratureRuleGenerator<1>::polynomial_order;
 constexpr int two_point_polynomial_order = tribol::EdgeQuadratureRuleGenerator<2>::polynomial_order;
