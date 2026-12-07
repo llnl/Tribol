@@ -14,7 +14,8 @@ ContactFormulationResult NodalPenaltyEnforcement::computeGaps( detail::EnergyMor
   // ParVector::divide() would leave the weighted gap unchanged at zero-area nodes.
   // The vectors may be valid only in device memory. Synchronize before the host loop, and mark the host copy of the
   // normalized gap as the valid one so later device reads see the result.
-  shared::ParVector normalized_gap( quantities.weighted_gap.values.policy(), quantities.weighted_gap.values.get() );
+  shared::ParVector normalized_gap( quantities.weighted_gap.values.memorySpace(),
+                                    quantities.weighted_gap.values.get() );
   const int num_nodes = quantities.weighted_gap.values.size();
   const RealT* weighted_gap = quantities.weighted_gap.values.get().HostRead();
   const RealT* area = quantities.tributary_area.values.get().HostRead();

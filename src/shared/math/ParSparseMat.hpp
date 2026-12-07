@@ -15,7 +15,7 @@
 #include "mfem.hpp"
 
 #include "shared/common/BasicTypes.hpp"
-#include "shared/math/HyprePolicy.hpp"
+#include "shared/math/detail/HypreMemory.hpp"
 #include "shared/math/ParVector.hpp"
 
 namespace shared {
@@ -25,28 +25,17 @@ namespace shared {
 class ParSparseMat;
 
 /**
- * @brief Non-owning parallel sparse-matrix access using its detected residency and selected execution mode.
+ * @brief Non-owning parallel sparse-matrix access using its detected memory space.
  *
  * Borrowing never moves matrix data. Algebra validates both operands and never migrates either one implicitly.
  */
 class ParSparseMatView {
  public:
   /**
-   * @brief Wrap an MFEM parallel matrix using the canonical policy for its current residency.
+   * @brief Wrap an MFEM parallel matrix using its current residency.
    * @param matrix Matrix to borrow without moving its data.
    */
   explicit ParSparseMatView( mfem::HypreParMatrix& matrix );
-
-  /**
-   * @brief Wrap an MFEM parallel matrix with a caller-selected execution mode.
-   *
-   * The matrix's current HYPRE memory location determines the policy memory space. The constructor rejects an
-   * execution mode that is incompatible with that location.
-   *
-   * @param matrix Matrix to borrow without moving its data.
-   * @param execution_mode Execution mode for wrapper-controlled operations.
-   */
-  ParSparseMatView( mfem::HypreParMatrix& matrix, ExecutionMode execution_mode );
 
   /** @brief Preserve borrowed matrix ownership when the view is destroyed. */
   virtual ~ParSparseMatView() = default;
@@ -54,8 +43,8 @@ class ParSparseMatView {
   /**
    * @brief Access the MFEM matrix for interoperability code.
    *
-   * This escape hatch does not activate policy() and does not make raw numerical operations safe. If external code
-   * changes matrix residency, the next wrapper operation reports the stale policy before accessing numerical data.
+   * This escape hatch does not activate the stored memory space and does not make raw numerical operations safe. If
+   * external code changes matrix residency, the next wrapper operation reports stale metadata before accessing data.
    * @return Mutable access to the borrowed MFEM matrix.
    */
   mfem::HypreParMatrix& get() { return *mat_; }
@@ -70,44 +59,40 @@ class ParSparseMatView {
   /** @return Number of locally stored matrix columns. */
   int width() const { return mat_->Width(); }
 
-  /** @return Policy required for storage and operations on the wrapped matrix. */
-  const HyprePolicy& policy() const { return policy_; }
   /** @return Concrete memory space of the wrapped matrix. */
-  MemorySpace memorySpace() const { return policy_.memorySpace(); }
-  /** @return Concrete execution mode for matrix operations. */
-  ExecutionMode executionMode() const { return policy_.executionMode(); }
+  MemorySpace memorySpace() const { return memory_space_; }
 
   /**
    * @param lhs First matrix.
-   * @param rhs Second matrix with the same policy.
+   * @param rhs Second matrix in the same memory space.
    * @return Sum of lhs and rhs.
    */
   friend ParSparseMat operator+( const ParSparseMatView& lhs, const ParSparseMatView& rhs );
   /**
    * @param lhs First matrix.
-   * @param rhs Second matrix with the same policy.
+   * @param rhs Second matrix in the same memory space.
    * @return Difference of lhs and rhs.
    */
   friend ParSparseMat operator-( const ParSparseMatView& lhs, const ParSparseMatView& rhs );
   /**
    * @brief Scale every matrix entry.
    * @param scalar Scale factor.
-   * @return Owned matrix with this view's policy.
+   * @return Owned matrix in this view's memory space.
    */
   ParSparseMat operator*( RealT scalar ) const;
   /**
    * @param lhs Left matrix.
-   * @param rhs Right matrix with the same policy.
+   * @param rhs Right matrix in the same memory space.
    * @return Matrix product lhs * rhs.
    */
   friend ParSparseMat operator*( const ParSparseMatView& lhs, const ParSparseMatView& rhs );
   /**
-   * @param vector Right vector with the same policy.
+   * @param vector Right vector in the same memory space.
    * @return Matrix-vector product.
    */
   ParVector operator*( const ParVectorView& vector ) const;
   /**
-   * @param vector Left vector with the same policy as mat.
+   * @param vector Left vector in the same memory space as mat.
    * @param mat Matrix applied through its transpose.
    * @return Transposed matrix-vector product.
    */
@@ -119,58 +104,57 @@ class ParSparseMatView {
    */
   friend ParSparseMat operator*( RealT scalar, const ParSparseMatView& mat );
 
-  /** @return Owned transpose with this view's policy. */
+  /** @return Owned transpose in this view's memory space. */
   ParSparseMat transpose() const;
   /** @return Product of the matrix transpose and the matrix. */
   ParSparseMat square() const;
   /**
-   * @brief Deep-copy this matrix to another HYPRE policy.
+   * @brief Deep-copy this matrix to another memory space.
    *
-   * The result has independent ownership even when policy matches this matrix, so matching policies still require a
-   * data copy.
-   * @param policy Destination storage and execution policy.
-   * @return Independently owned matrix using policy.
+   * The result has independent ownership even when the destination matches this matrix, so matching memory spaces
+   * still require a data copy.
+   * @param memory_space Destination memory space.
+   * @return Independently owned matrix using memory_space.
    */
-  ParSparseMat cloneTo( HyprePolicy policy ) const;
+  ParSparseMat cloneTo( MemorySpace memory_space ) const;
 
   /**
-   * @brief Identify the policy of an existing MFEM HYPRE matrix without moving its data.
+   * @brief Identify the memory space of an existing MFEM HYPRE matrix without moving its data.
    * @param matrix Matrix whose concrete HYPRE memory location is already established.
-   * @return Canonical policy matching matrix's actual storage. Host storage maps to Host/Sequential because HYPRE does
-   * not record a Tribol host execution mode.
+   * @return Memory space matching the matrix's actual storage.
    */
-  static HyprePolicy policyOf( const mfem::HypreParMatrix& matrix );
+  static MemorySpace memorySpaceOf( const mfem::HypreParMatrix& matrix );
 
   /**
-   * @brief Apply the matrix to MFEM vectors under this matrix's policy.
+   * @brief Apply the matrix to MFEM vectors in this matrix's memory space.
    * @param input Input vector readable in this matrix's memory space.
    * @param output Output vector writable in this matrix's memory space.
    */
   void mult( const mfem::Vector& input, mfem::Vector& output ) const;
   /**
-   * @brief Apply the matrix transpose to MFEM vectors under this matrix's policy.
+   * @brief Apply the matrix transpose to MFEM vectors in this matrix's memory space.
    * @param input Input vector readable in this matrix's memory space.
    * @param output Output vector writable in this matrix's memory space.
    */
   void multTranspose( const mfem::Vector& input, mfem::Vector& output ) const;
   /**
    * @brief Form the Galerkin product with this matrix and a prolongation matrix.
-   * @param prolongation Prolongation matrix with this view's policy.
+   * @param prolongation Prolongation matrix in this view's memory space.
    * @return Product prolongation^T * this * prolongation.
    */
   ParSparseMat rap( const ParSparseMatView& prolongation ) const;
   /**
    * @brief Form a Galerkin product.
    * @param matrix Middle matrix.
-   * @param prolongation Prolongation matrix with the same policy.
+   * @param prolongation Prolongation matrix in the same memory space.
    * @return Product prolongation^T * matrix * prolongation.
    */
   static ParSparseMat rap( const ParSparseMatView& matrix, const ParSparseMatView& prolongation );
   /**
    * @brief Form a product with explicit left and right transfer matrices.
    * @param restriction_transpose Left transfer matrix.
-   * @param matrix Middle matrix with the same policy.
-   * @param prolongation Right transfer matrix with the same policy.
+   * @param matrix Middle matrix in the same memory space.
+   * @param prolongation Right transfer matrix in the same memory space.
    * @return Product restriction_transpose^T * matrix * prolongation.
    */
   static ParSparseMat rap( const ParSparseMatView& restriction_transpose, const ParSparseMatView& matrix,
@@ -201,25 +185,25 @@ class ParSparseMatView {
    * @return HYPRE host, device, or undefined memory location.
    */
   static HYPRE_MemoryLocation getMemoryLocation( const mfem::HypreParMatrix* mat );
-  /** @brief Report an error when the matrix's actual memory location differs from policy_. */
-  void validatePolicy() const;
+  /** @brief Report an error when the matrix's actual memory location differs from memory_space_. */
+  void validateMemorySpace() const;
   /**
-   * @brief Validate both matrices and require identical policies.
+   * @brief Validate both matrices and require identical memory spaces.
    * @param other Second matrix in an algebra operation.
    */
-  void validateMatchingPolicy( const ParSparseMatView& other ) const;
+  void validateMatchingMemorySpace( const ParSparseMatView& other ) const;
   /**
-   * @brief Validate a matrix and vector and require identical policies.
+   * @brief Validate a matrix and vector and require identical memory spaces.
    * @param vector Vector in a matrix-vector operation.
    */
-  void validateMatchingPolicy( const ParVectorView& vector ) const;
+  void validateMatchingMemorySpace( const ParVectorView& vector ) const;
 
   /**
-   * @brief Form a weighted sum under the common operand policy.
+   * @brief Form a weighted sum in the common operand memory space.
    * @param alpha Weight applied to lhs.
    * @param lhs First matrix.
    * @param beta Weight applied to rhs.
-   * @param rhs Second matrix with the same policy.
+   * @param rhs Second matrix in the same memory space.
    * @return Owned weighted sum.
    */
   static ParSparseMat add( RealT alpha, const ParSparseMatView& lhs, RealT beta, const ParSparseMatView& rhs );
@@ -230,16 +214,16 @@ class ParSparseMatView {
   static void normalizeHostMatrixOwnership( mfem::HypreParMatrix* mat );
 
   /**
-   * @brief Invoke one operation while policy controls HYPRE's process-wide settings.
+   * @brief Invoke one operation while its memory space controls HYPRE's process-wide settings.
    * @tparam Function Callable type.
-   * @param policy Storage and execution choices for the operation.
+   * @param memory_space Storage location for the operation.
    * @param function Callable to invoke.
    * @return Callable result when Function is non-void.
    */
   template <typename Function>
-  static auto invokeHypreMethod( const HyprePolicy& policy, Function&& function )
+  static auto invokeHypreMethod( MemorySpace memory_space, Function&& function )
   {
-    HyprePolicy::ScopedActivation scoped_policy( policy );
+    detail::HypreMemory::ScopedActivation scoped_memory( memory_space );
     if constexpr ( std::is_same_v<decltype( function() ), void> ) {
       function();
     } else {
@@ -248,7 +232,7 @@ class ParSparseMatView {
         if ( result != nullptr ) {
           result->CopyRowStarts();
           result->CopyColStarts();
-          if ( policy.memorySpace() == MemorySpace::Host ) {
+          if ( memory_space == MemorySpace::Host ) {
             normalizeHostMatrixOwnership( result );
           }
         }
@@ -258,51 +242,52 @@ class ParSparseMatView {
   }
 
   /**
-   * @brief Create a matrix with a callable under one policy.
+   * @brief Create a matrix with a callable in one memory space.
    * @tparam Function Callable type.
-   * @param policy Storage and execution choices for construction.
+   * @param memory_space Storage location for construction.
    * @param function Callable returning an MFEM matrix pointer.
    * @return Owned raw matrix pointer returned by function.
    */
   template <typename Function, std::enable_if_t<std::is_invocable_v<Function>, int> = 0>
-  static auto createHypreParMatrix( const HyprePolicy& policy, Function&& function )
+  static auto createHypreParMatrix( MemorySpace memory_space, Function&& function )
   {
-    return invokeHypreMethod( policy, std::forward<Function>( function ) );
+    return invokeHypreMethod( memory_space, std::forward<Function>( function ) );
   }
 
   /**
-   * @brief Forward constructor arguments to an MFEM matrix under one policy.
+   * @brief Forward constructor arguments to an MFEM matrix in one memory space.
    * @tparam Args MFEM constructor argument types.
-   * @param policy Storage and execution choices for construction.
+   * @param memory_space Storage location for construction.
    * @param args MFEM constructor arguments.
    * @return Owned raw matrix pointer.
    */
   template <typename... Args>
-  static mfem::HypreParMatrix* createHypreParMatrix( const HyprePolicy& policy, Args&&... args )
+  static mfem::HypreParMatrix* createHypreParMatrix( MemorySpace memory_space, Args&&... args )
   {
-    return invokeHypreMethod( policy, [&]() { return new mfem::HypreParMatrix( std::forward<Args>( args )... ); } );
+    return invokeHypreMethod( memory_space,
+                              [&]() { return new mfem::HypreParMatrix( std::forward<Args>( args )... ); } );
   }
 
   /// Borrowed matrix used for all view operations.
   mfem::HypreParMatrix* mat_;
-  /// Required storage and execution choices for mat_.
-  HyprePolicy policy_;
+  /// Memory space containing the matrix's numerical data.
+  MemorySpace memory_space_;
 
  private:
   /**
-   * @brief Build wrapper-owned objects with an already established policy.
+   * @brief Build wrapper-owned objects with an already established memory space.
    * @param mat Matrix to wrap, or null while an owning wrapper constructs its matrix.
-   * @param policy Policy selected by the owning wrapper.
+   * @param memory_space Memory space selected by the owning wrapper.
    */
-  ParSparseMatView( mfem::HypreParMatrix* mat, HyprePolicy policy );
+  ParSparseMatView( mfem::HypreParMatrix* mat, MemorySpace memory_space );
 
   friend class ParSparseMat;
 };
 
 /**
- * @brief Owning parallel sparse matrix with an explicit HYPRE policy.
+ * @brief Owning parallel sparse matrix with explicit numerical-data residency.
  *
- * HyprePolicy controls numerical matrix data. Row and column partition arrays are copied into host-owned storage so
+ * MemorySpace controls numerical matrix data. Row and column partition arrays are copied into host-owned storage so
  * temporary MFEM finite-element spaces cannot invalidate an owned matrix.
  */
 class ParSparseMat : public ParSparseMatView {
@@ -311,27 +296,17 @@ class ParSparseMat : public ParSparseMatView {
   ~ParSparseMat() override;
 
   /**
-   * @brief Take ownership of an MFEM matrix using the canonical policy for its current residency.
+   * @brief Take ownership of an MFEM matrix using its current residency.
    * @param mat Matrix whose ownership is transferred.
    */
   explicit ParSparseMat( mfem::HypreParMatrix* mat );
 
-  /**
-   * @brief Take ownership of an MFEM matrix with a caller-selected execution mode.
-   * @param mat Matrix whose ownership is transferred.
-   * @param execution_mode Execution mode for wrapper-controlled operations.
-   */
-  ParSparseMat( mfem::HypreParMatrix* mat, ExecutionMode execution_mode );
-
   /** @copydoc ParSparseMat(mfem::HypreParMatrix*) */
   explicit ParSparseMat( std::unique_ptr<mfem::HypreParMatrix> mat );
 
-  /** @copydoc ParSparseMat(mfem::HypreParMatrix*,ExecutionMode) */
-  ParSparseMat( std::unique_ptr<mfem::HypreParMatrix> mat, ExecutionMode execution_mode );
-
   /**
-   * @brief Build from host CSR arrays, then move the owned matrix to policy when needed.
-   * @param policy Destination policy.
+   * @brief Build from host CSR arrays, then move the owned matrix when needed.
+   * @param memory_space Destination memory space.
    * @param comm MPI communicator.
    * @param local_num_rows Number of rows owned by this rank.
    * @param global_num_rows Global row count.
@@ -342,24 +317,24 @@ class ParSparseMat : public ParSparseMatView {
    * @param row_starts Global row partitioning.
    * @param col_starts Global column partitioning.
    */
-  ParSparseMat( HyprePolicy policy, MPI_Comm comm, HYPRE_Int local_num_rows, HYPRE_BigInt global_num_rows,
+  ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_Int local_num_rows, HYPRE_BigInt global_num_rows,
                 HYPRE_BigInt global_num_cols, HYPRE_Int* row_offsets, HYPRE_BigInt* column_indices, RealT* values,
                 HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts );
 
   /**
    * @brief Build a square matrix from an MFEM host sparse diagonal block.
-   * @param policy Destination policy.
+   * @param memory_space Destination memory space.
    * @param comm MPI communicator.
    * @param global_size Global row and column count.
    * @param row_starts Global row partitioning.
    * @param diagonal_block On-rank sparse block whose CSR ownership is transferred.
    */
-  ParSparseMat( HyprePolicy policy, MPI_Comm comm, HYPRE_BigInt global_size, HYPRE_BigInt* row_starts,
+  ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size, HYPRE_BigInt* row_starts,
                 mfem::SparseMatrix&& diagonal_block );
 
   /**
    * @brief Build a rectangular matrix from an MFEM host sparse diagonal block.
-   * @param policy Destination policy.
+   * @param memory_space Destination memory space.
    * @param comm MPI communicator.
    * @param global_num_rows Global row count.
    * @param global_num_cols Global column count.
@@ -367,17 +342,17 @@ class ParSparseMat : public ParSparseMatView {
    * @param col_starts Global column partitioning.
    * @param diagonal_block On-rank sparse block whose CSR ownership is transferred.
    */
-  ParSparseMat( HyprePolicy policy, MPI_Comm comm, HYPRE_BigInt global_num_rows, HYPRE_BigInt global_num_cols,
+  ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_num_rows, HYPRE_BigInt global_num_cols,
                 HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts, mfem::SparseMatrix&& diagonal_block );
 
   /**
-   * @brief Move ownership and policy from another matrix.
+   * @brief Move ownership and residency from another matrix.
    * @param other Matrix to move from.
    */
   ParSparseMat( ParSparseMat&& other ) noexcept;
 
   /**
-   * @brief Replace this matrix with another matrix's ownership and policy.
+   * @brief Replace this matrix with another matrix's ownership and residency.
    * @param other Matrix to move from.
    * @return This matrix.
    */
@@ -392,77 +367,77 @@ class ParSparseMat : public ParSparseMatView {
   /** @return Owned MFEM matrix pointer after transferring responsibility to the caller. */
   mfem::HypreParMatrix* release();
   /**
-   * @param other Matrix with the same policy.
+   * @param other Matrix in the same memory space.
    * @return This matrix after addition.
    */
   ParSparseMat& operator+=( const ParSparseMatView& other );
   /**
-   * @param other Matrix with the same policy.
+   * @param other Matrix in the same memory space.
    * @return This matrix after subtraction.
    */
   ParSparseMat& operator-=( const ParSparseMatView& other );
   /**
-   * @param other Right matrix with the same policy.
+   * @param other Right matrix in the same memory space.
    * @return This matrix after multiplication.
    */
   ParSparseMat& operator*=( const ParSparseMatView& other );
 
   /**
    * @brief Build a distributed diagonal matrix from one value and selected local rows.
-   * @param policy Destination storage and execution policy.
+   * @param memory_space Destination memory space.
    * @param comm MPI communicator.
    * @param global_size Global row and column count.
    * @param row_starts Global row partitioning copied into the result.
    * @param diagonal_value Value assigned to selected rows.
    * @param ordered_rows Selected local rows, or empty for every row.
    * @param skip_rows When true, selected rows are skipped instead of retained.
-   * @return Owned diagonal matrix using policy.
+   * @return Owned diagonal matrix using memory_space.
    */
-  static ParSparseMat diagonalMatrix( HyprePolicy policy, MPI_Comm comm, HYPRE_BigInt global_size,
+  static ParSparseMat diagonalMatrix( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size,
                                       const mfem::Array<HYPRE_BigInt>& row_starts, RealT diagonal_value,
                                       const mfem::Array<int>& ordered_rows = mfem::Array<int>(),
                                       bool skip_rows = true );
   /**
    * @brief Build a distributed diagonal matrix from one value and selected local rows.
-   * @param policy Destination storage and execution policy.
+   * @param memory_space Destination memory space.
    * @param comm MPI communicator.
    * @param global_size Global row and column count.
    * @param row_starts Global row partitioning copied into the result.
    * @param diagonal_value Value assigned to selected rows.
    * @param ordered_rows Selected local rows, or empty for every row.
    * @param skip_rows When true, selected rows are skipped instead of retained.
-   * @return Owned diagonal matrix using policy.
+   * @return Owned diagonal matrix using memory_space.
    */
-  static ParSparseMat diagonalMatrix( HyprePolicy policy, MPI_Comm comm, HYPRE_BigInt global_size,
+  static ParSparseMat diagonalMatrix( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size,
                                       HYPRE_BigInt* row_starts, RealT diagonal_value,
                                       const mfem::Array<int>& ordered_rows = mfem::Array<int>(),
                                       bool skip_rows = true );
   /**
    * @brief Build a distributed diagonal matrix from local vector values.
-   * @param policy Destination storage and execution policy.
+   * @param memory_space Destination memory space.
    * @param comm MPI communicator.
    * @param global_size Global row and column count.
    * @param row_starts Global row partitioning copied into the result.
    * @param diagonal_values Local diagonal values staged from host memory.
-   * @return Owned diagonal matrix using policy.
+   * @return Owned diagonal matrix using memory_space.
    */
-  static ParSparseMat diagonalMatrix( HyprePolicy policy, MPI_Comm comm, HYPRE_BigInt global_size,
+  static ParSparseMat diagonalMatrix( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size,
                                       HYPRE_BigInt* row_starts, const mfem::Vector& diagonal_values );
 
  private:
-  /** @brief Take ownership of an internally created matrix whose full policy is already known. */
-  ParSparseMat( HyprePolicy policy, mfem::HypreParMatrix* mat );
+  /** @brief Take ownership of an internally created matrix whose residency is already known. */
+  ParSparseMat( MemorySpace memory_space, mfem::HypreParMatrix* mat );
 
-  /** @copydoc ParSparseMat(HyprePolicy,mfem::HypreParMatrix*) */
-  ParSparseMat( HyprePolicy policy, std::unique_ptr<mfem::HypreParMatrix> mat );
+  /** @copydoc ParSparseMat(MemorySpace,mfem::HypreParMatrix*) */
+  ParSparseMat( MemorySpace memory_space, std::unique_ptr<mfem::HypreParMatrix> mat );
 
   friend class ParSparseMatView;
 
   /**
-   * @brief Transfer the owned matrix from its host staging policy to policy.
-   * @param policy Destination policy.
+   * @brief Transfer the owned matrix from host staging to its destination memory space.
+   * @param memory_space Destination memory space.
    */
-  void moveToPolicy( HyprePolicy policy );
+  void moveToMemorySpace( MemorySpace memory_space );
 
   /// Owning storage for the wrapped parallel matrix.
   std::unique_ptr<mfem::HypreParMatrix> owned_mat_;

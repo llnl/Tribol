@@ -155,7 +155,7 @@ int main( int argc, char** argv )
   // transfer redecomp mass matrix to parallel mesh
   redecomp::MatrixTransfer matrix_xfer{ par_fe_space, par_fe_space, redecomp_fe_space, redecomp_fe_space };
   auto Mmat_xfer =
-      matrix_xfer.TransferToParallel( elem_idx, elem_idx, elem_mats, shared::HyprePolicy::hostSequential() );
+      matrix_xfer.TransferToParallel( elem_idx, elem_idx, elem_mats, shared::MemorySpace::Host );
 
   SLIC_INFO_ROOT( "Computing max norm of difference..." );
   // compare Mmat_par and Mmat_xfer

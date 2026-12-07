@@ -221,7 +221,7 @@ std::unique_ptr<mfem::BlockOperator> BuildMfemBlockJacobian( const CouplingSchem
       if ( cs.getContactMethod() == SINGLE_MORTAR ) {
         inactive_tdofs = ComputeSingleMortarInactiveDualTrueDofs( *mesh_data, *submesh_data );
       }
-      auto block_mat = shared::ParSparseMat::diagonalMatrix( jac_data->policy(), comm, dual_fes.GlobalTrueVSize(),
+      auto block_mat = shared::ParSparseMat::diagonalMatrix( jac_data->memorySpace(), comm, dual_fes.GlobalTrueVSize(),
                                                              dual_fes.GetTrueDofOffsets(), 1.0, inactive_tdofs, false );
       block_J->SetBlock( r_blk, c_blk, block_mat.release() );
       continue;
@@ -649,14 +649,15 @@ void getMfemResponse( IndexT cs_id, mfem::Vector& r )
 
 namespace {
 /**
- * @brief Deep-copy a cached formulation vector into a requested HYPRE policy.
+ * @brief Deep-copy a cached formulation vector into a requested memory space.
  * @param vector Cached formulation vector.
- * @param destination_policy Policy for the returned vector's numerical data.
+ * @param destination_memory_space Memory space for the returned vector's numerical data.
  * @return Independent vector whose destruction cannot invalidate the cached vector.
  */
-mfem::HypreParVector copyResultVector( const mfem::HypreParVector& vector, shared::HyprePolicy destination_policy )
+mfem::HypreParVector copyResultVector( const mfem::HypreParVector& vector,
+                                       shared::MemorySpace destination_memory_space )
 {
-  shared::ParVector copy( destination_policy, vector );
+  shared::ParVector copy( destination_memory_space, vector );
   std::unique_ptr<mfem::HypreParVector> owned_copy( copy.release() );
   return mfem::HypreParVector( std::move( *owned_copy ) );
 }
@@ -678,10 +679,10 @@ mfem::HypreParVector getMfemContactResidual( IndexT cs_id )
     SLIC_ERROR_ROOT( "No contact residual is available; call update() first." );
     return {};
   }
-  return copyResultVector( *residual, shared::ParVectorView::policyOf( *residual ) );
+  return copyResultVector( *residual, shared::ParVectorView::memorySpaceOf( *residual ) );
 }
 
-mfem::HypreParVector getMfemContactResidual( IndexT cs_id, shared::HyprePolicy destination_policy )
+mfem::HypreParVector getMfemContactResidual( IndexT cs_id, shared::MemorySpace destination_memory_space )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
   SLIC_ERROR_ROOT_IF(
@@ -694,24 +695,24 @@ mfem::HypreParVector getMfemContactResidual( IndexT cs_id, shared::HyprePolicy d
     SLIC_ERROR_ROOT( "No contact residual is available; call update() first." );
     return {};
   }
-  return copyResultVector( *residual, destination_policy );
+  return copyResultVector( *residual, destination_memory_space );
 }
 
 namespace {
 /**
  * @brief Deep-copy a cached formulation matrix so repeated getter calls return independent results.
  * @param matrix Cached matrix owned by the coupling scheme result, or null when it was not calculated.
- * @param destination_policy Policy for the returned matrix's numerical data.
+ * @param destination_memory_space Memory space for the returned matrix's numerical data.
  * @return Caller-owned deep copy, or null when the input is null.
  */
 std::unique_ptr<mfem::HypreParMatrix> copyResultMatrix( const std::unique_ptr<mfem::HypreParMatrix>& matrix,
-                                                        shared::HyprePolicy destination_policy )
+                                                        shared::MemorySpace destination_memory_space )
 {
   if ( !matrix ) {
     return nullptr;
   }
   shared::ParSparseMatView source( *matrix );
-  auto copy = source.cloneTo( destination_policy );
+  auto copy = source.cloneTo( destination_memory_space );
   return std::unique_ptr<mfem::HypreParMatrix>( copy.release() );
 }
 
@@ -720,7 +721,7 @@ std::unique_ptr<mfem::HypreParMatrix> copyResultMatrix( const std::unique_ptr<mf
   if ( !matrix ) {
     return nullptr;
   }
-  return copyResultMatrix( matrix, shared::ParSparseMatView::policyOf( *matrix ) );
+  return copyResultMatrix( matrix, shared::ParSparseMatView::memorySpaceOf( *matrix ) );
 }
 }  // namespace
 
@@ -788,34 +789,27 @@ std::unique_ptr<mfem::BlockOperator> getMfemBlockJacobian( IndexT cs_id )
   const std::vector<std::pair<int, BlockSpace>> all_info{
       { 0, BlockSpace::MORTAR }, { 0, BlockSpace::NONMORTAR }, { 1, BlockSpace::LAGRANGE_MULTIPLIER } };
   if ( cs->isEnzymeEnabled() ) {
-    const auto policy = cs->getMfemJacobianData()->policy();
     auto dfdx = BuildMfemBlockJacobian( *cs, *cs->getMethodData(), all_info, all_info );
     const std::vector<std::pair<int, BlockSpace>> nonmortar_info{ { 0, BlockSpace::NONMORTAR } };
     auto dfdn = BuildMfemBlockJacobian( *cs, *cs->getDfDnMethodData(), all_info, nonmortar_info );
     auto dndx = BuildMfemBlockJacobian( *cs, *cs->getDnDxMethodData(), nonmortar_info, nonmortar_info );
 
     if ( !dfdn->IsZeroBlock( 0, 0 ) && !dndx->IsZeroBlock( 0, 0 ) ) {
-      shared::ParSparseMatView dfdn_view( static_cast<mfem::HypreParMatrix&>( dfdn->GetBlock( 0, 0 ) ),
-                                          policy.executionMode() );
-      shared::ParSparseMatView dndx_view( static_cast<mfem::HypreParMatrix&>( dndx->GetBlock( 0, 0 ) ),
-                                          policy.executionMode() );
+      shared::ParSparseMatView dfdn_view( static_cast<mfem::HypreParMatrix&>( dfdn->GetBlock( 0, 0 ) ) );
+      shared::ParSparseMatView dndx_view( static_cast<mfem::HypreParMatrix&>( dndx->GetBlock( 0, 0 ) ) );
       auto block_00 = dfdn_view * dndx_view;
       if ( !dfdx->IsZeroBlock( 0, 0 ) ) {
-        block_00 += shared::ParSparseMatView( static_cast<mfem::HypreParMatrix&>( dfdx->GetBlock( 0, 0 ) ),
-                                              policy.executionMode() );
+        block_00 += shared::ParSparseMatView( static_cast<mfem::HypreParMatrix&>( dfdx->GetBlock( 0, 0 ) ) );
       }
       dfdx->SetBlock( 0, 0, block_00.release() );
     }
 
     if ( !dfdn->IsZeroBlock( 1, 0 ) && !dndx->IsZeroBlock( 0, 0 ) ) {
-      shared::ParSparseMatView dfdn_view( static_cast<mfem::HypreParMatrix&>( dfdn->GetBlock( 1, 0 ) ),
-                                          policy.executionMode() );
-      shared::ParSparseMatView dndx_view( static_cast<mfem::HypreParMatrix&>( dndx->GetBlock( 0, 0 ) ),
-                                          policy.executionMode() );
+      shared::ParSparseMatView dfdn_view( static_cast<mfem::HypreParMatrix&>( dfdn->GetBlock( 1, 0 ) ) );
+      shared::ParSparseMatView dndx_view( static_cast<mfem::HypreParMatrix&>( dndx->GetBlock( 0, 0 ) ) );
       auto block_10 = dfdn_view * dndx_view;
       if ( !dfdx->IsZeroBlock( 1, 0 ) ) {
-        block_10 += shared::ParSparseMatView( static_cast<mfem::HypreParMatrix&>( dfdx->GetBlock( 1, 0 ) ),
-                                              policy.executionMode() );
+        block_10 += shared::ParSparseMatView( static_cast<mfem::HypreParMatrix&>( dfdx->GetBlock( 1, 0 ) ) );
       }
       dfdx->SetBlock( 1, 0, block_10.release() );
     }
@@ -841,7 +835,8 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id )
   return nullptr;
 }
 
-std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id, shared::HyprePolicy destination_policy )
+std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id,
+                                                   shared::MemorySpace destination_memory_space )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
   SLIC_ERROR_ROOT_IF(
@@ -850,7 +845,7 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id, shared::HyprePo
                               cs_id ) );
 
   if ( cs->hasContactFormulation() ) {
-    return copyResultMatrix( cs->getContactFormulationResult().df_dx, destination_policy );
+    return copyResultMatrix( cs->getContactFormulationResult().df_dx, destination_memory_space );
   }
   SLIC_ERROR_ROOT( "getMfemDfDx() is only supported for coupling schemes with a ContactFormulation." );
   return nullptr;
@@ -871,7 +866,8 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id )
   return nullptr;
 }
 
-std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id, shared::HyprePolicy destination_policy )
+std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id,
+                                                   shared::MemorySpace destination_memory_space )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
   SLIC_ERROR_ROOT_IF(
@@ -880,7 +876,7 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id, shared::HyprePo
                               cs_id ) );
 
   if ( cs->hasContactFormulation() ) {
-    return copyResultMatrix( cs->getContactFormulationResult().df_dp, destination_policy );
+    return copyResultMatrix( cs->getContactFormulationResult().df_dp, destination_memory_space );
   }
   SLIC_ERROR_ROOT( "getMfemDfDp() is only supported for coupling schemes with a ContactFormulation." );
   return nullptr;
@@ -901,7 +897,8 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id )
   return nullptr;
 }
 
-std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id, shared::HyprePolicy destination_policy )
+std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian(
+    IndexT cs_id, shared::MemorySpace destination_memory_space )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
   SLIC_ERROR_ROOT_IF(
@@ -910,7 +907,7 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id, 
                               cs_id ) );
 
   if ( cs->hasContactFormulation() ) {
-    return copyResultMatrix( cs->getContactFormulationResult().weighted_gap_jacobian, destination_policy );
+    return copyResultMatrix( cs->getContactFormulationResult().weighted_gap_jacobian, destination_memory_space );
   }
   SLIC_ERROR_ROOT( "getMfemWeightedGapJacobian() is only supported for coupling schemes with a ContactFormulation." );
   return nullptr;
@@ -949,10 +946,10 @@ mfem::HypreParVector getMfemContactGap( IndexT cs_id )
     SLIC_ERROR_ROOT( "No nodal contact gap is available." );
     return {};
   }
-  return copyResultVector( *gap, shared::ParVectorView::policyOf( *gap ) );
+  return copyResultVector( *gap, shared::ParVectorView::memorySpaceOf( *gap ) );
 }
 
-mfem::HypreParVector getMfemContactGap( IndexT cs_id, shared::HyprePolicy destination_policy )
+mfem::HypreParVector getMfemContactGap( IndexT cs_id, shared::MemorySpace destination_memory_space )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
   SLIC_ERROR_ROOT_IF(
@@ -965,7 +962,7 @@ mfem::HypreParVector getMfemContactGap( IndexT cs_id, shared::HyprePolicy destin
     SLIC_ERROR_ROOT( "No nodal contact gap is available." );
     return {};
   }
-  return copyResultVector( *gap, destination_policy );
+  return copyResultVector( *gap, destination_memory_space );
 }
 
 mfem::ParGridFunction& getMfemPressure( IndexT cs_id )
@@ -1010,9 +1007,9 @@ mfem::HypreParVector& getMfemContactPressure( IndexT cs_id )
   return *pressure;
 }
 
-mfem::HypreParVector getMfemContactPressure( IndexT cs_id, shared::HyprePolicy destination_policy )
+mfem::HypreParVector getMfemContactPressure( IndexT cs_id, shared::MemorySpace destination_memory_space )
 {
-  return copyResultVector( getMfemContactPressure( cs_id ), destination_policy );
+  return copyResultVector( getMfemContactPressure( cs_id ), destination_memory_space );
 }
 
 void updateMfemParallelDecomposition( int n_ranks, bool force_new_redecomp )

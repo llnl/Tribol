@@ -183,9 +183,9 @@ struct NodalPenaltyEnforcement {
                                             detail::EnergyMortarNodalQuantities& quantities,
                                             [[maybe_unused]] const ContactFormulationInputs& inputs ) const
   {
-    const auto algebra_policy = jacobian_data.policy();
+    const auto algebra_memory_space = jacobian_data.memorySpace();
     const auto make_vector = [&] {
-      shared::ParVector vector( algebra_policy,
+      shared::ParVector vector( algebra_memory_space,
                                 const_cast<mfem::ParFiniteElementSpace*>( &submesh_data.GetSubmeshFESpace() ) );
       vector.fill( 0.0 );
       return vector;
@@ -234,7 +234,7 @@ struct NodalPenaltyEnforcement {
         [=] TRIBOL_HOST_DEVICE( IndexT node ) { return MdArray<RealT, 2>{ gap_data[node], area_data[node] }; } );
     const auto make_diagonal = [&]( const shared::ParVector& values ) {
       const auto& fes = submesh_data.GetSubmeshFESpace();
-      return shared::ParSparseMat::diagonalMatrix( algebra_policy, fes.GetComm(), fes.GlobalTrueVSize(),
+      return shared::ParSparseMat::diagonalMatrix( algebra_memory_space, fes.GetComm(), fes.GlobalTrueVSize(),
                                                    fes.GetTrueDofOffsets(), values.get() );
     };
     const auto gg = make_diagonal( d2energy_dweighted_gap2 );
@@ -309,8 +309,8 @@ struct NodalLagrangeMultiplierEnforcement {
                                             detail::EnergyMortarNodalQuantities& quantities,
                                             const ContactFormulationInputs& inputs ) const
   {
-    const auto algebra_policy = jacobian_data.policy();
-    shared::ParVector pressure( algebra_policy, *inputs.multiplier );
+    const auto algebra_memory_space = jacobian_data.memorySpace();
+    shared::ParVector pressure( algebra_memory_space, *inputs.multiplier );
     const RealT energy = pressure.dot( quantities.weighted_gap.values );
     auto& weighted_gap_jacobian = quantities.weighted_gap.jacobian;
     auto assembled_residual = pressure * weighted_gap_jacobian;

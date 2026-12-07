@@ -26,46 +26,48 @@ struct ProlongationOperand {
   mfem::HypreParMatrix* matrix;
 };
 
-ProlongationOperand PrepareProlongation( mfem::HypreParMatrix* matrix, shared::HyprePolicy source_policy,
-                                         shared::HyprePolicy operation_policy )
+ProlongationOperand PrepareProlongation( mfem::HypreParMatrix* matrix, shared::MemorySpace source_memory_space,
+                                         shared::MemorySpace operation_memory_space )
 {
-  if ( source_policy.memorySpace() == operation_policy.memorySpace() ) {
+  if ( source_memory_space == operation_memory_space ) {
     return { nullptr, matrix };
   }
   shared::ParSparseMatView source( *matrix );
-  auto owned = std::make_unique<shared::ParSparseMat>( source.cloneTo( operation_policy ) );
+  auto owned = std::make_unique<shared::ParSparseMat>( source.cloneTo( operation_memory_space ) );
   auto* owned_matrix = &owned->get();
   return { std::move( owned ), owned_matrix };
 }
 
-shared::HyprePolicy SelectAssemblyPolicy( shared::HyprePolicy test_policy, shared::HyprePolicy trial_policy,
-                                          shared::HyprePolicy destination_policy )
+shared::MemorySpace SelectAssemblyMemorySpace( shared::MemorySpace test_memory_space,
+                                                shared::MemorySpace trial_memory_space,
+                                                shared::MemorySpace destination_memory_space )
 {
-  if ( test_policy.memorySpace() != trial_policy.memorySpace() ) {
-    return destination_policy;
+  if ( test_memory_space != trial_memory_space ) {
+    return destination_memory_space;
   }
-  if ( test_policy.memorySpace() == destination_policy.memorySpace() ) {
-    return destination_policy;
+  if ( test_memory_space == destination_memory_space ) {
+    return destination_memory_space;
   }
-  return test_policy;
+  return test_memory_space;
 }
 
 shared::ParSparseMat AssembleTrueMatrix( shared::ParSparseMat matrix, mfem::HypreParMatrix* test_prolongation,
                                          mfem::HypreParMatrix* trial_prolongation,
-                                         shared::HyprePolicy destination_policy )
+                                         shared::MemorySpace destination_memory_space )
 {
-  const auto test_policy = shared::ParSparseMatView::policyOf( *test_prolongation );
-  const auto trial_policy = shared::ParSparseMatView::policyOf( *trial_prolongation );
-  const auto operation_policy = SelectAssemblyPolicy( test_policy, trial_policy, destination_policy );
-  auto test_operand = PrepareProlongation( test_prolongation, test_policy, operation_policy );
-  auto trial_operand = PrepareProlongation( trial_prolongation, trial_policy, operation_policy );
-  shared::ParSparseMatView test_view( *test_operand.matrix, operation_policy.executionMode() );
-  shared::ParSparseMatView trial_view( *trial_operand.matrix, operation_policy.executionMode() );
+  const auto test_memory_space = shared::ParSparseMatView::memorySpaceOf( *test_prolongation );
+  const auto trial_memory_space = shared::ParSparseMatView::memorySpaceOf( *trial_prolongation );
+  const auto operation_memory_space =
+      SelectAssemblyMemorySpace( test_memory_space, trial_memory_space, destination_memory_space );
+  auto test_operand = PrepareProlongation( test_prolongation, test_memory_space, operation_memory_space );
+  auto trial_operand = PrepareProlongation( trial_prolongation, trial_memory_space, operation_memory_space );
+  shared::ParSparseMatView test_view( *test_operand.matrix );
+  shared::ParSparseMatView trial_view( *trial_operand.matrix );
   auto result = shared::ParSparseMat::rap( test_view, matrix, trial_view );
-  if ( result.policy() == destination_policy ) {
+  if ( result.memorySpace() == destination_memory_space ) {
     return result;
   }
-  return result.cloneTo( destination_policy );
+  return result.cloneTo( destination_memory_space );
 }
 
 }  // namespace
@@ -186,12 +188,12 @@ MatrixTransfer::MatrixTransfer( const mfem::ParFiniteElementSpace& parent_test_f
 shared::ParSparseMat MatrixTransfer::TransferToParallel( const axom::Array<int>& test_elem_idx,
                                                          const axom::Array<int>& trial_elem_idx,
                                                          const axom::Array<mfem::DenseMatrix>& src_elem_mat,
-                                                         shared::HyprePolicy destination_policy,
+                                                         shared::MemorySpace destination_memory_space,
                                                          bool parallel_assemble ) const
 {
   auto J_sparse = TransferToParallelSparse( test_elem_idx, trial_elem_idx, src_elem_mat );
   J_sparse.Finalize();
-  return ConvertToParSparseMat( std::move( J_sparse ), destination_policy, parallel_assemble );
+  return ConvertToParSparseMat( std::move( J_sparse ), destination_memory_space, parallel_assemble );
 }
 
 mfem::SparseMatrix MatrixTransfer::TransferToParallelSparse( const axom::Array<int>& test_elem_idx,
@@ -259,7 +261,7 @@ shared::ParSparseMat MatrixTransfer::TransferToParallel( const axom::Array<int>&
                                                          const axom::Array<int>& trial_elem_idx,
                                                          const axom::Array<RealT>& src_elem_mat_data,
                                                          const axom::Array<int>& src_elem_mat_offsets,
-                                                         shared::HyprePolicy destination_policy,
+                                                         shared::MemorySpace destination_memory_space,
                                                          bool parallel_assemble ) const
 {
   TRIBOL_MARK_FUNCTION;
@@ -393,7 +395,7 @@ shared::ParSparseMat MatrixTransfer::TransferToParallel( const axom::Array<int>&
   TRIBOL_MARK_END( "CSRConstruction" );
 
   if ( !parallel_assemble ) {
-    return shared::ParSparseMat( destination_policy, getMPIUtility().MPIComm(), num_rows,
+    return shared::ParSparseMat( destination_memory_space, getMPIUtility().MPIComm(), num_rows,
                                  parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), I_ptr.data(),
                                  J_ptr.data(), data_ptr.data(), parent_test_fes_.GetDofOffsets(),
                                  parent_trial_fes_.GetDofOffsets() );
@@ -401,17 +403,19 @@ shared::ParSparseMat MatrixTransfer::TransferToParallel( const axom::Array<int>&
 
   auto* test_prolongation = parent_test_fes_.Dof_TrueDof_Matrix();
   auto* trial_prolongation = parent_trial_fes_.Dof_TrueDof_Matrix();
-  const auto operation_policy =
-      SelectAssemblyPolicy( shared::ParSparseMatView::policyOf( *test_prolongation ),
-                            shared::ParSparseMatView::policyOf( *trial_prolongation ), destination_policy );
-  shared::ParSparseMat J_full( operation_policy, getMPIUtility().MPIComm(), num_rows, parent_test_fes_.GlobalVSize(),
-                               parent_trial_fes_.GlobalVSize(), I_ptr.data(), J_ptr.data(), data_ptr.data(),
-                               parent_test_fes_.GetDofOffsets(), parent_trial_fes_.GetDofOffsets() );
-  return AssembleTrueMatrix( std::move( J_full ), test_prolongation, trial_prolongation, destination_policy );
+  const auto operation_memory_space = SelectAssemblyMemorySpace(
+      shared::ParSparseMatView::memorySpaceOf( *test_prolongation ),
+      shared::ParSparseMatView::memorySpaceOf( *trial_prolongation ), destination_memory_space );
+  shared::ParSparseMat J_full( operation_memory_space, getMPIUtility().MPIComm(), num_rows,
+                               parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), I_ptr.data(),
+                               J_ptr.data(), data_ptr.data(), parent_test_fes_.GetDofOffsets(),
+                               parent_trial_fes_.GetDofOffsets() );
+  return AssembleTrueMatrix( std::move( J_full ), test_prolongation, trial_prolongation,
+                             destination_memory_space );
 }
 
 shared::ParSparseMat MatrixTransfer::ConvertToParSparseMat( mfem::SparseMatrix&& sparse,
-                                                            shared::HyprePolicy destination_policy,
+                                                            shared::MemorySpace destination_memory_space,
                                                             bool parallel_assemble ) const
 {
   SLIC_ERROR_IF(
@@ -437,7 +441,7 @@ shared::ParSparseMat MatrixTransfer::ConvertToParSparseMat( mfem::SparseMatrix&&
   J_bigint.HostRead();
 
   if ( !parallel_assemble ) {
-    return shared::ParSparseMat( destination_policy, getMPIUtility().MPIComm(), parent_test_fes_.GetVSize(),
+    return shared::ParSparseMat( destination_memory_space, getMPIUtility().MPIComm(), parent_test_fes_.GetVSize(),
                                  parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), sparse.GetI(),
                                  J_bigint.GetData(), sparse.GetData(), parent_test_fes_.GetDofOffsets(),
                                  parent_trial_fes_.GetDofOffsets() );
@@ -445,14 +449,15 @@ shared::ParSparseMat MatrixTransfer::ConvertToParSparseMat( mfem::SparseMatrix&&
 
   auto* test_prolongation = parent_test_fes_.Dof_TrueDof_Matrix();
   auto* trial_prolongation = parent_trial_fes_.Dof_TrueDof_Matrix();
-  const auto operation_policy =
-      SelectAssemblyPolicy( shared::ParSparseMatView::policyOf( *test_prolongation ),
-                            shared::ParSparseMatView::policyOf( *trial_prolongation ), destination_policy );
-  shared::ParSparseMat J_full( operation_policy, getMPIUtility().MPIComm(), parent_test_fes_.GetVSize(),
+  const auto operation_memory_space = SelectAssemblyMemorySpace(
+      shared::ParSparseMatView::memorySpaceOf( *test_prolongation ),
+      shared::ParSparseMatView::memorySpaceOf( *trial_prolongation ), destination_memory_space );
+  shared::ParSparseMat J_full( operation_memory_space, getMPIUtility().MPIComm(), parent_test_fes_.GetVSize(),
                                parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), sparse.GetI(),
                                J_bigint.GetData(), sparse.GetData(), parent_test_fes_.GetDofOffsets(),
                                parent_trial_fes_.GetDofOffsets() );
-  return AssembleTrueMatrix( std::move( J_full ), test_prolongation, trial_prolongation, destination_policy );
+  return AssembleTrueMatrix( std::move( J_full ), test_prolongation, trial_prolongation,
+                             destination_memory_space );
 }
 
 axom::Array<int> MatrixTransfer::buildRedecomp2ParentElemRank( const RedecompMesh& redecomp, bool mark_ghost )

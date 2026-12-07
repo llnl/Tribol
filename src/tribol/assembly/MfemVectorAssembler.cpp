@@ -47,9 +47,8 @@ shared::ParVector MfemVectorAssembler::assemble( ExecutionMode execution_mode ) 
     memory_space = MemorySpace::Device;
   }
 #endif
-  const shared::HyprePolicy policy( memory_space, execution_mode );
   auto* final_fes = const_cast<mfem::ParFiniteElementSpace*>( &space_.final_fes );
-  shared::ParVector result( policy, final_fes );
+  shared::ParVector result( memory_space, final_fes );
   result.fill( 0.0 );
   mfem::Vector local;
   local.UseDevice( use_device );
@@ -57,13 +56,13 @@ shared::ParVector MfemVectorAssembler::assemble( ExecutionMode execution_mode ) 
   local = 0.0;
   space_.transfer( redecomp_values_, local );
   auto* mfem_prolongation = final_fes->Dof_TrueDof_Matrix();
-  const auto source_policy = shared::ParSparseMatView::policyOf( *mfem_prolongation );
-  if ( source_policy.memorySpace() == policy.memorySpace() ) {
-    shared::ParSparseMatView source( *mfem_prolongation, policy.executionMode() );
+  const auto source_memory_space = shared::ParSparseMatView::memorySpaceOf( *mfem_prolongation );
+  if ( source_memory_space == memory_space ) {
+    shared::ParSparseMatView source( *mfem_prolongation );
     source.multTranspose( local, result.get() );
   } else {
     shared::ParSparseMatView source( *mfem_prolongation );
-    auto owned_prolongation = source.cloneTo( policy );
+    auto owned_prolongation = source.cloneTo( memory_space );
     owned_prolongation.multTranspose( local, result.get() );
   }
   return result;

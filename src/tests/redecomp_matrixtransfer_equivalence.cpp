@@ -49,9 +49,8 @@ shared::RealT MaxAbsDiff( const shared::ParSparseMat& A, const shared::ParSparse
 {
   auto* A_nc = const_cast<mfem::HypreParMatrix*>( &A.get() );
   auto* B_nc = const_cast<mfem::HypreParMatrix*>( &B.get() );
-  auto diff =
-      shared::ParSparseMatView( *A_nc, A.executionMode() ) - shared::ParSparseMatView( *B_nc, B.executionMode() );
-  auto host_diff = diff.cloneTo( shared::HyprePolicy::hostSequential() );
+  auto diff = shared::ParSparseMatView( *A_nc ) - shared::ParSparseMatView( *B_nc );
+  auto host_diff = diff.cloneTo( shared::MemorySpace::Host );
   return MaxAbsEntry( host_diff.get() );
 }
 
@@ -104,19 +103,19 @@ TEST( MatrixTransfer, dense_and_flat_overloads_match )
   }
 
   redecomp::MatrixTransfer xfer( par_test_fes, par_trial_fes, redecomp_test_fes, redecomp_trial_fes );
-  std::vector<shared::HyprePolicy> policies{ shared::HyprePolicy::hostSequential() };
+  std::vector<shared::MemorySpace> memory_spaces{ shared::MemorySpace::Host };
 #if defined( TRIBOL_USE_UMPIRE ) && defined( TRIBOL_USE_CUDA )
-  policies.emplace_back( shared::MemorySpace::Device, shared::ExecutionMode::Cuda );
+  memory_spaces.emplace_back( shared::MemorySpace::Device );
 #elif defined( TRIBOL_USE_UMPIRE ) && defined( TRIBOL_USE_HIP )
-  policies.emplace_back( shared::MemorySpace::Device, shared::ExecutionMode::Hip );
+  memory_spaces.emplace_back( shared::MemorySpace::Device );
 #endif
 
-  for ( const auto& policy : policies ) {
+  for ( const auto memory_space : memory_spaces ) {
     for ( bool parallel_assemble : { false, true } ) {
-      auto A = xfer.TransferToParallel( elem_idx, elem_idx, elem_mats, policy, parallel_assemble );
-      auto B = xfer.TransferToParallel( elem_idx, elem_idx, flat_data, flat_offsets, policy, parallel_assemble );
-      EXPECT_EQ( A.policy(), policy );
-      EXPECT_EQ( B.policy(), policy );
+      auto A = xfer.TransferToParallel( elem_idx, elem_idx, elem_mats, memory_space, parallel_assemble );
+      auto B = xfer.TransferToParallel( elem_idx, elem_idx, flat_data, flat_offsets, memory_space, parallel_assemble );
+      EXPECT_EQ( A.memorySpace(), memory_space );
+      EXPECT_EQ( B.memorySpace(), memory_space );
       EXPECT_LT( MaxAbsDiff( A, B ), 1.0e-13 );
     }
   }

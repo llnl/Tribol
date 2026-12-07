@@ -6,7 +6,7 @@
 #ifndef SRC_TESTS_SCOPEDHYPRESETTINGS_HPP_
 #define SRC_TESTS_SCOPEDHYPRESETTINGS_HPP_
 
-#include "shared/math/HyprePolicy.hpp"
+#include "shared/common/ExecModel.hpp"
 
 namespace test_utils {
 
@@ -14,11 +14,11 @@ namespace test_utils {
 class ScopedHypreSettings {
  public:
   /**
-   * @brief Select the HYPRE settings represented by policy.
-   * @param policy Concrete settings required by the test.
+   * @brief Select the HYPRE settings compatible with one memory space.
+   * @param memory_space Concrete storage required by the test.
    */
-  explicit ScopedHypreSettings( const shared::HyprePolicy& policy )
-      : ScopedHypreSettings( policy.hypreMemoryLocation(), policy.hypreExecutionPolicy() )
+  explicit ScopedHypreSettings( shared::MemorySpace memory_space )
+      : ScopedHypreSettings( memoryLocation( memory_space ), executionPolicy( memory_space ) )
   {
   }
 
@@ -46,6 +46,25 @@ class ScopedHypreSettings {
   ScopedHypreSettings& operator=( const ScopedHypreSettings& ) = delete;
 
  private:
+  static HYPRE_MemoryLocation memoryLocation( shared::MemorySpace memory_space )
+  {
+    if ( memory_space == shared::MemorySpace::Host ) {
+      return HYPRE_MEMORY_HOST;
+    }
+#ifdef TRIBOL_USE_UMPIRE
+    if ( memory_space == shared::MemorySpace::Device ) {
+      return HYPRE_MEMORY_DEVICE;
+    }
+#endif
+    SLIC_ERROR( "HYPRE tests require concrete Host or Device memory." );
+    return HYPRE_MEMORY_HOST;
+  }
+
+  static HYPRE_ExecutionPolicy executionPolicy( shared::MemorySpace memory_space )
+  {
+    return memoryLocation( memory_space ) == HYPRE_MEMORY_HOST ? HYPRE_EXEC_HOST : HYPRE_EXEC_DEVICE;
+  }
+
   HYPRE_MemoryLocation previous_memory_location_{};
   HYPRE_ExecutionPolicy previous_execution_policy_{};
 };

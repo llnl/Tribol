@@ -211,10 +211,10 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
     tribol::setLagrangeMultiplierOptions( cs_id, tribol::ImplicitEvalMode::MORTAR_RESIDUAL_JACOBIAN );
     auto* coupling_scheme = tribol::CouplingSchemeManager::getInstance().findData( cs_id );
     ASSERT_NE( coupling_scheme, nullptr );
-    const auto algebra_policy =
-        shared::HyprePolicy::fromExecutionMode( coupling_scheme->getMfemMeshData()->GetExecutionMode() );
-    if ( K_elastic.policy() != algebra_policy ) {
-      K_elastic = K_elastic.cloneTo( algebra_policy );
+    const auto algebra_memory_space =
+        shared::memorySpaceForExecution( coupling_scheme->getMfemMeshData()->GetExecutionMode() );
+    if ( K_elastic.memorySpace() != algebra_memory_space ) {
+      K_elastic = K_elastic.cloneTo( algebra_memory_space );
     }
 
     auto& pressure = tribol::getMfemPressure( cs_id );
@@ -300,17 +300,16 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         // NOTE: H may be null on the first Newton iteration when lambda = 0
         std::optional<shared::ParSparseMat> H;
         if ( H_ptr ) {
-          H.emplace( std::move( H_ptr ), algebra_policy.executionMode() );
+          H.emplace( std::move( H_ptr ) );
         }
 
         shared::ParSparseMat J_uu =
             ( H && H->get().NumRows() > 0 )
-                ? ( shared::ParSparseMatView( K_elastic.get(), algebra_policy.executionMode() ) +
-                    shared::ParSparseMatView( H->get(), algebra_policy.executionMode() ) )
-                : ( shared::ParSparseMatView( K_elastic.get(), algebra_policy.executionMode() ) * 1.0 );
+                ? ( shared::ParSparseMatView( K_elastic.get() ) + shared::ParSparseMatView( H->get() ) )
+                : ( shared::ParSparseMatView( K_elastic.get() ) * 1.0 );
 
         // G^T for the (0,1) block
-        shared::ParSparseMat G_T( std::move( G_T_ptr ), algebra_policy.executionMode() );
+        shared::ParSparseMat G_T( std::move( G_T_ptr ) );
 
         // ---- Apply essential BCs ----
         // Zero out essential DOF rows/cols in J_uu
@@ -347,8 +346,8 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         mfem::BlockVector delta( block_offsets );
         delta = 0.0;
 
-        // The block solver accesses raw MFEM matrices, so its HYPRE settings must match the common block policy.
-        test_utils::ScopedHypreSettings solver_policy( J_uu.policy() );
+        // The block solver accesses raw MFEM matrices, so its HYPRE settings must match their common memory space.
+        test_utils::ScopedHypreSettings solver_memory_settings( J_uu.memorySpace() );
         mfem::MINRESSolver solver( MPI_COMM_WORLD );
         solver.SetRelTol( 1.0e-10 );
         solver.SetAbsTol( 1.0e-14 );

@@ -12,7 +12,7 @@
 
 #include "mfem.hpp"
 
-#include "shared/math/HyprePolicy.hpp"
+#include "shared/common/ExecModel.hpp"
 #include "tribol/common/Parameters.hpp"
 #include "tribol/common/ExecModel.hpp"
 
@@ -297,10 +297,10 @@ mfem::HypreParVector getMfemContactResidual( IndexT cs_id );
 /**
  * @brief Return an independent contact residual copy in a requested HYPRE policy.
  * @param cs_id Coupling scheme id with a registered MFEM mesh.
- * @param destination_policy Policy for the returned vector's numerical data.
+ * @param destination_memory_space Memory space for the returned vector's numerical data.
  * @return Caller-owned true-dof contact residual.
  */
-mfem::HypreParVector getMfemContactResidual( IndexT cs_id, shared::HyprePolicy destination_policy );
+mfem::HypreParVector getMfemContactResidual( IndexT cs_id, shared::MemorySpace destination_memory_space );
 
 /**
  * @brief Get assembled contact contributions for the Jacobian matrix
@@ -348,10 +348,11 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id );
 /**
  * @brief Return an independent residual-displacement Jacobian copy in a requested HYPRE policy.
  * @param cs_id Coupling scheme id with a registered MFEM mesh.
- * @param destination_policy Policy for the returned matrix's numerical data.
+ * @param destination_memory_space Memory space for the returned matrix's numerical data.
  * @return Caller-owned matrix, or null when the result was not calculated.
  */
-std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id, shared::HyprePolicy destination_policy );
+std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id,
+                                                   shared::MemorySpace destination_memory_space );
 
 /**
  * @brief Get the derivative of the residual with respect to pressure
@@ -368,10 +369,11 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id );
 /**
  * @brief Return an independent residual-pressure Jacobian copy in a requested HYPRE policy.
  * @param cs_id Coupling scheme id with a registered MFEM mesh.
- * @param destination_policy Policy for the returned matrix's numerical data.
+ * @param destination_memory_space Memory space for the returned matrix's numerical data.
  * @return Caller-owned matrix, or null when the result was not calculated.
  */
-std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id, shared::HyprePolicy destination_policy );
+std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id,
+                                                   shared::MemorySpace destination_memory_space );
 
 /**
  * @brief Get the weighted-gap coordinate Jacobian
@@ -388,11 +390,11 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id )
 /**
  * @brief Return an independent weighted-gap Jacobian copy in a requested HYPRE policy.
  * @param cs_id Coupling scheme id with a registered MFEM mesh.
- * @param destination_policy Policy for the returned matrix's numerical data.
+ * @param destination_memory_space Memory space for the returned matrix's numerical data.
  * @return Caller-owned matrix, or null when the result was not calculated.
  */
 std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id,
-                                                                  shared::HyprePolicy destination_policy );
+                                                                  shared::MemorySpace destination_memory_space );
 
 /**
  * @brief Returns a legacy-method gap vector to a given mfem::Vector
@@ -431,10 +433,10 @@ mfem::HypreParVector getMfemContactGap( IndexT cs_id );
 /**
  * @brief Return an independent contact-gap copy in a requested HYPRE policy.
  * @param cs_id Coupling scheme id with a registered MFEM mesh.
- * @param destination_policy Policy for the returned vector's numerical data.
+ * @param destination_memory_space Memory space for the returned vector's numerical data.
  * @return Caller-owned true-dof contact gap.
  */
-mfem::HypreParVector getMfemContactGap( IndexT cs_id, shared::HyprePolicy destination_policy );
+mfem::HypreParVector getMfemContactGap( IndexT cs_id, shared::MemorySpace destination_memory_space );
 
 /**
  * @brief Returns reference to nodal pressure vector on the submesh surface
@@ -467,10 +469,10 @@ mfem::HypreParVector& getMfemContactPressure( IndexT cs_id );
 /**
  * @brief Return an independent contact-pressure copy in a requested HYPRE policy.
  * @param cs_id Coupling scheme id with a registered MFEM mesh.
- * @param destination_policy Policy for the returned vector's numerical data.
+ * @param destination_memory_space Memory space for the returned vector's numerical data.
  * @return Caller-owned true-dof contact pressure or multiplier input.
  */
-mfem::HypreParVector getMfemContactPressure( IndexT cs_id, shared::HyprePolicy destination_policy );
+mfem::HypreParVector getMfemContactPressure( IndexT cs_id, shared::MemorySpace destination_memory_space );
 
 /**
  * @brief Updates mesh parallel decomposition and related grid functions/Jacobian when coordinates are updated

@@ -364,7 +364,7 @@ TEST_P( MfemEnergyMortarFormulationTest, returns_owned_outputs_for_each_calculat
 
 // Public copy getters preserve native residency by default and honor an explicit destination without changing the
 // coupling scheme's retained results.
-TEST_P( MfemEnergyMortarFormulationTest, result_getters_copy_to_explicit_policies )
+TEST_P( MfemEnergyMortarFormulationTest, result_getters_copy_to_explicit_memory_spaces )
 {
   using namespace tribol;
   constexpr int contact_rank_count = 1;
@@ -372,48 +372,42 @@ TEST_P( MfemEnergyMortarFormulationTest, result_getters_copy_to_explicit_policie
   RealT dt = 1.0;
   ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
   auto& coupling_scheme = CouplingSchemeManager::getInstance().at( coupling_scheme_id );
-  const auto native_policy = coupling_scheme.getMfemJacobianData()->policy();
+  const auto native_memory_space = coupling_scheme.getMfemJacobianData()->memorySpace();
 
   const auto native_residual = getMfemContactResidual( coupling_scheme_id );
-  const auto host_residual = getMfemContactResidual( coupling_scheme_id, shared::HyprePolicy::hostSequential() );
-  EXPECT_TRUE( shared::ParVectorView::policyOf( native_residual ) == native_policy );
-  EXPECT_TRUE( shared::ParVectorView::policyOf( host_residual ) == shared::HyprePolicy::hostSequential() );
+  const auto host_residual = getMfemContactResidual( coupling_scheme_id, shared::MemorySpace::Host );
+  EXPECT_EQ( shared::ParVectorView::memorySpaceOf( native_residual ), native_memory_space );
+  EXPECT_EQ( shared::ParVectorView::memorySpaceOf( host_residual ), shared::MemorySpace::Host );
 
   const auto native_dfdx = getMfemDfDx( coupling_scheme_id );
-  const auto host_dfdx = getMfemDfDx( coupling_scheme_id, shared::HyprePolicy::hostSequential() );
+  const auto host_dfdx = getMfemDfDx( coupling_scheme_id, shared::MemorySpace::Host );
   ASSERT_NE( native_dfdx, nullptr );
   ASSERT_NE( host_dfdx, nullptr );
   EXPECT_NE( native_dfdx.get(), host_dfdx.get() );
-  EXPECT_TRUE( shared::ParSparseMatView::policyOf( *native_dfdx ) == native_policy );
-  EXPECT_TRUE( shared::ParSparseMatView::policyOf( *host_dfdx ) == shared::HyprePolicy::hostSequential() );
+  EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( *native_dfdx ), native_memory_space );
+  EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( *host_dfdx ), shared::MemorySpace::Host );
 
   const bool uses_nodal_enforcement = std::get<0>( GetParam() ) == EnforcementLocation::Nodal;
   if ( uses_nodal_enforcement ) {
-    const auto host_gap = getMfemContactGap( coupling_scheme_id, shared::HyprePolicy::hostSequential() );
-    const auto host_pressure = getMfemContactPressure( coupling_scheme_id, shared::HyprePolicy::hostSequential() );
-    const auto host_gap_jacobian =
-        getMfemWeightedGapJacobian( coupling_scheme_id, shared::HyprePolicy::hostSequential() );
-    EXPECT_TRUE( shared::ParVectorView::policyOf( host_gap ) == shared::HyprePolicy::hostSequential() );
-    EXPECT_TRUE( shared::ParVectorView::policyOf( host_pressure ) == shared::HyprePolicy::hostSequential() );
+    const auto host_gap = getMfemContactGap( coupling_scheme_id, shared::MemorySpace::Host );
+    const auto host_pressure = getMfemContactPressure( coupling_scheme_id, shared::MemorySpace::Host );
+    const auto host_gap_jacobian = getMfemWeightedGapJacobian( coupling_scheme_id, shared::MemorySpace::Host );
+    EXPECT_EQ( shared::ParVectorView::memorySpaceOf( host_gap ), shared::MemorySpace::Host );
+    EXPECT_EQ( shared::ParVectorView::memorySpaceOf( host_pressure ), shared::MemorySpace::Host );
     ASSERT_NE( host_gap_jacobian, nullptr );
-    EXPECT_TRUE( shared::ParSparseMatView::policyOf( *host_gap_jacobian ) == shared::HyprePolicy::hostSequential() );
+    EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( *host_gap_jacobian ), shared::MemorySpace::Host );
   }
 
-  EXPECT_EQ( getMfemDfDp( coupling_scheme_id, shared::HyprePolicy::hostSequential() ), nullptr );
+  EXPECT_EQ( getMfemDfDp( coupling_scheme_id, shared::MemorySpace::Host ), nullptr );
 
-#if defined( TRIBOL_USE_UMPIRE ) && defined( TRIBOL_USE_CUDA )
-  const shared::HyprePolicy device_policy( shared::MemorySpace::Device, shared::ExecutionMode::Cuda );
-#elif defined( TRIBOL_USE_UMPIRE ) && defined( TRIBOL_USE_HIP )
-  const shared::HyprePolicy device_policy( shared::MemorySpace::Device, shared::ExecutionMode::Hip );
-#endif
 #if defined( TRIBOL_USE_UMPIRE ) && ( defined( TRIBOL_USE_CUDA ) || defined( TRIBOL_USE_HIP ) )
-  const auto device_residual = getMfemContactResidual( coupling_scheme_id, device_policy );
-  const auto device_dfdx = getMfemDfDx( coupling_scheme_id, device_policy );
-  EXPECT_TRUE( shared::ParVectorView::policyOf( device_residual ) == device_policy );
+  const auto device_residual = getMfemContactResidual( coupling_scheme_id, shared::MemorySpace::Device );
+  const auto device_dfdx = getMfemDfDx( coupling_scheme_id, shared::MemorySpace::Device );
+  EXPECT_EQ( shared::ParVectorView::memorySpaceOf( device_residual ), shared::MemorySpace::Device );
   ASSERT_NE( device_dfdx, nullptr );
-  EXPECT_TRUE( shared::ParSparseMatView::policyOf( *device_dfdx ) == device_policy );
-  EXPECT_TRUE( shared::ParVectorView::policyOf( native_residual ) == native_policy );
-  EXPECT_TRUE( shared::ParSparseMatView::policyOf( *native_dfdx ) == native_policy );
+  EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( *device_dfdx ), shared::MemorySpace::Device );
+  EXPECT_EQ( shared::ParVectorView::memorySpaceOf( native_residual ), native_memory_space );
+  EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( *native_dfdx ), native_memory_space );
 #endif
 }
 
@@ -760,12 +754,12 @@ TEST( MfemEnergyMortarConfiguration, lm_residuals_use_supplied_multiplier )
 
   tribol::RealT dt = 1.0;
   ASSERT_EQ( tribol::update( coupling_scheme_id, 0.0, dt ), 0 );
-  const auto host_policy = shared::HyprePolicy::hostSequential();
-  const auto dfdp_copy = tribol::getMfemDfDp( coupling_scheme_id, host_policy );
-  const auto pressure_copy = tribol::getMfemContactPressure( coupling_scheme_id, host_policy );
+  const auto host_memory_space = shared::MemorySpace::Host;
+  const auto dfdp_copy = tribol::getMfemDfDp( coupling_scheme_id, host_memory_space );
+  const auto pressure_copy = tribol::getMfemContactPressure( coupling_scheme_id, host_memory_space );
   ASSERT_NE( dfdp_copy, nullptr );
-  EXPECT_TRUE( shared::ParSparseMatView::policyOf( *dfdp_copy ) == host_policy );
-  EXPECT_TRUE( shared::ParVectorView::policyOf( pressure_copy ) == host_policy );
+  EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( *dfdp_copy ), host_memory_space );
+  EXPECT_EQ( shared::ParVectorView::memorySpaceOf( pressure_copy ), host_memory_space );
   EXPECT_EQ( &tribol::getMfemContactPressure( coupling_scheme_id ), &multiplier );
 }
 

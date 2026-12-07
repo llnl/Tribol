@@ -32,56 +32,53 @@ mfem::HypreParVector& RequireVector( mfem::HypreParVector* vector )
 
 }  // namespace
 
-ParVectorView::ParVectorView( mfem::HypreParVector& vector ) : ParVectorView( &vector, policyOf( vector ) ) {}
+ParVectorView::ParVectorView( mfem::HypreParVector& vector ) : ParVectorView( &vector, memorySpaceOf( vector ) ) {}
 
-ParVectorView::ParVectorView( mfem::HypreParVector& vector, ExecutionMode execution_mode )
-    : ParVectorView( &vector, HyprePolicy( policyOf( vector ).memorySpace(), execution_mode ) )
+ParVectorView::ParVectorView( mfem::HypreParVector* vec, MemorySpace memory_space )
+    : vec_( vec ), memory_space_( memory_space )
 {
+  detail::HypreMemory::validate( memory_space_ );
+  validateMemorySpace();
 }
 
-ParVectorView::ParVectorView( mfem::HypreParVector* vec, HyprePolicy policy ) : vec_( vec ), policy_( policy )
+MemorySpace ParVectorView::memorySpaceOf( const mfem::HypreParVector& vector )
 {
-  validatePolicy();
+  return detail::HypreMemory::fromLocation( GetVectorMemoryLocation( &vector ) );
 }
 
-HyprePolicy ParVectorView::policyOf( const mfem::HypreParVector& vector )
-{
-  return HyprePolicy::fromHypreMemoryLocation( GetVectorMemoryLocation( &vector ) );
-}
-
-void ParVectorView::validatePolicy() const
+void ParVectorView::validateMemorySpace() const
 {
   if ( vec_ != nullptr ) {
-    SLIC_ERROR_IF( GetVectorMemoryLocation( vec_ ) != policy_.hypreMemoryLocation(),
-                   "ParVector policy does not match the active HYPRE vector data." );
+    SLIC_ERROR_IF( GetVectorMemoryLocation( vec_ ) != detail::HypreMemory::location( memory_space_ ),
+                   "ParVector memory space does not match the active HYPRE vector data." );
   }
 }
 
-void ParVectorView::validateMatchingPolicy( const ParVectorView& other ) const
+void ParVectorView::validateMatchingMemorySpace( const ParVectorView& other ) const
 {
-  validatePolicy();
-  other.validatePolicy();
-  SLIC_ERROR_IF( policy_ != other.policy_, "ParVector operands require identical HYPRE policies." );
+  validateMemorySpace();
+  other.validateMemorySpace();
+  SLIC_ERROR_IF( memory_space_ != other.memory_space_, "ParVector operands require identical memory spaces." );
 }
 
 void ParVectorView::fill( RealT val )
 {
-  validatePolicy();
-  HyprePolicy::ScopedActivation scoped_policy( policy_ );
+  validateMemorySpace();
+  detail::HypreMemory::ScopedActivation scoped_memory( memory_space_ );
   *vec_ = val;
 }
 
 mfem::real_t ParVectorView::max() const
 {
-  validatePolicy();
-  HyprePolicy::ScopedActivation scoped_policy( policy_ );
+  validateMemorySpace();
+  detail::HypreMemory::ScopedActivation scoped_memory( memory_space_ );
   return vec_->Max();
 }
 
 mfem::real_t ParVectorView::min() const
 {
-  validatePolicy();
-  HyprePolicy::ScopedActivation scoped_policy( policy_ );
+  validateMemorySpace();
+  detail::HypreMemory::ScopedActivation scoped_memory( memory_space_ );
   return vec_->Min();
 }
 
@@ -89,8 +86,7 @@ ParVector::~ParVector()
 {
   if ( owned_vec_ ) {
     const auto memory_location = GetVectorMemoryLocation( owned_vec_.get() );
-    const auto execution_policy = memory_location == HYPRE_MEMORY_HOST ? HYPRE_EXEC_HOST : HYPRE_EXEC_DEVICE;
-    HyprePolicy::ScopedActivation scoped_policy( memory_location, execution_policy );
+    detail::HypreMemory::ScopedActivation scoped_memory( memory_location );
     owned_vec_.reset();
     vec_ = nullptr;
   }
@@ -98,41 +94,31 @@ ParVector::~ParVector()
 
 ParVector::ParVector( mfem::HypreParVector* vec ) : ParVectorView( RequireVector( vec ) ), owned_vec_( vec ) {}
 
-ParVector::ParVector( mfem::HypreParVector* vec, ExecutionMode execution_mode )
-    : ParVectorView( RequireVector( vec ), execution_mode ), owned_vec_( vec )
-{
-}
-
 ParVector::ParVector( std::unique_ptr<mfem::HypreParVector> vec )
     : ParVectorView( RequireVector( vec.get() ) ), owned_vec_( std::move( vec ) )
 {
 }
 
-ParVector::ParVector( std::unique_ptr<mfem::HypreParVector> vec, ExecutionMode execution_mode )
-    : ParVectorView( RequireVector( vec.get() ), execution_mode ), owned_vec_( std::move( vec ) )
+ParVector::ParVector( MemorySpace memory_space, mfem::HypreParVector* vec )
+    : ParVectorView( vec, memory_space ), owned_vec_( vec )
 {
 }
 
-ParVector::ParVector( HyprePolicy policy, mfem::HypreParVector* vec ) : ParVectorView( vec, policy ), owned_vec_( vec )
+ParVector::ParVector( MemorySpace memory_space, std::unique_ptr<mfem::HypreParVector> vec )
+    : ParVectorView( vec.get(), memory_space ), owned_vec_( std::move( vec ) )
 {
 }
 
-ParVector::ParVector( HyprePolicy policy, std::unique_ptr<mfem::HypreParVector> vec )
-    : ParVectorView( vec.get(), policy ), owned_vec_( std::move( vec ) )
+ParVector::ParVector( MemorySpace memory_space, const mfem::HypreParVector& vec )
+    : ParVectorView( nullptr, memory_space )
 {
-}
-
-ParVector::ParVector( HyprePolicy policy, const mfem::HypreParVector& vec ) : ParVectorView( nullptr, policy )
-{
-  const auto source_policy = ParVectorView::policyOf( vec );
-  HyprePolicy::ScopedActivation source_activation( source_policy );
   vec.HypreRead();
-  ParVectorView source( const_cast<mfem::HypreParVector&>( vec ), source_policy.executionMode() );
-  *this = source.cloneTo( policy );
+  ParVectorView source( const_cast<mfem::HypreParVector&>( vec ) );
+  *this = source.cloneTo( memory_space );
 }
 
 ParVector::ParVector( ParVector&& other ) noexcept
-    : ParVectorView( other.owned_vec_.get(), other.policy_ ), owned_vec_( std::move( other.owned_vec_ ) )
+    : ParVectorView( other.owned_vec_.get(), other.memory_space_ ), owned_vec_( std::move( other.owned_vec_ ) )
 {
   other.vec_ = nullptr;
 }
@@ -142,38 +128,37 @@ ParVector& ParVector::operator=( ParVector&& other ) noexcept
   if ( this != &other ) {
     if ( owned_vec_ ) {
       const auto memory_location = GetVectorMemoryLocation( owned_vec_.get() );
-      const auto execution_policy = memory_location == HYPRE_MEMORY_HOST ? HYPRE_EXEC_HOST : HYPRE_EXEC_DEVICE;
-      HyprePolicy::ScopedActivation scoped_policy( memory_location, execution_policy );
+      detail::HypreMemory::ScopedActivation scoped_memory( memory_location );
       owned_vec_.reset();
     }
     owned_vec_ = std::move( other.owned_vec_ );
     vec_ = owned_vec_.get();
-    policy_ = other.policy_;
+    memory_space_ = other.memory_space_;
     other.vec_ = nullptr;
   }
   return *this;
 }
 
-ParVector::ParVector( const ParVector& other ) : ParVectorView( nullptr, other.policy_ )
+ParVector::ParVector( const ParVector& other ) : ParVectorView( nullptr, other.memory_space_ )
 {
-  *this = other.cloneTo( other.policy_ );
+  *this = other.cloneTo( other.memory_space_ );
 }
 
 ParVector& ParVector::operator=( const ParVector& other )
 {
   if ( this != &other ) {
-    *this = other.cloneTo( other.policy_ );
+    *this = other.cloneTo( other.memory_space_ );
   }
   return *this;
 }
 
-ParVector ParVectorView::cloneTo( HyprePolicy policy ) const
+ParVector ParVectorView::cloneTo( MemorySpace memory_space ) const
 {
-  validatePolicy();
-  HyprePolicy::ScopedActivation scoped_policy( policy );
+  validateMemorySpace();
+  detail::HypreMemory::ScopedActivation scoped_memory( memory_space );
   auto* source = static_cast<hypre_ParVector*>( *vec_ );
-  auto* copy = hypre_ParVectorCloneDeep_v2( source, policy.hypreMemoryLocation() );
-  return ParVector( policy, new mfem::HypreParVector( reinterpret_cast<HYPRE_ParVector>( copy ) ) );
+  auto* copy = hypre_ParVectorCloneDeep_v2( source, detail::HypreMemory::location( memory_space ) );
+  return ParVector( memory_space, new mfem::HypreParVector( reinterpret_cast<HYPRE_ParVector>( copy ) ) );
 }
 
 mfem::HypreParVector* ParVector::release()
@@ -184,23 +169,23 @@ mfem::HypreParVector* ParVector::release()
 
 ParVector operator+( const ParVectorView& lhs, const ParVectorView& rhs )
 {
-  lhs.validateMatchingPolicy( rhs );
-  auto result = lhs.cloneTo( lhs.policy_ );
+  lhs.validateMatchingMemorySpace( rhs );
+  auto result = lhs.cloneTo( lhs.memory_space_ );
   result += rhs;
   return result;
 }
 
 ParVector operator-( const ParVectorView& lhs, const ParVectorView& rhs )
 {
-  lhs.validateMatchingPolicy( rhs );
-  auto result = lhs.cloneTo( lhs.policy_ );
+  lhs.validateMatchingMemorySpace( rhs );
+  auto result = lhs.cloneTo( lhs.memory_space_ );
   result -= rhs;
   return result;
 }
 
 ParVector ParVectorView::operator*( RealT s ) const
 {
-  auto result = cloneTo( policy_ );
+  auto result = cloneTo( memory_space_ );
   result *= s;
   return result;
 }
@@ -209,60 +194,60 @@ ParVector operator*( RealT s, const ParVectorView& vec ) { return vec * s; }
 
 ParVector& ParVector::operator+=( const ParVectorView& other )
 {
-  validateMatchingPolicy( other );
-  HyprePolicy::ScopedActivation scoped_policy( policy_ );
+  validateMatchingMemorySpace( other );
+  detail::HypreMemory::ScopedActivation scoped_memory( memory_space_ );
   vec_->Add( 1.0, other.get() );
   return *this;
 }
 
 ParVector& ParVector::operator-=( const ParVectorView& other )
 {
-  validateMatchingPolicy( other );
-  HyprePolicy::ScopedActivation scoped_policy( policy_ );
+  validateMatchingMemorySpace( other );
+  detail::HypreMemory::ScopedActivation scoped_memory( memory_space_ );
   vec_->Add( -1.0, other.get() );
   return *this;
 }
 
 ParVector& ParVector::operator*=( RealT s )
 {
-  validatePolicy();
-  HyprePolicy::ScopedActivation scoped_policy( policy_ );
+  validateMemorySpace();
+  detail::HypreMemory::ScopedActivation scoped_memory( memory_space_ );
   *vec_ *= s;
   return *this;
 }
 
 mfem::real_t ParVectorView::dot( const ParVectorView& other ) const
 {
-  validateMatchingPolicy( other );
+  validateMatchingMemorySpace( other );
   SLIC_ASSERT( vec_->Size() == other.get().Size() );
-  HyprePolicy::ScopedActivation scoped_policy( policy_ );
+  detail::HypreMemory::ScopedActivation scoped_memory( memory_space_ );
   return mfem::InnerProduct( vec_, other.vec_ );
 }
 
 ParVector ParVectorView::multiply( const ParVectorView& other ) const
 {
-  auto result = cloneTo( policy_ );
+  auto result = cloneTo( memory_space_ );
   result.multiplyInPlace( other );
   return result;
 }
 
 ParVector ParVectorView::divide( const ParVectorView& other, mfem::real_t tol ) const
 {
-  auto result = cloneTo( policy_ );
+  auto result = cloneTo( memory_space_ );
   result.divideInPlace( other, tol );
   return result;
 }
 
 ParVector ParVectorView::inverse( mfem::real_t tol ) const
 {
-  auto result = cloneTo( policy_ );
+  auto result = cloneTo( memory_space_ );
   result.inverseInPlace( tol );
   return result;
 }
 
 ParVector& ParVector::multiplyInPlace( const ParVectorView& other )
 {
-  validateMatchingPolicy( other );
+  validateMatchingMemorySpace( other );
   SLIC_ASSERT( vec_->Size() == other.get().Size() );
   const int size = vec_->Size();
   if ( size > 0 ) {
@@ -276,7 +261,7 @@ ParVector& ParVector::multiplyInPlace( const ParVectorView& other )
 
 ParVector& ParVector::divideInPlace( const ParVectorView& other, mfem::real_t tol )
 {
-  validateMatchingPolicy( other );
+  validateMatchingMemorySpace( other );
   SLIC_ASSERT( vec_->Size() == other.get().Size() );
   const int size = vec_->Size();
   if ( size > 0 ) {
@@ -294,7 +279,7 @@ ParVector& ParVector::divideInPlace( const ParVectorView& other, mfem::real_t to
 
 ParVector& ParVector::inverseInPlace( mfem::real_t tol )
 {
-  validatePolicy();
+  validateMemorySpace();
   const int size = vec_->Size();
   if ( size > 0 ) {
     const bool use_device = memorySpace() == MemorySpace::Device;

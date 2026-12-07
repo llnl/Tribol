@@ -204,10 +204,10 @@ class MfemMortarEnergyPatchTest
     tribol::setMfemKinematicConstantPenalty( cs_id, 100.0, 100.0 );
     auto* coupling_scheme = tribol::CouplingSchemeManager::getInstance().findData( cs_id );
     ASSERT_NE( coupling_scheme, nullptr );
-    const auto algebra_policy =
-        shared::HyprePolicy::fromExecutionMode( coupling_scheme->getMfemMeshData()->GetExecutionMode() );
-    if ( A_elastic.policy() != algebra_policy ) {
-      A_elastic = A_elastic.cloneTo( algebra_policy );
+    const auto algebra_memory_space =
+        shared::memorySpaceForExecution( coupling_scheme->getMfemMeshData()->GetExecutionMode() );
+    if ( A_elastic.memorySpace() != algebra_memory_space ) {
+      A_elastic = A_elastic.cloneTo( algebra_memory_space );
     }
 
     mfem::Vector X( par_fe_space.GetTrueVSize() );
@@ -265,14 +265,13 @@ class MfemMortarEnergyPatchTest
 
       auto A_cont_ptr = tribol::getMfemDfDx( cs_id );
       ASSERT_TRUE( A_cont_ptr != nullptr );
-      shared::ParSparseMat A_cont( std::move( A_cont_ptr ), algebra_policy.executionMode() );
+      shared::ParSparseMat A_cont( std::move( A_cont_ptr ) );
 
       auto f_contact = tribol::getMfemContactResidual( cs_id );
       f_contact.Neg();
 
       // Inhomogeneous Dirichlet: rhs = f_contact - K * u_prescribed
-      shared::ParSparseMat A_total = shared::ParSparseMatView( A_elastic.get(), algebra_policy.executionMode() ) +
-                                     shared::ParSparseMatView( A_cont.get(), algebra_policy.executionMode() );
+      shared::ParSparseMat A_total = shared::ParSparseMatView( A_elastic.get() ) + shared::ParSparseMatView( A_cont.get() );
 
       mfem::Vector rhs( par_fe_space.GetTrueVSize() );
       A_total.mult( X_prescribed, rhs );
@@ -288,8 +287,8 @@ class MfemMortarEnergyPatchTest
       mfem::Vector X_free( par_fe_space.GetTrueVSize() );
       X_free = 0.0;
 
-      // The solver accesses the raw MFEM matrix, so its HYPRE settings must match the Tribol-owned matrix policy.
-      test_utils::ScopedHypreSettings solver_policy( A_total.policy() );
+      // The solver accesses the raw MFEM matrix, so its HYPRE settings must match the matrix's memory space.
+      test_utils::ScopedHypreSettings solver_memory_settings( A_total.memorySpace() );
 
       // Preconditioner: BoomerAMG on CPU builds; use MFEM's built-in diagonal/Jacobi smoother on GPU builds where
       // BoomerAMG may assert/crash with GPU-enabled Hypre.

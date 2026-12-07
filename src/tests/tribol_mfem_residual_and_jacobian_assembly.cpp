@@ -425,8 +425,7 @@ TEST_F( MfemResidualAndJacobianAssemblyTest, assembles_scalar_fields_and_dual_tr
   const auto upper_mesh = coupling_scheme.getMesh2().getView();
   auto& dual_data = *coupling_scheme.getMfemSubmeshData();
   const auto& dual_fes = dual_data.GetSubmeshFESpace();
-  const shared::HyprePolicy host_policy( MemorySpace::Host, ExecutionMode::Sequential );
-  shared::ParVector field( host_policy, const_cast<mfem::ParFiniteElementSpace*>( &dual_fes ) );
+  shared::ParVector field( MemorySpace::Host, const_cast<mfem::ParFiniteElementSpace*>( &dual_fes ) );
   field.fill( 2.5 );
   const auto redecomp_field = dual_data.TransferTrueDofsToRedecomp( field.get() );
   for ( int dof = 0; dof < redecomp_field.Size(); ++dof ) {
