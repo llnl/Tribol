@@ -1045,7 +1045,6 @@ TRIBOL_HOST_DEVICE inline FaceGeomException CheckInterfacePairByMethod(
   return face_err;
 }
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline FaceGeomException CheckInterfacePair( InterfacePair& pair, const MeshData::Viewer& mesh1,
                                                                 const MeshData::Viewer& mesh2, const Parameters& params,
                                                                 ContactMethod cMethod, ContactCase cCase,
@@ -1080,7 +1079,6 @@ TRIBOL_HOST_DEVICE inline FaceGeomException CheckInterfacePair( InterfacePair& p
 
 }  // end CheckInterfacePair()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline bool CommonPlanePair::exceedsMaxAutoInterpen( const MeshData::Viewer& mesh1,
                                                                         const MeshData::Viewer& mesh2,
                                                                         const IndexT faceId1, const IndexT faceId2,
@@ -1097,7 +1095,6 @@ TRIBOL_HOST_DEVICE inline bool CommonPlanePair::exceedsMaxAutoInterpen( const Me
   return false;
 }
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline ContactPlanePair::ContactPlanePair( InterfacePair* pair, const Parameters& params,
                                                               const int dim )
     : CompGeomPair( pair, params, dim ),
@@ -1159,7 +1156,6 @@ TRIBOL_HOST_DEVICE inline CommonPlanePair::CommonPlanePair( InterfacePair* pair,
   }
 }
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline FaceGeomException CommonPlanePair::checkFacePair( const MeshData::Viewer& mesh1,
                                                                             const MeshData::Viewer& mesh2 )
 {
@@ -1235,7 +1231,6 @@ TRIBOL_HOST_DEVICE inline FaceGeomException CommonPlanePair::checkFacePair( cons
 
 }  // end CommonPlanePair::checkFacePair()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline FaceGeomException CommonPlanePair::checkEdgePair( const MeshData::Viewer& mesh1,
                                                                             const MeshData::Viewer& mesh2 )
 {
@@ -1288,7 +1283,6 @@ TRIBOL_HOST_DEVICE inline MortarPlanePair::MortarPlanePair( InterfacePair* pair,
   // no-op
 }
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline FaceGeomException MortarPlanePair::checkFacePair( const MeshData::Viewer& mesh1,
                                                                             const MeshData::Viewer& mesh2 )
 {
@@ -1338,7 +1332,6 @@ TRIBOL_HOST_DEVICE inline FaceGeomException MortarPlanePair::checkFacePair( cons
 
 }  // end MortarPlanePair::checkFacePair()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline FaceGeomException MortarPlanePair::computeOverlap3D( const RealT* x1, const RealT* y1,
                                                                                const RealT* z1, const RealT* x2,
                                                                                const RealT* y2, const RealT* z2,
@@ -1426,7 +1419,6 @@ TRIBOL_HOST_DEVICE inline FaceGeomException MortarPlanePair::computeOverlap3D( c
   return NO_FACE_GEOM_EXCEPTION;
 }
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline FaceGeomException MortarPlanePair::checkEdgePair(
     const MeshData::Viewer& TRIBOL_UNUSED_PARAM( mesh1 ), const MeshData::Viewer& TRIBOL_UNUSED_PARAM( mesh2 ) )
 {
@@ -1434,7 +1426,6 @@ TRIBOL_HOST_DEVICE inline FaceGeomException MortarPlanePair::checkEdgePair(
   return NO_FACE_GEOM_EXCEPTION;
 }
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline FaceGeomException MortarPlanePair::computeOverlap2D(
     const MeshData::Viewer& TRIBOL_UNUSED_PARAM( m1 ), const MeshData::Viewer& TRIBOL_UNUSED_PARAM( m2 ) )
 {
@@ -1452,7 +1443,6 @@ TRIBOL_HOST_DEVICE inline AlignedMortarPlanePair::AlignedMortarPlanePair( Interf
   // no-op
 }
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline FaceGeomException AlignedMortarPlanePair::checkFacePair( const MeshData::Viewer& mesh1,
                                                                                    const MeshData::Viewer& mesh2 )
 {
@@ -1494,7 +1484,6 @@ TRIBOL_HOST_DEVICE inline FaceGeomException AlignedMortarPlanePair::checkFacePai
 
 }  // end AlignedMortarPlanePair::checkFacePair()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline FaceGeomException AlignedMortarPlanePair::checkEdgePair(
     const MeshData::Viewer& TRIBOL_UNUSED_PARAM( mesh1 ), const MeshData::Viewer& TRIBOL_UNUSED_PARAM( mesh2 ) )
 {
@@ -1502,7 +1491,6 @@ TRIBOL_HOST_DEVICE inline FaceGeomException AlignedMortarPlanePair::checkEdgePai
   return NO_FACE_GEOM_EXCEPTION;
 }
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline FaceGeomException AlignedMortarPlanePair::computeOverlap3D( const RealT* x1, const RealT* y1,
                                                                                       const RealT* z1, const RealT* x2,
                                                                                       const RealT* y2, const RealT* z2,
@@ -1560,7 +1548,6 @@ TRIBOL_HOST_DEVICE inline FaceGeomException AlignedMortarPlanePair::computeOverl
   return NO_FACE_GEOM_EXCEPTION;
 }  // end AlignedMortarPlanePair::computeOverlap3D()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline FaceGeomException AlignedMortarPlanePair::computeOverlap2D(
     const MeshData::Viewer& TRIBOL_UNUSED_PARAM( m1 ), const MeshData::Viewer& TRIBOL_UNUSED_PARAM( m2 ) )
 {
@@ -1568,7 +1555,6 @@ TRIBOL_HOST_DEVICE inline FaceGeomException AlignedMortarPlanePair::computeOverl
   return NO_FACE_GEOM_EXCEPTION;
 }
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void CommonPlanePair::resetPlanePointAndCentroidGap( const MeshData::Viewer& m1,
                                                                                const MeshData::Viewer& m2 )
 {
@@ -1623,7 +1609,6 @@ TRIBOL_HOST_DEVICE inline void CommonPlanePair::resetPlanePointAndCentroidGap( c
 
 }  // end CommonPlanePair::resetPlanePointAndCentroidGap()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void CommonPlanePair::computeNormal( const MeshData::Viewer& m1, const MeshData::Viewer& m2 )
 {
   IndexT fId1 = m_pair->element_id1_;
@@ -1654,7 +1639,6 @@ TRIBOL_HOST_DEVICE inline void CommonPlanePair::computeNormal( const MeshData::V
 
 }  // end CommonPlanePair::computeNormal()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void MortarPlanePair::computeNormal( const MeshData::Viewer& TRIBOL_UNUSED_PARAM( m1 ),
                                                                const MeshData::Viewer& m2 )
 {
@@ -1683,7 +1667,6 @@ TRIBOL_HOST_DEVICE inline void MortarPlanePair::computeNormal( const MeshData::V
 
 }  // end MortarPlanePair::computeNormal()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void AlignedMortarPlanePair::computeNormal( const MeshData::Viewer& TRIBOL_UNUSED_PARAM( m1 ),
                                                                       const MeshData::Viewer& m2 )
 {
@@ -1712,7 +1695,6 @@ TRIBOL_HOST_DEVICE inline void AlignedMortarPlanePair::computeNormal( const Mesh
 
 }  // end AlignedMortarPlanePair::computeNormal()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void CommonPlanePair::computePlanePoint( const MeshData::Viewer& m1,
                                                                    const MeshData::Viewer& m2 )
 {
@@ -1734,7 +1716,6 @@ TRIBOL_HOST_DEVICE inline void CommonPlanePair::computePlanePoint( const MeshDat
 
 }  // end CommonPlanePair::computePlanePoint()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void MortarPlanePair::computePlanePoint( const MeshData::Viewer& TRIBOL_UNUSED_PARAM( m1 ),
                                                                    const MeshData::Viewer& m2 )
 {
@@ -1755,7 +1736,6 @@ TRIBOL_HOST_DEVICE inline void MortarPlanePair::computePlanePoint( const MeshDat
 
 }  // end MortarPlanePair::computePlanePoint()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void AlignedMortarPlanePair::computePlanePoint(
     const MeshData::Viewer& TRIBOL_UNUSED_PARAM( m1 ), const MeshData::Viewer& m2 )
 {
@@ -1774,7 +1754,6 @@ TRIBOL_HOST_DEVICE inline void AlignedMortarPlanePair::computePlanePoint(
 
 }  // end AlignedMortarPlanePair::computePlanePoint()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void ContactPlanePair::getFace1Coords( RealT* x1, int num_coords ) const
 {
   if ( m_dim == 2 ) {
@@ -1791,7 +1770,6 @@ TRIBOL_HOST_DEVICE inline void ContactPlanePair::getFace1Coords( RealT* x1, int 
   }
 }
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void ContactPlanePair::getFace2Coords( RealT* x2, int num_coords ) const
 {
   if ( m_dim == 2 ) {
@@ -1808,7 +1786,6 @@ TRIBOL_HOST_DEVICE inline void ContactPlanePair::getFace2Coords( RealT* x2, int 
   }
 }
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void ContactPlanePair::getFace1ProjectedCoords( RealT* x1_proj, int num_coords ) const
 {
   if ( m_dim == 2 ) {
@@ -1825,7 +1802,6 @@ TRIBOL_HOST_DEVICE inline void ContactPlanePair::getFace1ProjectedCoords( RealT*
   }
 }
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void ContactPlanePair::getFace2ProjectedCoords( RealT* x2_proj, int num_coords ) const
 {
   if ( m_dim == 2 ) {
@@ -1842,7 +1818,6 @@ TRIBOL_HOST_DEVICE inline void ContactPlanePair::getFace2ProjectedCoords( RealT*
   }
 }
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void ContactPlanePair::getOverlapVertices( RealT* overlap_verts ) const
 {
 #ifdef TRIBOL_USE_HOST
@@ -1860,7 +1835,6 @@ TRIBOL_HOST_DEVICE inline void ContactPlanePair::getOverlapVertices( RealT* over
     }
   }
 }
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void ContactPlanePair::computeLocalBasis()
 {
   ComputeLocalBasis( m_nX, m_nY, m_nZ, m_e1X, m_e1Y, m_e1Z, m_e2X, m_e2Y, m_e2Z );
@@ -1868,7 +1842,6 @@ TRIBOL_HOST_DEVICE inline void ContactPlanePair::computeLocalBasis()
 
 }  // end ContactPlanePair::computeLocalBasis()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void ContactPlanePair::globalTo2DLocalCoords( const RealT* pX, const RealT* pY,
                                                                         const RealT* pZ, RealT* pLX, RealT* pLY,
                                                                         int size )
@@ -1890,7 +1863,6 @@ TRIBOL_HOST_DEVICE inline void ContactPlanePair::globalTo2DLocalCoords( const Re
 
 }  // end ContactPlanePair::globalTo2DLocalCoords()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void ContactPlanePair::computeAreaTol( const MeshData::Viewer& m1,
                                                                  const MeshData::Viewer& m2 )
 {
@@ -1909,7 +1881,6 @@ TRIBOL_HOST_DEVICE inline void ContactPlanePair::computeAreaTol( const MeshData:
 
 }  // end ContactPlanePair::computeAreaTol()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void ContactPlanePair::local2DToGlobalCoords( RealT xloc, RealT yloc, RealT& xg, RealT& yg,
                                                                         RealT& zg )
 {
@@ -1931,7 +1902,6 @@ TRIBOL_HOST_DEVICE inline void ContactPlanePair::local2DToGlobalCoords( RealT xl
 
 }  // end ContactPlanePair::local2DToGlobalCoords()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline void CommonPlanePair::centroidGap( const MeshData::Viewer& m1, const MeshData::Viewer& m2,
                                                              RealT scale )
 {
@@ -2029,7 +1999,6 @@ TRIBOL_HOST_DEVICE inline void CommonPlanePair::centroidGap( const MeshData::Vie
 
 }  // end CommonPlanePair::centroidGap()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline FaceGeomException CommonPlanePair::computeOverlap3D( const RealT* x1, const RealT* y1,
                                                                                const RealT* z1, const RealT* x2,
                                                                                const RealT* y2, const RealT* z2,
@@ -2506,7 +2475,6 @@ TRIBOL_HOST_DEVICE inline FaceGeomException CommonPlanePair::computeOverlap3D( c
 
 }  // end CommonPlanePair::computeOverlap3D()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline FaceGeomException CommonPlanePair::projectPointsAndComputeOverlap(
     RealT const* const fx1, RealT const* const fy1, RealT const* const fz1, RealT const* const fx2,
     RealT const* const fy2, RealT const* const fz2, const int num_vert_1, const int num_vert_2,
@@ -2601,7 +2569,6 @@ TRIBOL_HOST_DEVICE inline FaceGeomException CommonPlanePair::projectPointsAndCom
 
 }  // end CommonPlanePair::projectPointsAndComputeOverlap()
 
-//------------------------------------------------------------------------------
 TRIBOL_HOST_DEVICE inline FaceGeomException CommonPlanePair::computeOverlap2D( const MeshData::Viewer& m1,
                                                                                const MeshData::Viewer& m2 )
 {
@@ -2843,7 +2810,6 @@ TRIBOL_HOST_DEVICE inline FaceGeomException CommonPlanePair::computeOverlap2D( c
 
 }  // end CommonPlanePair::computeOverlap2D()
 
-//------------------------------------------------------------------------------
 /**
  * @brief Get a common-plane pair from a computational geometry view.
  * @return Common-plane pair.
