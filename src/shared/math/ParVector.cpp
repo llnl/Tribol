@@ -251,7 +251,7 @@ ParVector& ParVector::multiplyInPlace( const ParVectorView& other )
   SLIC_ASSERT( vec_->Size() == other.get().Size() );
   const int size = vec_->Size();
   if ( size > 0 ) {
-    const bool use_device = memorySpace() == MemorySpace::Device;
+    const bool use_device = detail::HypreMemory::usesDevice( memorySpace() );
     auto values = vec_->ReadWrite( use_device );
     auto other_values = other.get().Read( use_device );
     mfem::forall_switch( use_device, size, [=] TRIBOL_HOST_DEVICE( int i ) { values[i] *= other_values[i]; } );
@@ -265,7 +265,7 @@ ParVector& ParVector::divideInPlace( const ParVectorView& other, mfem::real_t to
   SLIC_ASSERT( vec_->Size() == other.get().Size() );
   const int size = vec_->Size();
   if ( size > 0 ) {
-    const bool use_device = memorySpace() == MemorySpace::Device;
+    const bool use_device = detail::HypreMemory::usesDevice( memorySpace() );
     auto values = vec_->ReadWrite( use_device );
     auto other_values = other.get().Read( use_device );
     mfem::forall_switch( use_device, size, [=] TRIBOL_HOST_DEVICE( int i ) {
@@ -282,7 +282,7 @@ ParVector& ParVector::inverseInPlace( mfem::real_t tol )
   validateMemorySpace();
   const int size = vec_->Size();
   if ( size > 0 ) {
-    const bool use_device = memorySpace() == MemorySpace::Device;
+    const bool use_device = detail::HypreMemory::usesDevice( memorySpace() );
     auto values = vec_->ReadWrite( use_device );
     mfem::forall_switch( use_device, size, [=] TRIBOL_HOST_DEVICE( int i ) {
       if ( std::abs( values[i] ) > tol ) {

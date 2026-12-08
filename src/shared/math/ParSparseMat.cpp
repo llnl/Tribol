@@ -193,7 +193,7 @@ ParSparseMat ParSparseMatView::cloneTo( MemorySpace memory_space ) const
 ParSparseMat ParSparseMatView::rap( const ParSparseMatView& prolongation ) const
 {
   validateMatchingMemorySpace( prolongation );
-  if ( memorySpace() == MemorySpace::Device ) {
+  if ( detail::HypreMemory::usesDevice( memorySpace() ) ) {
     auto matrix_times_prolongation = *this * prolongation;
     auto prolongation_transpose = prolongation.transpose();
     return prolongation_transpose * matrix_times_prolongation;
@@ -205,7 +205,7 @@ ParSparseMat ParSparseMatView::rap( const ParSparseMatView& prolongation ) const
 ParSparseMat ParSparseMatView::rap( const ParSparseMatView& matrix, const ParSparseMatView& prolongation )
 {
   matrix.validateMatchingMemorySpace( prolongation );
-  if ( matrix.memorySpace() == MemorySpace::Device ) {
+  if ( detail::HypreMemory::usesDevice( matrix.memorySpace() ) ) {
     auto matrix_times_prolongation = matrix * prolongation;
     auto prolongation_transpose = prolongation.transpose();
     return prolongation_transpose * matrix_times_prolongation;
@@ -220,7 +220,7 @@ ParSparseMat ParSparseMatView::rap( const ParSparseMatView& restriction_transpos
 {
   matrix.validateMatchingMemorySpace( restriction_transpose );
   matrix.validateMatchingMemorySpace( prolongation );
-  if ( matrix.memorySpace() == MemorySpace::Device ) {
+  if ( detail::HypreMemory::usesDevice( matrix.memorySpace() ) ) {
     auto matrix_times_prolongation = matrix * prolongation;
     auto restriction = restriction_transpose.transpose();
     return restriction * matrix_times_prolongation;
