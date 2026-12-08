@@ -208,13 +208,42 @@ class ParSparseMatView {
    */
   static ParSparseMat add( RealT alpha, const ParSparseMatView& lhs, RealT beta, const ParSparseMatView& rhs );
   /**
-   * @brief Give MFEM consistent ownership of host arrays returned by HYPRE.
-   * @param mat Host matrix to normalize.
+   * @brief Make a newly allocated host HYPRE algebra result safe for MFEM ownership.
+   *
+   * MFEM operations such as ParMult(), RAP(), and Add() can return a HypreParMatrix whose arrays have mixed ownership.
+   * Numerical CSR arrays may be allocated and owned by HYPRE, partition arrays may be borrowed from an input matrix,
+   * and the off-diagonal column map may use either HYPRE or MFEM ownership conventions.
+   *
+   * This function makes the result self-contained and assigns ownership according to the allocator that must release
+   * each array:
+   * - Row and column partition arrays are copied.
+   * - Diagonal and off-diagonal CSR arrays remain HYPRE-owned.
+   * - The off-diagonal column map is made MFEM-owned, copying it when necessary.
+   * - Optional HYPRE row-nonzero metadata is removed.
+   *
+   * Normal algebra implementations should call createHypreParMatrix(), which invokes this function automatically for
+   * host-resident matrix results.
+   *
+   * @par Example
+   * @code
+   * return ParSparseMat( MemorySpace::Host, createHypreParMatrix( MemorySpace::Host, [&]() {
+   *                        return mfem::ParMult( lhs.mat_, rhs.mat_, true );
+   *                      } ) );
+   * @endcode
+   *
+   * @warning Use only for newly allocated, host-resident algebra results. Do not use it to take ownership of borrowed
+   * input matrices or device-resident data.
+   *
+   * @param mat Newly allocated host-resident matrix returned by an MFEM/HYPRE algebra operation.
    */
   static void normalizeHostMatrixOwnership( mfem::HypreParMatrix* mat );
 
   /**
    * @brief Invoke one operation while its memory space controls HYPRE's process-wide settings.
+   *
+   * Matrix-pointer results are made self-contained. Host results additionally have MFEM/HYPRE array ownership
+   * normalized by normalizeHostMatrixOwnership().
+   *
    * @tparam Function Callable type.
    * @param memory_space Storage location for the operation.
    * @param function Callable to invoke.
