@@ -63,6 +63,8 @@ set(MPIEXEC_NUMPROC_FLAG "-n" CACHE STRING "")
 
 set(ENABLE_MPI ON CACHE BOOL "")
 
+set(BLT_MPI_COMMAND_APPEND "--mpibind=off;--cpus-per-task=1;--gpus-per-task=1" CACHE STRING "")
+
 #------------------------------------------------------------------------------
 # Hardware
 #------------------------------------------------------------------------------
@@ -126,5 +128,3 @@ set(TRIBOL_ENABLE_DOCS OFF CACHE BOOL "")
 set(TRIBOL_ENABLE_CODE_CHECKS OFF CACHE BOOL "")
 
 set(ENABLE_CLANGFORMAT OFF CACHE BOOL "")
-
-
