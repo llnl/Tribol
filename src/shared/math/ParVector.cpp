@@ -37,7 +37,6 @@ ParVectorView::ParVectorView( mfem::HypreParVector& vector ) : ParVectorView( &v
 ParVectorView::ParVectorView( mfem::HypreParVector* vec, MemorySpace memory_space )
     : vec_( vec ), memory_space_( memory_space )
 {
-  detail::HypreMemory::validate( memory_space_ );
   validateMemorySpace();
 }
 
@@ -48,10 +47,12 @@ MemorySpace ParVectorView::memorySpaceOf( const mfem::HypreParVector& vector )
 
 void ParVectorView::validateMemorySpace() const
 {
-  if ( vec_ != nullptr ) {
-    SLIC_ERROR_IF( GetVectorMemoryLocation( vec_ ) != detail::HypreMemory::location( memory_space_ ),
-                   "ParVector memory space does not match the active HYPRE vector data." );
+  if ( vec_ == nullptr ) {
+    detail::HypreMemory::validate( memory_space_ );
+    return;
   }
+  SLIC_ERROR_IF( GetVectorMemoryLocation( vec_ ) != detail::HypreMemory::location( memory_space_ ),
+                 "ParVector memory space does not match the active HYPRE vector data." );
 }
 
 void ParVectorView::validateMatchingMemorySpace( const ParVectorView& other ) const

@@ -33,7 +33,6 @@ ParSparseMatView::ParSparseMatView( mfem::HypreParMatrix& matrix )
 ParSparseMatView::ParSparseMatView( mfem::HypreParMatrix* mat, MemorySpace memory_space )
     : mat_( mat ), memory_space_( memory_space )
 {
-  detail::HypreMemory::validate( memory_space_ );
   validateMemorySpace();
 }
 
@@ -48,10 +47,12 @@ HYPRE_MemoryLocation ParSparseMatView::getMemoryLocation( const mfem::HypreParMa
 
 void ParSparseMatView::validateMemorySpace() const
 {
-  if ( mat_ != nullptr ) {
-    SLIC_ERROR_IF( getMemoryLocation( mat_ ) != detail::HypreMemory::location( memory_space_ ),
-                   "ParSparseMat memory space does not match the active HYPRE matrix data." );
+  if ( mat_ == nullptr ) {
+    detail::HypreMemory::validate( memory_space_ );
+    return;
   }
+  SLIC_ERROR_IF( getMemoryLocation( mat_ ) != detail::HypreMemory::location( memory_space_ ),
+                 "ParSparseMat memory space does not match the active HYPRE matrix data." );
 }
 
 void ParSparseMatView::validateMatchingMemorySpace( const ParSparseMatView& other ) const
