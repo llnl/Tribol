@@ -14,56 +14,44 @@
 #include "shared/math/ParSparseMat.hpp"
 #include "shared/infrastructure/Profiling.hpp"
 
-#include <memory>
 #include <vector>
 
 namespace redecomp {
 
 namespace {
 
-struct ProlongationOperand {
-  std::unique_ptr<shared::ParSparseMat> owned;
-  mfem::HypreParMatrix* matrix;
-};
-
-ProlongationOperand PrepareProlongation( mfem::HypreParMatrix* matrix, shared::MemorySpace source_memory_space,
-                                         shared::MemorySpace operation_memory_space )
+shared::MemorySpace SelectRAPMemorySpace( shared::MemorySpace test_memory_space, shared::MemorySpace trial_memory_space,
+                                          shared::MemorySpace destination_memory_space )
 {
-  if ( source_memory_space == operation_memory_space ) {
-    return { nullptr, matrix };
-  }
-  shared::ParSparseMatView source( *matrix );
-  auto owned = std::make_unique<shared::ParSparseMat>( source.cloneTo( operation_memory_space ) );
-  auto* owned_matrix = &owned->get();
-  return { std::move( owned ), owned_matrix };
-}
-
-shared::MemorySpace SelectAssemblyMemorySpace( shared::MemorySpace test_memory_space,
-                                                shared::MemorySpace trial_memory_space,
-                                                shared::MemorySpace destination_memory_space )
-{
-  if ( test_memory_space != trial_memory_space ) {
-    return destination_memory_space;
-  }
-  if ( test_memory_space == destination_memory_space ) {
-    return destination_memory_space;
-  }
-  return test_memory_space;
+  return test_memory_space == trial_memory_space ? test_memory_space : destination_memory_space;
 }
 
 shared::ParSparseMat AssembleTrueMatrix( shared::ParSparseMat matrix, mfem::HypreParMatrix* test_prolongation,
                                          mfem::HypreParMatrix* trial_prolongation,
                                          shared::MemorySpace destination_memory_space )
 {
-  const auto test_memory_space = shared::ParSparseMatView::memorySpaceOf( *test_prolongation );
-  const auto trial_memory_space = shared::ParSparseMatView::memorySpaceOf( *trial_prolongation );
-  const auto operation_memory_space =
-      SelectAssemblyMemorySpace( test_memory_space, trial_memory_space, destination_memory_space );
-  auto test_operand = PrepareProlongation( test_prolongation, test_memory_space, operation_memory_space );
-  auto trial_operand = PrepareProlongation( trial_prolongation, trial_memory_space, operation_memory_space );
-  shared::ParSparseMatView test_view( *test_operand.matrix );
-  shared::ParSparseMatView trial_view( *trial_operand.matrix );
-  auto result = shared::ParSparseMat::rap( test_view, matrix, trial_view );
+  shared::ParSparseMatView test_view( *test_prolongation );
+  shared::ParSparseMatView trial_view( *trial_prolongation );
+  const auto rap_memory_space = matrix.memorySpace();
+  const bool test_in_rap_memory = test_view.memorySpace() == rap_memory_space;
+  const bool trial_in_rap_memory = trial_view.memorySpace() == rap_memory_space;
+  auto result = [&]() {
+    // RAP executes and creates its result in the middle matrix's memory space.
+    if ( test_in_rap_memory && trial_in_rap_memory ) {
+      return shared::ParSparseMat::rap( test_view, matrix, trial_view );
+    }
+    if ( !test_in_rap_memory && !trial_in_rap_memory ) {
+      auto test_copy = test_view.cloneTo( rap_memory_space );
+      auto trial_copy = trial_view.cloneTo( rap_memory_space );
+      return shared::ParSparseMat::rap( test_copy, matrix, trial_copy );
+    }
+    if ( !test_in_rap_memory ) {
+      auto test_copy = test_view.cloneTo( rap_memory_space );
+      return shared::ParSparseMat::rap( test_copy, matrix, trial_view );
+    }
+    auto trial_copy = trial_view.cloneTo( rap_memory_space );
+    return shared::ParSparseMat::rap( test_view, matrix, trial_copy );
+  }();
   if ( result.memorySpace() == destination_memory_space ) {
     return result;
   }
@@ -403,15 +391,13 @@ shared::ParSparseMat MatrixTransfer::TransferToParallel( const axom::Array<int>&
 
   auto* test_prolongation = parent_test_fes_.Dof_TrueDof_Matrix();
   auto* trial_prolongation = parent_trial_fes_.Dof_TrueDof_Matrix();
-  const auto operation_memory_space = SelectAssemblyMemorySpace(
-      shared::ParSparseMatView::memorySpaceOf( *test_prolongation ),
-      shared::ParSparseMatView::memorySpaceOf( *trial_prolongation ), destination_memory_space );
-  shared::ParSparseMat J_full( operation_memory_space, getMPIUtility().MPIComm(), num_rows,
-                               parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), I_ptr.data(),
-                               J_ptr.data(), data_ptr.data(), parent_test_fes_.GetDofOffsets(),
-                               parent_trial_fes_.GetDofOffsets() );
-  return AssembleTrueMatrix( std::move( J_full ), test_prolongation, trial_prolongation,
-                             destination_memory_space );
+  const auto rap_memory_space =
+      SelectRAPMemorySpace( shared::ParSparseMatView::memorySpaceOf( *test_prolongation ),
+                            shared::ParSparseMatView::memorySpaceOf( *trial_prolongation ), destination_memory_space );
+  shared::ParSparseMat J_full( rap_memory_space, getMPIUtility().MPIComm(), num_rows, parent_test_fes_.GlobalVSize(),
+                               parent_trial_fes_.GlobalVSize(), I_ptr.data(), J_ptr.data(), data_ptr.data(),
+                               parent_test_fes_.GetDofOffsets(), parent_trial_fes_.GetDofOffsets() );
+  return AssembleTrueMatrix( std::move( J_full ), test_prolongation, trial_prolongation, destination_memory_space );
 }
 
 shared::ParSparseMat MatrixTransfer::ConvertToParSparseMat( mfem::SparseMatrix&& sparse,
@@ -449,15 +435,14 @@ shared::ParSparseMat MatrixTransfer::ConvertToParSparseMat( mfem::SparseMatrix&&
 
   auto* test_prolongation = parent_test_fes_.Dof_TrueDof_Matrix();
   auto* trial_prolongation = parent_trial_fes_.Dof_TrueDof_Matrix();
-  const auto operation_memory_space = SelectAssemblyMemorySpace(
-      shared::ParSparseMatView::memorySpaceOf( *test_prolongation ),
-      shared::ParSparseMatView::memorySpaceOf( *trial_prolongation ), destination_memory_space );
-  shared::ParSparseMat J_full( operation_memory_space, getMPIUtility().MPIComm(), parent_test_fes_.GetVSize(),
+  const auto rap_memory_space =
+      SelectRAPMemorySpace( shared::ParSparseMatView::memorySpaceOf( *test_prolongation ),
+                            shared::ParSparseMatView::memorySpaceOf( *trial_prolongation ), destination_memory_space );
+  shared::ParSparseMat J_full( rap_memory_space, getMPIUtility().MPIComm(), parent_test_fes_.GetVSize(),
                                parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), sparse.GetI(),
                                J_bigint.GetData(), sparse.GetData(), parent_test_fes_.GetDofOffsets(),
                                parent_trial_fes_.GetDofOffsets() );
-  return AssembleTrueMatrix( std::move( J_full ), test_prolongation, trial_prolongation,
-                             destination_memory_space );
+  return AssembleTrueMatrix( std::move( J_full ), test_prolongation, trial_prolongation, destination_memory_space );
 }
 
 axom::Array<int> MatrixTransfer::buildRedecomp2ParentElemRank( const RedecompMesh& redecomp, bool mark_ghost )
