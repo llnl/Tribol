@@ -12,6 +12,16 @@ variables:
   BUILD_ROOT: ${CI_PROJECT_DIR}
   FULL_BUILD_ROOT: ${CI_BUILDS_DIR}/tribol/${CI_JOB_NAME}
 
+workflow:
+  auto_cancel:
+    on_new_commit: none
+  rules:
+    # Cancel stale branch pipelines, but keep default branch pipelines for bisecting regressions.
+    - if: '$CI_COMMIT_BRANCH && $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH && $CI_COMMIT_BRANCH != "main" && $CI_COMMIT_BRANCH != "develop"'
+      auto_cancel:
+        on_new_commit: interruptible
+    - when: always
+
 stages:
   - src
   - tpl
@@ -20,6 +30,7 @@ stages:
 # NOTE: When you add a new workflow, remember to add it to this `if` statement!
 .src_workflow:
   stage: src
+  interruptible: true
   rules:
     - if: $TRIBOL_CI_WORKFLOW_TYPE != "tpl"
 
