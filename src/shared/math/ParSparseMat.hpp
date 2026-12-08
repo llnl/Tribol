@@ -221,12 +221,12 @@ class ParSparseMatView {
    * - The off-diagonal column map is made MFEM-owned, copying it when necessary.
    * - Optional HYPRE row-nonzero metadata is removed.
    *
-   * Normal algebra implementations should call createHypreParMatrix(), which invokes this function automatically for
-   * host-resident matrix results.
+   * Normal algebra implementations should call createOwnedHypreParMatrix(), which invokes this function automatically
+   * for host-resident matrix results.
    *
    * @par Example
    * @code
-   * return ParSparseMat( MemorySpace::Host, createHypreParMatrix( MemorySpace::Host, [&]() {
+   * return ParSparseMat( MemorySpace::Host, createOwnedHypreParMatrix( MemorySpace::Host, [&]() {
    *                        return mfem::ParMult( lhs.mat_, rhs.mat_, true );
    *                      } ) );
    * @endcode
@@ -240,47 +240,46 @@ class ParSparseMatView {
 
   /**
    * @brief Invoke one operation while its memory space controls HYPRE's process-wide settings.
-   *
-   * Matrix-pointer results are made self-contained. Host results additionally have MFEM/HYPRE array ownership
-   * normalized by normalizeHostMatrixOwnership().
-   *
    * @tparam Function Callable type.
    * @param memory_space Storage location for the operation.
    * @param function Callable to invoke.
    * @return Callable result when Function is non-void.
    */
   template <typename Function>
-  static auto invokeHypreMethod( MemorySpace memory_space, Function&& function )
+  static auto invokeWithHypreMemorySpace( MemorySpace memory_space, Function&& function )
   {
     detail::HypreMemory::ScopedActivation scoped_memory( memory_space );
     if constexpr ( std::is_same_v<decltype( function() ), void> ) {
       function();
     } else {
-      auto result = function();
-      if constexpr ( std::is_same_v<decltype( result ), mfem::HypreParMatrix*> ) {
-        if ( result != nullptr ) {
-          result->CopyRowStarts();
-          result->CopyColStarts();
-          if ( memory_space == MemorySpace::Host ) {
-            normalizeHostMatrixOwnership( result );
-          }
-        }
-      }
-      return result;
+      return function();
     }
   }
 
   /**
-   * @brief Create a matrix with a callable in one memory space.
+   * @brief Create a self-contained MFEM matrix under one HYPRE memory space.
+   *
+   * Copies borrowed partition arrays and normalizes host array ownership before returning the matrix to its caller.
+   *
    * @tparam Function Callable type.
    * @param memory_space Storage location for construction.
    * @param function Callable returning an MFEM matrix pointer.
    * @return Owned raw matrix pointer returned by function.
    */
   template <typename Function, std::enable_if_t<std::is_invocable_v<Function>, int> = 0>
-  static auto createHypreParMatrix( MemorySpace memory_space, Function&& function )
+  static mfem::HypreParMatrix* createOwnedHypreParMatrix( MemorySpace memory_space, Function&& function )
   {
-    return invokeHypreMethod( memory_space, std::forward<Function>( function ) );
+    return invokeWithHypreMemorySpace( memory_space, [&]() {
+      auto* result = std::forward<Function>( function )();
+      if ( result != nullptr ) {
+        result->CopyRowStarts();
+        result->CopyColStarts();
+        if ( memory_space == MemorySpace::Host ) {
+          normalizeHostMatrixOwnership( result );
+        }
+      }
+      return result;
+    } );
   }
 
   /**
@@ -291,10 +290,10 @@ class ParSparseMatView {
    * @return Owned raw matrix pointer.
    */
   template <typename... Args>
-  static mfem::HypreParMatrix* createHypreParMatrix( MemorySpace memory_space, Args&&... args )
+  static mfem::HypreParMatrix* createOwnedHypreParMatrix( MemorySpace memory_space, Args&&... args )
   {
-    return invokeHypreMethod( memory_space,
-                              [&]() { return new mfem::HypreParMatrix( std::forward<Args>( args )... ); } );
+    return createOwnedHypreParMatrix( memory_space,
+                                      [&]() { return new mfem::HypreParMatrix( std::forward<Args>( args )... ); } );
   }
 
   /// Borrowed matrix used for all view operations.
