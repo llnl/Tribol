@@ -212,7 +212,7 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
     auto* coupling_scheme = tribol::CouplingSchemeManager::getInstance().findData( cs_id );
     ASSERT_NE( coupling_scheme, nullptr );
     const auto algebra_memory_space =
-        shared::memorySpaceForExecution( coupling_scheme->getMfemMeshData()->GetExecutionMode() );
+        shared::hypreMemorySpaceForExecution( coupling_scheme->getMfemMeshData()->GetExecutionMode() );
     if ( K_elastic.memorySpace() != algebra_memory_space ) {
       K_elastic = K_elastic.cloneTo( algebra_memory_space );
     }

@@ -350,7 +350,7 @@ TEST_F( ParSparseMatTest, MatrixMult )
   EXPECT_NEAR( y.Max(), 6.0, 1e-12 );
 }
 
-#if defined( TRIBOL_USE_CUDA ) || defined( TRIBOL_USE_HIP )
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
 TEST_F( ParSparseMatTest, DeviceAlgebraUsesExplicitClones )
 {
   int rank;

@@ -14,6 +14,20 @@
 #include <HYPRE_utilities.h>
 
 #include "axom/slic.hpp"
+
+// HYPRE and Tribol both have a GPU execution backend.
+#if defined( HYPRE_USING_GPU ) && ( defined( TRIBOL_USE_CUDA ) || defined( TRIBOL_USE_HIP ) )
+#define TRIBOL_HYPRE_GPU_EXECUTION_ENABLED 1
+#else
+#define TRIBOL_HYPRE_GPU_EXECUTION_ENABLED 0
+#endif
+
+// Tribol can represent HYPRE device allocations through Umpire.
+#if TRIBOL_HYPRE_GPU_EXECUTION_ENABLED && defined( TRIBOL_USE_UMPIRE )
+#define TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED 1
+#else
+#define TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED 0
+#endif
 #endif
 
 namespace shared {
@@ -25,6 +39,21 @@ class ParSparseMatView;
 class ParVector;
 class ParVectorView;
 
+/**
+ * @brief Return the HYPRE memory space supported for one Tribol execution mode.
+ * @param execution_mode Concrete host or device execution mode.
+ * @return Device for GPU execution when HYPRE has GPU support, otherwise Host.
+ */
+inline MemorySpace hypreMemorySpaceForExecution( ExecutionMode execution_mode )
+{
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+  return memorySpaceForExecution( execution_mode );
+#else
+  static_cast<void>( execution_mode );
+  return MemorySpace::Host;
+#endif
+}
+
 namespace detail {
 
 class HypreMemory {
@@ -34,7 +63,7 @@ class HypreMemory {
     if ( memory_space == MemorySpace::Host ) {
       return;
     }
-#ifdef TRIBOL_USE_UMPIRE
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
     if ( memory_space == MemorySpace::Device ) {
       return;
     }
@@ -45,7 +74,7 @@ class HypreMemory {
   static HYPRE_MemoryLocation location( MemorySpace memory_space )
   {
     validate( memory_space );
-#ifdef TRIBOL_USE_UMPIRE
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
     if ( memory_space == MemorySpace::Device ) {
       return HYPRE_MEMORY_DEVICE;
     }
@@ -63,7 +92,7 @@ class HypreMemory {
     if ( memory_location == HYPRE_MEMORY_HOST ) {
       return MemorySpace::Host;
     }
-#ifdef TRIBOL_USE_UMPIRE
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
     if ( memory_location == HYPRE_MEMORY_DEVICE ) {
       return MemorySpace::Device;
     }
@@ -75,7 +104,7 @@ class HypreMemory {
   static bool usesDevice( MemorySpace memory_space )
   {
     validate( memory_space );
-#ifdef TRIBOL_USE_UMPIRE
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
     return memory_space == MemorySpace::Device;
 #else
     return false;

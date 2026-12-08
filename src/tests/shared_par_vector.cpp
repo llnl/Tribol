@@ -28,7 +28,7 @@ constexpr shared::MemorySpace DeviceMemorySpace() { return shared::MemorySpace::
 
 }  // namespace
 
-#if defined( TRIBOL_USE_CUDA ) || defined( TRIBOL_USE_HIP )
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
 namespace {
 void setDeviceValues( shared::ParVector& vector )
 {
@@ -101,7 +101,7 @@ TEST_F( ParVectorTest, Construction )
   EXPECT_EQ( pv3.size(), local_size );
 }
 
-#if defined( TRIBOL_USE_CUDA ) || defined( TRIBOL_USE_HIP )
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
 // Device construction and copies retain residency while restoring HYPRE's process-wide settings.
 TEST_F( ParVectorTest, DeviceConstructionCopyAndClonePreserveMemorySpace )
 {
@@ -158,8 +158,17 @@ TEST( MemorySpaceTest, ExecutionModesSelectConcreteMemory )
 #endif
 #ifdef TRIBOL_USE_CUDA
   EXPECT_EQ( shared::memorySpaceForExecution( shared::ExecutionMode::Cuda ), shared::MemorySpace::Device );
+  const auto device_execution_mode = shared::ExecutionMode::Cuda;
 #elif defined( TRIBOL_USE_HIP )
   EXPECT_EQ( shared::memorySpaceForExecution( shared::ExecutionMode::Hip ), shared::MemorySpace::Device );
+  const auto device_execution_mode = shared::ExecutionMode::Hip;
+#endif
+#if defined( TRIBOL_USE_CUDA ) || defined( TRIBOL_USE_HIP )
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+  EXPECT_EQ( shared::hypreMemorySpaceForExecution( device_execution_mode ), shared::MemorySpace::Device );
+#else
+  EXPECT_EQ( shared::hypreMemorySpaceForExecution( device_execution_mode ), shared::MemorySpace::Host );
+#endif
 #endif
 }
 

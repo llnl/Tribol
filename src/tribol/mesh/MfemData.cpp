@@ -1417,7 +1417,8 @@ MfemJacobianData::MfemJacobianData( const MfemMeshData& parent_data, const MfemS
 }
 
 MfemJacobianData::MfemJacobianData( const MfemMeshData& parent_data )
-    : parent_data_{ parent_data }, memory_space_{ shared::memorySpaceForExecution( parent_data.GetExecutionMode() ) }
+    : parent_data_{ parent_data },
+      memory_space_{ shared::hypreMemorySpaceForExecution( parent_data.GetExecutionMode() ) }
 {
   mfem::Array<int> vdof_list_int;
 

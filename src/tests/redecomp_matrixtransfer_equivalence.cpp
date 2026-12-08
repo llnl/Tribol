@@ -104,9 +104,7 @@ TEST( MatrixTransfer, dense_and_flat_overloads_match )
 
   redecomp::MatrixTransfer xfer( par_test_fes, par_trial_fes, redecomp_test_fes, redecomp_trial_fes );
   std::vector<shared::MemorySpace> memory_spaces{ shared::MemorySpace::Host };
-#if defined( TRIBOL_USE_UMPIRE ) && defined( TRIBOL_USE_CUDA )
-  memory_spaces.emplace_back( shared::MemorySpace::Device );
-#elif defined( TRIBOL_USE_UMPIRE ) && defined( TRIBOL_USE_HIP )
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
   memory_spaces.emplace_back( shared::MemorySpace::Device );
 #endif
 

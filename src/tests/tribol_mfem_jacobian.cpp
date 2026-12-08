@@ -298,7 +298,7 @@ JacobianTestContext CreateJacobianTestContext( mfem::ParMesh& mesh, mfem::ParGri
   }
 
   jac_data->UpdateJacobianXfer();
-  const auto expected_memory_space = shared::memorySpaceForExecution( mesh_data->GetExecutionMode() );
+  const auto expected_memory_space = shared::hypreMemorySpaceForExecution( mesh_data->GetExecutionMode() );
   EXPECT_EQ( jac_data->memorySpace(), expected_memory_space );
   for ( const auto& transfer : jac_data->ParentPath().ops ) {
     EXPECT_EQ( transfer.memorySpace(), expected_memory_space );

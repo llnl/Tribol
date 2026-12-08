@@ -41,12 +41,7 @@ MfemVectorAssembler::MfemVectorAssembler( MfemVectorSpace space, std::vector<Mfe
 shared::ParVector MfemVectorAssembler::assemble( ExecutionMode execution_mode ) const
 {
   const bool use_device = isOnDevice( execution_mode );
-  auto memory_space = MemorySpace::Host;
-#ifdef TRIBOL_USE_UMPIRE
-  if ( use_device ) {
-    memory_space = MemorySpace::Device;
-  }
-#endif
+  const auto memory_space = shared::hypreMemorySpaceForExecution( execution_mode );
   auto* final_fes = const_cast<mfem::ParFiniteElementSpace*>( &space_.final_fes );
   shared::ParVector result( memory_space, final_fes );
   result.fill( 0.0 );

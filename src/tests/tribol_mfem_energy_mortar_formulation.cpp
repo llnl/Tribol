@@ -400,7 +400,7 @@ TEST_P( MfemEnergyMortarFormulationTest, result_getters_copy_to_explicit_memory_
 
   EXPECT_EQ( getMfemDfDp( coupling_scheme_id, shared::MemorySpace::Host ), nullptr );
 
-#if defined( TRIBOL_USE_UMPIRE ) && ( defined( TRIBOL_USE_CUDA ) || defined( TRIBOL_USE_HIP ) )
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
   const auto device_residual = getMfemContactResidual( coupling_scheme_id, shared::MemorySpace::Device );
   const auto device_dfdx = getMfemDfDx( coupling_scheme_id, shared::MemorySpace::Device );
   EXPECT_EQ( shared::ParVectorView::memorySpaceOf( device_residual ), shared::MemorySpace::Device );
