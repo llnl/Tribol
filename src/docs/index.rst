@@ -56,6 +56,7 @@ Documentation Contents
 .. toctree::
    :maxdepth: 2
 
+   sphinx/user_guide/index.rst
    sphinx/dev_guide/index.rst
 
 License

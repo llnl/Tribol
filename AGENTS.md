@@ -12,7 +12,8 @@
 ## Naming
 
 - For ContactFormulation code, tests, and documentation, read
-  [the glossary](docs/contact-formulation-glossary.md). Prefer existing terminology; add a term only when necessary.
+  [the glossary](src/docs/sphinx/user_guide/contact-formulation-glossary.rst). Prefer existing terminology; add a term
+  only when necessary.
 - Preserve external API names and surrounding legacy conventions.
 
 ## Numeric literals

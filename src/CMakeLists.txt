@@ -36,7 +36,7 @@ add_subdirectory(tribol)
 #------------------------------------------------------------------------------
 # add docs
 #------------------------------------------------------------------------------
-if (ENABLE_DOCS)
+if ( TRIBOL_ENABLE_DOCS )
     add_subdirectory(docs)
 endif()
 
