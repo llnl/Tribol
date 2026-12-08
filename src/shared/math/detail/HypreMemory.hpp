@@ -67,8 +67,10 @@ class HypreMemory {
     if ( memory_space == MemorySpace::Device ) {
       return;
     }
-#endif
     SLIC_ERROR( "HYPRE numerical data requires concrete Host or Device memory." );
+#else
+    SLIC_ERROR( "HYPRE numerical data requires Host memory in this configuration." );
+#endif
   }
 
   static HYPRE_MemoryLocation location( MemorySpace memory_space )
@@ -96,8 +98,10 @@ class HypreMemory {
     if ( memory_location == HYPRE_MEMORY_DEVICE ) {
       return MemorySpace::Device;
     }
-#endif
     SLIC_ERROR( "A HYPRE object must use concrete Host or Device memory." );
+#else
+    SLIC_ERROR( "A HYPRE object must use Host memory in this configuration." );
+#endif
     return MemorySpace::Host;
   }
 
