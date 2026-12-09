@@ -11,7 +11,6 @@
 
 #ifdef BUILD_REDECOMP
 
-#include <algorithm>
 #include <cmath>
 
 #include "axom/slic/interface/slic_macros.hpp"
@@ -103,18 +102,14 @@ shared::ParSparseMat BuildTrueDofExtract( const mfem::ParFiniteElementSpace& vec
   const int nrows = scalar_fes.GetTrueVSize();
   const int ncols = vec_fes.GetTrueVSize();
 
-  auto row_offsets = std::make_unique<int[]>( nrows + 1 );
-  auto column_indices = std::make_unique<int[]>( nrows );
-  auto values = std::make_unique<RealT[]>( nrows );
+  constexpr int entries_per_row = 1;
+  mfem::SparseMatrix diag( nrows, ncols, entries_per_row );
+  auto* column_indices = diag.HostWriteJ();
+  auto* values = diag.HostWriteData();
   for ( int r = 0; r < nrows; ++r ) {
-    row_offsets[r] = r;
     column_indices[r] = tdofs_list[r];
     values[r] = 1.0;
   }
-  row_offsets[nrows] = nrows;
-
-  mfem::SparseMatrix diag( row_offsets.release(), column_indices.release(), values.release(), nrows, ncols, true, true,
-                           true );
   return shared::ParSparseMat( shared::MemorySpace::Host, scalar_fes.GetComm(), scalar_fes.GlobalTrueVSize(),
                                vec_fes.GlobalTrueVSize(), scalar_fes.GetTrueDofOffsets(), vec_fes.GetTrueDofOffsets(),
                                std::move( diag ) );
@@ -140,25 +135,24 @@ shared::ParSparseMat BuildTrueDofInject( const mfem::ParFiniteElementSpace& vec_
     ++row_counts[static_cast<size_t>( r )];
   }
 
-  auto row_offsets = std::make_unique<int[]>( nrows + 1 );
+  constexpr int maximum_entries_per_row = 1;
+  mfem::SparseMatrix diag( nrows, ncols, maximum_entries_per_row );
+  auto* row_offsets = diag.HostWriteI();
   row_offsets[0] = 0;
   for ( int r = 0; r < nrows; ++r ) {
     row_offsets[r + 1] = row_offsets[r] + row_counts[static_cast<size_t>( r )];
   }
 
-  const int num_nonzeros = row_offsets[nrows];
-  auto column_indices = std::make_unique<int[]>( num_nonzeros );
-  auto values = std::make_unique<RealT[]>( num_nonzeros );
-  std::fill_n( values.get(), num_nonzeros, 1.0 );
-
-  std::vector<int> next_entry( row_offsets.get(), row_offsets.get() + nrows );
+  auto* column_indices = diag.HostWriteJ();
+  auto* values = diag.HostWriteData();
+  std::vector<int> next_entry( row_offsets, row_offsets + nrows );
   for ( int c = 0; c < ncols; ++c ) {
     const int r = tdofs_list[c];
-    column_indices[next_entry[static_cast<size_t>( r )]++] = c;
+    const int entry = next_entry[static_cast<size_t>( r )]++;
+    column_indices[entry] = c;
+    values[entry] = 1.0;
   }
 
-  mfem::SparseMatrix diag( row_offsets.release(), column_indices.release(), values.release(), nrows, ncols, true, true,
-                           true );
   return shared::ParSparseMat( shared::MemorySpace::Host, vec_fes.GetComm(), vec_fes.GlobalTrueVSize(),
                                scalar_fes.GlobalTrueVSize(), vec_fes.GetTrueDofOffsets(),
                                scalar_fes.GetTrueDofOffsets(), std::move( diag ) );
