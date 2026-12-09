@@ -23,35 +23,32 @@ namespace shared {
 #ifdef TRIBOL_USE_MPI
 
 class ParSparseMat;
+class ParSparseMatView;
 
 /**
- * @brief Non-owning parallel sparse-matrix access using its detected memory space.
+ * @brief Immutable, non-owning parallel sparse-matrix access using its detected memory space.
  *
  * Borrowing never moves matrix data. Algebra validates both operands and never migrates either one implicitly.
  */
-class ParSparseMatView {
+class ConstParSparseMatView {
  public:
   /**
-   * @brief Wrap an MFEM parallel matrix using its current residency.
+   * @brief Wrap an immutable MFEM parallel matrix using its current residency.
    * @param matrix Matrix to borrow without moving its data.
    */
-  explicit ParSparseMatView( mfem::HypreParMatrix& matrix );
+  explicit ConstParSparseMatView( const mfem::HypreParMatrix& matrix );
 
   /** @brief Preserve borrowed matrix ownership when the view is destroyed. */
-  virtual ~ParSparseMatView() = default;
+  virtual ~ConstParSparseMatView() = default;
 
   /**
    * @brief Access the MFEM matrix for interoperability code.
    *
    * This escape hatch does not activate the stored memory space and does not make raw numerical operations safe. If
    * external code changes matrix residency, the next wrapper operation reports stale metadata before accessing data.
-   * @return Mutable access to the borrowed MFEM matrix.
+   * @return Read-only access to the borrowed MFEM matrix.
    */
-  mfem::HypreParMatrix& get() { return *mat_; }
-  /** @copydoc get() */
   const mfem::HypreParMatrix& get() const { return *mat_; }
-  /** @copydoc get() */
-  mfem::HypreParMatrix* operator->() { return mat_; }
   /** @copydoc get() */
   const mfem::HypreParMatrix* operator->() const { return mat_; }
   /** @return Number of locally owned matrix rows. */
@@ -67,13 +64,13 @@ class ParSparseMatView {
    * @param rhs Second matrix in the same memory space.
    * @return Sum of lhs and rhs.
    */
-  friend ParSparseMat operator+( const ParSparseMatView& lhs, const ParSparseMatView& rhs );
+  friend ParSparseMat operator+( const ConstParSparseMatView& lhs, const ConstParSparseMatView& rhs );
   /**
    * @param lhs First matrix.
    * @param rhs Second matrix in the same memory space.
    * @return Difference of lhs and rhs.
    */
-  friend ParSparseMat operator-( const ParSparseMatView& lhs, const ParSparseMatView& rhs );
+  friend ParSparseMat operator-( const ConstParSparseMatView& lhs, const ConstParSparseMatView& rhs );
   /**
    * @brief Scale every matrix entry.
    * @param scalar Scale factor.
@@ -85,24 +82,24 @@ class ParSparseMatView {
    * @param rhs Right matrix in the same memory space.
    * @return Matrix product lhs * rhs.
    */
-  friend ParSparseMat operator*( const ParSparseMatView& lhs, const ParSparseMatView& rhs );
+  friend ParSparseMat operator*( const ConstParSparseMatView& lhs, const ConstParSparseMatView& rhs );
   /**
    * @param vector Right vector in the same memory space.
    * @return Matrix-vector product.
    */
-  ParVector operator*( const ParVectorView& vector ) const;
+  ParVector operator*( const ConstParVectorView& vector ) const;
   /**
    * @param vector Left vector in the same memory space as mat.
    * @param mat Matrix applied through its transpose.
    * @return Transposed matrix-vector product.
    */
-  friend ParVector operator*( const ParVectorView& vector, const ParSparseMatView& mat );
+  friend ParVector operator*( const ConstParVectorView& vector, const ConstParSparseMatView& mat );
   /**
    * @param scalar Scale factor.
    * @param mat Matrix to scale.
    * @return Owned scaled matrix with mat's policy.
    */
-  friend ParSparseMat operator*( RealT scalar, const ParSparseMatView& mat );
+  friend ParSparseMat operator*( RealT scalar, const ConstParSparseMatView& mat );
 
   /** @return Owned transpose in this view's memory space. */
   ParSparseMat transpose() const;
@@ -142,14 +139,14 @@ class ParSparseMatView {
    * @param prolongation Prolongation matrix in this view's memory space.
    * @return Product prolongation^T * this * prolongation.
    */
-  ParSparseMat rap( const ParSparseMatView& prolongation ) const;
+  ParSparseMat rap( const ConstParSparseMatView& prolongation ) const;
   /**
    * @brief Form a Galerkin product.
    * @param matrix Middle matrix.
    * @param prolongation Prolongation matrix in the same memory space.
    * @return Product prolongation^T * matrix * prolongation.
    */
-  static ParSparseMat rap( const ParSparseMatView& matrix, const ParSparseMatView& prolongation );
+  static ParSparseMat rap( const ConstParSparseMatView& matrix, const ConstParSparseMatView& prolongation );
   /**
    * @brief Form a product with explicit left and right transfer matrices.
    * @param restriction_transpose Left transfer matrix.
@@ -157,26 +154,8 @@ class ParSparseMatView {
    * @param prolongation Right transfer matrix in the same memory space.
    * @return Product restriction_transpose^T * matrix * prolongation.
    */
-  static ParSparseMat rap( const ParSparseMatView& restriction_transpose, const ParSparseMatView& matrix,
-                           const ParSparseMatView& prolongation );
-
-  /**
-   * @brief Eliminate local matrix rows in place.
-   * @param rows Local row indices to eliminate.
-   */
-  void eliminateRows( const mfem::Array<int>& rows );
-  /**
-   * @brief Eliminate matching local rows and columns in place.
-   * @param rows_cols Local row and column indices to eliminate.
-   * @return Eliminated entries required to adjust a right-hand side.
-   */
-  ParSparseMat eliminateRowsCols( const mfem::Array<int>& rows_cols );
-  /**
-   * @brief Eliminate local matrix columns in place.
-   * @param cols Local column indices to eliminate.
-   * @return Eliminated entries required to adjust a right-hand side.
-   */
-  ParSparseMat eliminateCols( const mfem::Array<int>& cols );
+  static ParSparseMat rap( const ConstParSparseMatView& restriction_transpose, const ConstParSparseMatView& matrix,
+                           const ConstParSparseMatView& prolongation );
 
  protected:
   /**
@@ -191,12 +170,12 @@ class ParSparseMatView {
    * @brief Validate both matrices and require identical memory spaces.
    * @param other Second matrix in an algebra operation.
    */
-  void validateMatchingMemorySpace( const ParSparseMatView& other ) const;
+  void validateMatchingMemorySpace( const ConstParSparseMatView& other ) const;
   /**
    * @brief Validate a matrix and vector and require identical memory spaces.
    * @param vector Vector in a matrix-vector operation.
    */
-  void validateMatchingMemorySpace( const ParVectorView& vector ) const;
+  void validateMatchingMemorySpace( const ConstParVectorView& vector ) const;
 
   /**
    * @brief Form a weighted sum in the common operand memory space.
@@ -206,7 +185,8 @@ class ParSparseMatView {
    * @param rhs Second matrix in the same memory space.
    * @return Owned weighted sum.
    */
-  static ParSparseMat add( RealT alpha, const ParSparseMatView& lhs, RealT beta, const ParSparseMatView& rhs );
+  static ParSparseMat add( RealT alpha, const ConstParSparseMatView& lhs, RealT beta,
+                           const ConstParSparseMatView& rhs );
   /**
    * @brief Make a newly allocated host HYPRE algebra result safe for MFEM ownership.
    *
@@ -297,7 +277,7 @@ class ParSparseMatView {
   }
 
   /// Borrowed matrix used for all view operations.
-  mfem::HypreParMatrix* mat_;
+  const mfem::HypreParMatrix* mat_;
   /// Memory space containing the matrix's numerical data.
   MemorySpace memory_space_;
 
@@ -307,6 +287,50 @@ class ParSparseMatView {
    * @param mat Matrix to wrap, or null while an owning wrapper constructs its matrix.
    * @param memory_space Memory space selected by the owning wrapper.
    */
+  ConstParSparseMatView( const mfem::HypreParMatrix* mat, MemorySpace memory_space );
+
+  friend class ParSparseMatView;
+  friend class ParSparseMat;
+};
+
+/** @brief Mutable, non-owning parallel sparse-matrix access. */
+class ParSparseMatView : public ConstParSparseMatView {
+ public:
+  /**
+   * @brief Wrap a mutable MFEM parallel matrix using its current residency.
+   * @param matrix Matrix to borrow without moving its data.
+   */
+  explicit ParSparseMatView( mfem::HypreParMatrix& matrix );
+
+  /** @return Mutable access to the borrowed MFEM matrix. */
+  mfem::HypreParMatrix& get() { return *const_cast<mfem::HypreParMatrix*>( mat_ ); }
+  /** @copydoc ConstParSparseMatView::get() */
+  const mfem::HypreParMatrix& get() const { return *mat_; }
+  /** @copydoc get() */
+  mfem::HypreParMatrix* operator->() { return const_cast<mfem::HypreParMatrix*>( mat_ ); }
+  /** @copydoc ConstParSparseMatView::get() */
+  const mfem::HypreParMatrix* operator->() const { return mat_; }
+
+  /**
+   * @brief Eliminate local matrix rows in place.
+   * @param rows Local row indices to eliminate.
+   */
+  void eliminateRows( const mfem::Array<int>& rows );
+  /**
+   * @brief Eliminate matching local rows and columns in place.
+   * @param rows_cols Local row and column indices to eliminate.
+   * @return Eliminated entries required to adjust a right-hand side.
+   */
+  ParSparseMat eliminateRowsCols( const mfem::Array<int>& rows_cols );
+  /**
+   * @brief Eliminate local matrix columns in place.
+   * @param cols Local column indices to eliminate.
+   * @return Eliminated entries required to adjust a right-hand side.
+   */
+  ParSparseMat eliminateCols( const mfem::Array<int>& cols );
+
+ private:
+  /** @brief Build an owning wrapper whose matrix residency is already known. */
   ParSparseMatView( mfem::HypreParMatrix* mat, MemorySpace memory_space );
 
   friend class ParSparseMat;
@@ -398,17 +422,17 @@ class ParSparseMat : public ParSparseMatView {
    * @param other Matrix in the same memory space.
    * @return This matrix after addition.
    */
-  ParSparseMat& operator+=( const ParSparseMatView& other );
+  ParSparseMat& operator+=( const ConstParSparseMatView& other );
   /**
    * @param other Matrix in the same memory space.
    * @return This matrix after subtraction.
    */
-  ParSparseMat& operator-=( const ParSparseMatView& other );
+  ParSparseMat& operator-=( const ConstParSparseMatView& other );
   /**
    * @param other Right matrix in the same memory space.
    * @return This matrix after multiplication.
    */
-  ParSparseMat& operator*=( const ParSparseMatView& other );
+  ParSparseMat& operator*=( const ConstParSparseMatView& other );
 
   /**
    * @brief Build a distributed diagonal matrix from one value and selected local rows.
@@ -459,6 +483,7 @@ class ParSparseMat : public ParSparseMatView {
   /** @copydoc ParSparseMat(MemorySpace,mfem::HypreParMatrix*) */
   ParSparseMat( MemorySpace memory_space, std::unique_ptr<mfem::HypreParMatrix> mat );
 
+  friend class ConstParSparseMatView;
   friend class ParSparseMatView;
 
   /**

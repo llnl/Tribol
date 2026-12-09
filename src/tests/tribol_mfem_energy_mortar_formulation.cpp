@@ -39,10 +39,6 @@
 
 namespace {
 
-void ApplyMatrix( const mfem::HypreParMatrix& matrix, const mfem::Vector& input, mfem::Vector& output )
-{
-  shared::ParSparseMatView( const_cast<mfem::HypreParMatrix&>( matrix ) ).mult( input, output );
-}
 constexpr int one_point_polynomial_order = tribol::EdgeQuadratureRuleGenerator<1>::polynomial_order;
 constexpr int two_point_polynomial_order = tribol::EdgeQuadratureRuleGenerator<2>::polynomial_order;
 constexpr int three_point_polynomial_order = tribol::EdgeQuadratureRuleGenerator<3>::polynomial_order;
@@ -259,7 +255,7 @@ TEST_P( MfemEnergyMortarFormulationTest, zero_gap_keeps_compressive_derivative )
   for ( int dof = 0; dof < direction.Size(); ++dof ) {
     direction[dof] = dof + 1.0;
   }
-  ApplyMatrix( *zero_gap_result.df_dx, direction, action );
+  shared::ConstParSparseMatView( *zero_gap_result.df_dx ).mult( direction, action );
   EXPECT_GT( mfem::InnerProduct( MPI_COMM_WORLD, action, action ), 1.0e-12 );
 }
 
@@ -358,7 +354,7 @@ TEST_P( MfemEnergyMortarFormulationTest, returns_owned_outputs_for_each_calculat
   mfem::Vector direction( retained_residual_result.df_dx->Width() );
   mfem::Vector action( retained_residual_result.df_dx->Height() );
   direction = 1.0;
-  ApplyMatrix( *retained_residual_result.df_dx, direction, action );
+  shared::ConstParSparseMatView( *retained_residual_result.df_dx ).mult( direction, action );
   EXPECT_TRUE( std::isfinite( action.Norml2() ) );
 }
 
@@ -429,7 +425,7 @@ TEST_P( MfemEnergyMortarFormulationTest, accepts_series_penalty_stiffness )
   for ( int dof = 0; dof < direction.Size(); ++dof ) {
     direction[dof] = 1.0 + 0.1 * dof;
   }
-  ApplyMatrix( *series_penalty_result.df_dx, direction, series_penalty_jacobian_action );
+  shared::ConstParSparseMatView( *series_penalty_result.df_dx ).mult( direction, series_penalty_jacobian_action );
   for ( const auto execution_mode : { ExecutionMode::Sequential
 #ifdef TRIBOL_USE_OPENMP
                                       ,
@@ -474,7 +470,7 @@ TEST_P( MfemEnergyMortarFormulationTest, accepts_series_penalty_stiffness )
     EXPECT_LT( average_penalty_result.residual->Norml2(), 1.0e-11 );
     EXPECT_NEAR( *average_penalty_result.energy, stiffness_ratio * *series_penalty_result.energy, 1.0e-11 );
     mfem::Vector average_penalty_jacobian_action( average_penalty_result.df_dx->Height() );
-    ApplyMatrix( *average_penalty_result.df_dx, direction, average_penalty_jacobian_action );
+    shared::ConstParSparseMatView( *average_penalty_result.df_dx ).mult( direction, average_penalty_jacobian_action );
     average_penalty_jacobian_action.Add( -stiffness_ratio, series_penalty_jacobian_action );
     EXPECT_LT( average_penalty_jacobian_action.Norml2(), 1.0e-11 );
   }
@@ -824,7 +820,7 @@ TEST_P( MfemEnergyMortarFormulationTest, switches_locations_without_rebuilding_t
     }
     mfem::Vector direction( location_result.df_dx->Width() ), jacobian_action( location_result.df_dx->Height() );
     direction = 1.0;
-    ApplyMatrix( *location_result.df_dx, direction, jacobian_action );
+    shared::ConstParSparseMatView( *location_result.df_dx ).mult( direction, jacobian_action );
     EXPECT_TRUE( std::isfinite( jacobian_action.Norml2() ) );
   }
 }
@@ -894,8 +890,8 @@ TEST_P( MfemEnergyMortarFormulationTest, nodal_activation_preserves_only_compres
   for ( int dof = 0; dof < direction.Size(); ++dof ) {
     direction[dof] = dof + 1.0;
   }
-  ApplyMatrix( *penalty_gap_result.weighted_gap_jacobian, direction, penalty_action );
-  ApplyMatrix( *signed_gap_result.weighted_gap_jacobian, direction, signed_gap_action );
+  shared::ConstParSparseMatView( *penalty_gap_result.weighted_gap_jacobian ).mult( direction, penalty_action );
+  shared::ConstParSparseMatView( *signed_gap_result.weighted_gap_jacobian ).mult( direction, signed_gap_action );
   int local_open = 0, local_closed = 0;
   for ( int node = 0; node < signed_gap_result.gap->Size(); ++node ) {
     if ( ( *signed_gap_result.gap )[node] > 1.0e-12 ) {
@@ -954,7 +950,7 @@ TEST_P( MfemEnergyMortarFormulationTest, assembled_residual_and_jacobian_match_d
   EXPECT_NEAR( directional_residual, finite_difference_energy, 1.0e-5 );
 
   mfem::Vector jacobian_action( coordinate_space_->GetTrueVSize() );
-  ApplyMatrix( *base_result.df_dx, coordinate_true_direction, jacobian_action );
+  shared::ConstParSparseMatView( *base_result.df_dx ).mult( coordinate_true_direction, jacobian_action );
   mfem::Vector finite_difference_residual( *forward_result.residual );
   finite_difference_residual -= *backward_result.residual;
   finite_difference_residual *= 1.0 / ( 2.0 * step );

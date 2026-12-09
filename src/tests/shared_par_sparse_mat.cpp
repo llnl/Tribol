@@ -65,8 +65,8 @@ class ParSparseMatTest : public ::testing::Test {
     return row_starts;
   }
 
-  std::unique_ptr<mfem::HypreParMatrix> ParMultWithMemoryLocation( const shared::ParSparseMatView& lhs,
-                                                                   const shared::ParSparseMatView& rhs,
+  std::unique_ptr<mfem::HypreParMatrix> ParMultWithMemoryLocation( const shared::ConstParSparseMatView& lhs,
+                                                                   const shared::ConstParSparseMatView& rhs,
                                                                    HYPRE_MemoryLocation memory_location )
   {
     const auto execution_policy = memory_location == HYPRE_MEMORY_HOST ? HYPRE_EXEC_HOST : HYPRE_EXEC_DEVICE;
@@ -78,12 +78,11 @@ class ParSparseMatTest : public ::testing::Test {
       lhs.get().HypreRead();
       rhs.get().HypreRead();
     }
-    auto* result = mfem::ParMult( const_cast<mfem::HypreParMatrix*>( &lhs.get() ),
-                                  const_cast<mfem::HypreParMatrix*>( &rhs.get() ), true );
+    auto* result = mfem::ParMult( &lhs.get(), &rhs.get(), true );
     return std::unique_ptr<mfem::HypreParMatrix>( result );
   }
 
-  void MultAtMemorySpace( const shared::ParSparseMatView& matrix, const mfem::Vector& x, mfem::Vector& y )
+  void MultAtMemorySpace( const shared::ConstParSparseMatView& matrix, const mfem::Vector& x, mfem::Vector& y )
   {
     test_utils::ScopedHypreSettings memory( matrix.memorySpace() );
     matrix.get().Mult( x, y );
@@ -111,7 +110,8 @@ TEST_F( ParSparseMatTest, Construction )
 
   // 2. From unique_ptr
   auto m2 = std::unique_ptr<mfem::HypreParMatrix>(
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, size, row_starts_array, 2.0 ).release() );
+      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, size, row_starts_array, 2.0 )
+          .release() );
   shared::ParSparseMat psm2( std::move( m2 ) );
   EXPECT_EQ( psm2.height(), local_size );
 
@@ -135,8 +135,7 @@ TEST_F( ParSparseMatTest, HostConstructionOwnsNormalizedHypreData )
 {
   constexpr HYPRE_BigInt global_size = 10;
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, global_size );
-  auto matrix =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, global_size, row_starts, 2.0 );
+  auto matrix = shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, global_size, row_starts, 2.0 );
 
   auto* hypre_matrix = static_cast<hypre_ParCSRMatrix*>( matrix.get() );
   ASSERT_NE( hypre_matrix, nullptr );
@@ -420,7 +419,8 @@ TEST_F( ParSparseMatTest, MatVecMult )
   mfem::HypreParVector x_hypre( A.get(), 1 );
   HYPRE_SetMemoryLocation( old_hypre_mem_location );
   x_hypre = 1.0;
-  shared::ParVectorView x( x_hypre );
+  const mfem::HypreParVector& const_x_hypre = x_hypre;
+  shared::ConstParVectorView x( const_x_hypre );
 
   // y = A * x
   shared::ParVector y = A * x;

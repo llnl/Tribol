@@ -36,12 +36,6 @@ constexpr int two_point_polynomial_order = EdgeQuadratureRuleGenerator<2>::polyn
 constexpr int three_point_polynomial_order = EdgeQuadratureRuleGenerator<3>::polynomial_order;
 
 #ifdef TRIBOL_USE_ENZYME
-/** @brief Apply a Jacobian under the policy matching its current HYPRE storage. */
-void ApplyMatrix( const mfem::HypreParMatrix& matrix, const mfem::Vector& input, mfem::Vector& output )
-{
-  shared::ParSparseMatView( const_cast<mfem::HypreParMatrix&>( matrix ) ).mult( input, output );
-}
-
 /**
  * @brief Check whether a factory result contains the requested Common Plane Gauss rule.
  * @tparam NumPoints Number of Gauss points in the expected concrete formulation.
@@ -328,8 +322,8 @@ TEST_P( MfemCommonPlaneTest, jacobian_getters_preserve_cached_result )
   for ( int dof = 0; dof < displacement_direction.Size(); ++dof ) {
     displacement_direction[dof] = 1.0 + 0.1 * dof;
   }
-  ApplyMatrix( *first_jacobian_copy, displacement_direction, first_jacobian_action );
-  ApplyMatrix( *second_jacobian_copy, displacement_direction, second_jacobian_action );
+  shared::ConstParSparseMatView( *first_jacobian_copy ).mult( displacement_direction, first_jacobian_action );
+  shared::ConstParSparseMatView( *second_jacobian_copy ).mult( displacement_direction, second_jacobian_action );
   second_jacobian_action -= first_jacobian_action;
   EXPECT_EQ( parallelL2Norm( second_jacobian_action ), 0.0 );
 }
@@ -349,7 +343,8 @@ TEST_P( MfemCommonPlaneTest, accepts_average_penalty_stiffness )
   for ( int dof = 0; dof < displacement_direction.Size(); ++dof ) {
     displacement_direction[dof] = 1.0 + 0.1 * dof;
   }
-  ApplyMatrix( *series_penalty_jacobian, displacement_direction, series_penalty_jacobian_action );
+  shared::ConstParSparseMatView( *series_penalty_jacobian )
+      .mult( displacement_direction, series_penalty_jacobian_action );
   for ( const auto execution_mode : { ExecutionMode::Sequential
 #ifdef TRIBOL_USE_OPENMP
                                       ,
@@ -383,7 +378,8 @@ TEST_P( MfemCommonPlaneTest, accepts_average_penalty_stiffness )
     average_penalty_result.residual->Add( -stiffness_ratio, series_penalty_residual );
     EXPECT_LT( parallelL2Norm( *average_penalty_result.residual ), residual_tolerance );
     mfem::Vector average_penalty_jacobian_action( average_penalty_result.df_dx->Height() );
-    ApplyMatrix( *average_penalty_result.df_dx, displacement_direction, average_penalty_jacobian_action );
+    shared::ConstParSparseMatView( *average_penalty_result.df_dx )
+        .mult( displacement_direction, average_penalty_jacobian_action );
     average_penalty_jacobian_action.Add( -stiffness_ratio, series_penalty_jacobian_action );
     EXPECT_LT( parallelL2Norm( average_penalty_jacobian_action ), residual_tolerance );
   }
@@ -424,7 +420,7 @@ TEST_P( MfemCommonPlaneTest, returns_owned_outputs_without_retaining_results )
   mfem::Vector displacement_direction( retained_result.df_dx->Width() );
   mfem::Vector retained_jacobian_action( retained_result.df_dx->Height() );
   displacement_direction = 1.0;
-  ApplyMatrix( *retained_result.df_dx, displacement_direction, retained_jacobian_action );
+  shared::ConstParSparseMatView( *retained_result.df_dx ).mult( displacement_direction, retained_jacobian_action );
   EXPECT_TRUE( std::isfinite( parallelL2Norm( retained_jacobian_action ) ) );
 }
 
@@ -633,7 +629,7 @@ TEST_P( MfemCommonPlaneTest, assembled_jacobian_matches_finite_difference )
   mfem::Vector coordinate_true_direction;
   coordinate_direction.GetTrueDofs( coordinate_true_direction );
   mfem::Vector jacobian_action( coordinate_true_direction.Size() );
-  ApplyMatrix( *assembled_jacobian, coordinate_true_direction, jacobian_action );
+  shared::ConstParSparseMatView( *assembled_jacobian ).mult( coordinate_true_direction, jacobian_action );
   constexpr RealT finite_difference_step = 1.0e-6;
   constexpr RealT finite_difference_tolerance = 1.0e-7;
   *coordinates_ = original_coordinates;
@@ -1000,7 +996,7 @@ TEST( CommonPlaneSelection, evaluates_residuals_and_jacobians_with_lor_subdivisi
   mfem::Vector coordinate_true_direction;
   coordinate_direction.GetTrueDofs( coordinate_true_direction );
   mfem::Vector jacobian_action( coordinate_true_direction.Size() );
-  ApplyMatrix( *assembled_jacobian, coordinate_true_direction, jacobian_action );
+  shared::ConstParSparseMatView( *assembled_jacobian ).mult( coordinate_true_direction, jacobian_action );
   ASSERT_GT( parallelL2Norm( jacobian_action ), 0.0 );
   const RealT jacobian_action_norm = parallelL2Norm( jacobian_action );
 
@@ -1127,7 +1123,7 @@ TEST( CommonPlaneSelection, evaluates_quadratic_residuals_and_jacobians_with_sub
   mfem::Vector coordinate_true_direction;
   coordinate_direction.GetTrueDofs( coordinate_true_direction );
   mfem::Vector jacobian_action( coordinate_true_direction.Size() );
-  ApplyMatrix( *assembled_jacobian, coordinate_true_direction, jacobian_action );
+  shared::ConstParSparseMatView( *assembled_jacobian ).mult( coordinate_true_direction, jacobian_action );
   ASSERT_GT( parallelL2Norm( jacobian_action ), 0.0 );
   const RealT jacobian_action_norm = parallelL2Norm( jacobian_action );
 

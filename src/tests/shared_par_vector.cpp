@@ -138,6 +138,9 @@ TEST_F( ParVectorTest, DeviceConstructionCopyAndClonePreserveMemorySpace )
   EXPECT_EQ( shared::ParVectorView::memorySpaceOf( device_vector.get() ), DeviceMemorySpace() );
   EXPECT_EQ( shared::ParVectorView::memorySpaceOf( host_clone.get() ), HostMemorySpace() );
   EXPECT_EQ( host_clone.max(), device_vector.size() );
+  const mfem::HypreParVector& const_device_vector = device_vector.get();
+  shared::ConstParVectorView const_device_view( const_device_vector );
+  EXPECT_NEAR( const_device_view.dot( const_device_view ), host_clone.dot( host_clone ), 1e-12 );
   host_clone.fill( -2.0 );
   EXPECT_EQ( device_vector.max(), device_vector.size() );
 
@@ -185,13 +188,18 @@ TEST_F( ParVectorTest, View )
 
   // Construct View
   shared::ParVectorView view( v.get() );
+  const mfem::HypreParVector& const_vector = v.get();
+  shared::ConstParVectorView const_view( const_vector );
 
   EXPECT_EQ( view.size(), v.size() );
   EXPECT_EQ( view.memorySpace(), HostMemorySpace() );
   EXPECT_NEAR( view.max(), 1.0, 1e-12 );
+  EXPECT_EQ( const_view.size(), v.size() );
+  EXPECT_EQ( const_view.memorySpace(), HostMemorySpace() );
+  EXPECT_NEAR( const_view.dot( view ), 10.0, 1e-12 );
 
   // Operate on View
-  shared::ParVector v2 = view * 2.0;
+  shared::ParVector v2 = const_view * 2.0;
   EXPECT_NEAR( v2.max(), 2.0, 1e-12 );
 }
 

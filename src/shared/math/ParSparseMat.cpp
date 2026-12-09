@@ -25,27 +25,34 @@ mfem::HypreParMatrix& RequireMatrix( mfem::HypreParMatrix* matrix )
 
 }  // namespace
 
-ParSparseMatView::ParSparseMatView( mfem::HypreParMatrix& matrix )
-    : ParSparseMatView( &matrix, memorySpaceOf( matrix ) )
+ConstParSparseMatView::ConstParSparseMatView( const mfem::HypreParMatrix& matrix )
+    : ConstParSparseMatView( &matrix, memorySpaceOf( matrix ) )
 {
 }
 
-ParSparseMatView::ParSparseMatView( mfem::HypreParMatrix* mat, MemorySpace memory_space )
+ConstParSparseMatView::ConstParSparseMatView( const mfem::HypreParMatrix* mat, MemorySpace memory_space )
     : mat_( mat ), memory_space_( memory_space )
 {
   validateMemorySpace();
 }
 
-HYPRE_MemoryLocation ParSparseMatView::getMemoryLocation( const mfem::HypreParMatrix* mat )
+ParSparseMatView::ParSparseMatView( mfem::HypreParMatrix& matrix ) : ConstParSparseMatView( matrix ) {}
+
+ParSparseMatView::ParSparseMatView( mfem::HypreParMatrix* mat, MemorySpace memory_space )
+    : ConstParSparseMatView( mat, memory_space )
+{
+}
+
+HYPRE_MemoryLocation ConstParSparseMatView::getMemoryLocation( const mfem::HypreParMatrix* mat )
 {
   if ( mat == nullptr ) {
     return HYPRE_MEMORY_UNDEFINED;
   }
-  auto* hypre_mat = static_cast<hypre_ParCSRMatrix*>( *const_cast<mfem::HypreParMatrix*>( mat ) );
+  auto* hypre_mat = static_cast<hypre_ParCSRMatrix*>( *mat );
   return hypre_mat == nullptr ? HYPRE_MEMORY_UNDEFINED : hypre_ParCSRMatrixMemoryLocation( hypre_mat );
 }
 
-void ParSparseMatView::validateMemorySpace() const
+void ConstParSparseMatView::validateMemorySpace() const
 {
   if ( mat_ == nullptr ) {
     detail::HypreMemory::validate( memory_space_ );
@@ -55,22 +62,21 @@ void ParSparseMatView::validateMemorySpace() const
                  "ParSparseMat memory space does not match the active HYPRE matrix data." );
 }
 
-void ParSparseMatView::validateMatchingMemorySpace( const ParSparseMatView& other ) const
+void ConstParSparseMatView::validateMatchingMemorySpace( const ConstParSparseMatView& other ) const
 {
   validateMemorySpace();
   other.validateMemorySpace();
   SLIC_ERROR_IF( memory_space_ != other.memory_space_, "ParSparseMat operands require identical memory spaces." );
 }
 
-void ParSparseMatView::validateMatchingMemorySpace( const ParVectorView& vector ) const
+void ConstParSparseMatView::validateMatchingMemorySpace( const ConstParVectorView& vector ) const
 {
   validateMemorySpace();
   vector.validateMemorySpace();
-  SLIC_ERROR_IF( memory_space_ != vector.memorySpace(),
-                 "ParSparseMat and ParVector require identical memory spaces." );
+  SLIC_ERROR_IF( memory_space_ != vector.memorySpace(), "ParSparseMat and ParVector require identical memory spaces." );
 }
 
-void ParSparseMatView::normalizeHostMatrixOwnership( mfem::HypreParMatrix* mat )
+void ConstParSparseMatView::normalizeHostMatrixOwnership( mfem::HypreParMatrix* mat )
 {
   detail::HypreMemory::ScopedActivation scoped_memory( MemorySpace::Host );
   mat->HostReadWrite();
@@ -106,43 +112,43 @@ void ParSparseMatView::normalizeHostMatrixOwnership( mfem::HypreParMatrix* mat )
   mat->SetOwnerFlags( hypre_owned_host_arrays, hypre_owned_host_arrays, mfem_owned_host_array );
 }
 
-MemorySpace ParSparseMatView::memorySpaceOf( const mfem::HypreParMatrix& matrix )
+MemorySpace ConstParSparseMatView::memorySpaceOf( const mfem::HypreParMatrix& matrix )
 {
   return detail::HypreMemory::fromLocation( getMemoryLocation( &matrix ) );
 }
 
-void ParSparseMatView::mult( const mfem::Vector& input, mfem::Vector& output ) const
+void ConstParSparseMatView::mult( const mfem::Vector& input, mfem::Vector& output ) const
 {
   validateMemorySpace();
   invokeWithHypreMemorySpace( memory_space_, [&]() { mat_->Mult( input, output ); } );
 }
 
-void ParSparseMatView::multTranspose( const mfem::Vector& input, mfem::Vector& output ) const
+void ConstParSparseMatView::multTranspose( const mfem::Vector& input, mfem::Vector& output ) const
 {
   validateMemorySpace();
   invokeWithHypreMemorySpace( memory_space_, [&]() { mat_->MultTranspose( input, output ); } );
 }
 
-ParSparseMat operator+( const ParSparseMatView& lhs, const ParSparseMatView& rhs )
+ParSparseMat operator+( const ConstParSparseMatView& lhs, const ConstParSparseMatView& rhs )
 {
-  return ParSparseMatView::add( 1.0, lhs, 1.0, rhs );
+  return ConstParSparseMatView::add( 1.0, lhs, 1.0, rhs );
 }
 
-ParSparseMat operator-( const ParSparseMatView& lhs, const ParSparseMatView& rhs )
+ParSparseMat operator-( const ConstParSparseMatView& lhs, const ConstParSparseMatView& rhs )
 {
-  return ParSparseMatView::add( 1.0, lhs, -1.0, rhs );
+  return ConstParSparseMatView::add( 1.0, lhs, -1.0, rhs );
 }
 
-ParSparseMat ParSparseMatView::operator*( RealT scalar ) const { return add( scalar, *this, 0.0, *this ); }
+ParSparseMat ConstParSparseMatView::operator*( RealT scalar ) const { return add( scalar, *this, 0.0, *this ); }
 
-ParSparseMat operator*( const ParSparseMatView& lhs, const ParSparseMatView& rhs )
+ParSparseMat operator*( const ConstParSparseMatView& lhs, const ConstParSparseMatView& rhs )
 {
   lhs.validateMatchingMemorySpace( rhs );
-  return ParSparseMat( ParSparseMatView::createOwnedHypreParMatrix(
+  return ParSparseMat( ConstParSparseMatView::createOwnedHypreParMatrix(
       lhs.memory_space_, [&]() { return mfem::ParMult( lhs.mat_, rhs.mat_, true ); } ) );
 }
 
-ParVector ParSparseMatView::operator*( const ParVectorView& vector ) const
+ParVector ConstParSparseMatView::operator*( const ConstParVectorView& vector ) const
 {
   validateMatchingMemorySpace( vector );
   return invokeWithHypreMemorySpace( memory_space_, [&]() {
@@ -152,10 +158,10 @@ ParVector ParSparseMatView::operator*( const ParVectorView& vector ) const
   } );
 }
 
-ParVector operator*( const ParVectorView& vector, const ParSparseMatView& mat )
+ParVector operator*( const ConstParVectorView& vector, const ConstParSparseMatView& mat )
 {
   mat.validateMatchingMemorySpace( vector );
-  return ParSparseMatView::invokeWithHypreMemorySpace( mat.memory_space_, [&]() {
+  return ConstParSparseMatView::invokeWithHypreMemorySpace( mat.memory_space_, [&]() {
     ParVector result( new mfem::HypreParVector( *mat.mat_, 0 ) );
     mat.mat_->MultTranspose( static_cast<const mfem::Vector&>( vector.get() ),
                              static_cast<mfem::Vector&>( result.get() ) );
@@ -163,15 +169,15 @@ ParVector operator*( const ParVectorView& vector, const ParSparseMatView& mat )
   } );
 }
 
-ParSparseMat ParSparseMatView::transpose() const
+ParSparseMat ConstParSparseMatView::transpose() const
 {
   validateMemorySpace();
   return ParSparseMat( memory_space_, createOwnedHypreParMatrix( memory_space_, [&]() { return mat_->Transpose(); } ) );
 }
 
-ParSparseMat ParSparseMatView::square() const { return *this * *this; }
+ParSparseMat ConstParSparseMatView::square() const { return *this * *this; }
 
-ParSparseMat ParSparseMatView::cloneTo( MemorySpace memory_space ) const
+ParSparseMat ConstParSparseMatView::cloneTo( MemorySpace memory_space ) const
 {
   validateMemorySpace();
   detail::HypreMemory::ScopedActivation host_memory( MemorySpace::Host );
@@ -188,7 +194,7 @@ ParSparseMat ParSparseMatView::cloneTo( MemorySpace memory_space ) const
   return result;
 }
 
-ParSparseMat ParSparseMatView::rap( const ParSparseMatView& prolongation ) const
+ParSparseMat ConstParSparseMatView::rap( const ConstParSparseMatView& prolongation ) const
 {
   validateMatchingMemorySpace( prolongation );
   if ( detail::HypreMemory::usesDevice( memorySpace() ) ) {
@@ -200,7 +206,8 @@ ParSparseMat ParSparseMatView::rap( const ParSparseMatView& prolongation ) const
                                           memory_space_, [&]() { return mfem::RAP( mat_, prolongation.mat_ ); } ) );
 }
 
-ParSparseMat ParSparseMatView::rap( const ParSparseMatView& matrix, const ParSparseMatView& prolongation )
+ParSparseMat ConstParSparseMatView::rap( const ConstParSparseMatView& matrix,
+                                         const ConstParSparseMatView& prolongation )
 {
   matrix.validateMatchingMemorySpace( prolongation );
   if ( detail::HypreMemory::usesDevice( matrix.memorySpace() ) ) {
@@ -213,8 +220,9 @@ ParSparseMat ParSparseMatView::rap( const ParSparseMatView& matrix, const ParSpa
                        } ) );
 }
 
-ParSparseMat ParSparseMatView::rap( const ParSparseMatView& restriction_transpose, const ParSparseMatView& matrix,
-                                    const ParSparseMatView& prolongation )
+ParSparseMat ConstParSparseMatView::rap( const ConstParSparseMatView& restriction_transpose,
+                                         const ConstParSparseMatView& matrix,
+                                         const ConstParSparseMatView& prolongation )
 {
   matrix.validateMatchingMemorySpace( restriction_transpose );
   matrix.validateMatchingMemorySpace( prolongation );
@@ -231,26 +239,27 @@ ParSparseMat ParSparseMatView::rap( const ParSparseMatView& restriction_transpos
 void ParSparseMatView::eliminateRows( const mfem::Array<int>& rows )
 {
   validateMemorySpace();
-  invokeWithHypreMemorySpace( memory_space_, [&]() { mat_->EliminateRows( rows ); } );
+  invokeWithHypreMemorySpace( memory_space_, [&]() { get().EliminateRows( rows ); } );
 }
 
 ParSparseMat ParSparseMatView::eliminateRowsCols( const mfem::Array<int>& rows_cols )
 {
   validateMemorySpace();
   return ParSparseMat( memory_space_, createOwnedHypreParMatrix(
-                                          memory_space_, [&]() { return mat_->EliminateRowsCols( rows_cols ); } ) );
+                                          memory_space_, [&]() { return get().EliminateRowsCols( rows_cols ); } ) );
 }
 
 ParSparseMat ParSparseMatView::eliminateCols( const mfem::Array<int>& cols )
 {
   validateMemorySpace();
   return ParSparseMat( memory_space_,
-                       createOwnedHypreParMatrix( memory_space_, [&]() { return mat_->EliminateCols( cols ); } ) );
+                       createOwnedHypreParMatrix( memory_space_, [&]() { return get().EliminateCols( cols ); } ) );
 }
 
-ParSparseMat operator*( RealT scalar, const ParSparseMatView& mat ) { return mat * scalar; }
+ParSparseMat operator*( RealT scalar, const ConstParSparseMatView& mat ) { return mat * scalar; }
 
-ParSparseMat ParSparseMatView::add( RealT alpha, const ParSparseMatView& lhs, RealT beta, const ParSparseMatView& rhs )
+ParSparseMat ConstParSparseMatView::add( RealT alpha, const ConstParSparseMatView& lhs, RealT beta,
+                                         const ConstParSparseMatView& rhs )
 {
   lhs.validateMatchingMemorySpace( rhs );
   return ParSparseMat( lhs.memory_space_, createOwnedHypreParMatrix( lhs.memory_space_, [&]() {
@@ -298,8 +307,8 @@ ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_Int l
   moveToMemorySpace( memory_space );
 }
 
-ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size,
-                            HYPRE_BigInt* row_starts, mfem::SparseMatrix&& diagonal_block )
+ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size, HYPRE_BigInt* row_starts,
+                            mfem::SparseMatrix&& diagonal_block )
     : ParSparseMatView( nullptr, MemorySpace::Host )
 {
   owned_mat_.reset( createOwnedHypreParMatrix( MemorySpace::Host, [&]() {
@@ -358,19 +367,19 @@ mfem::HypreParMatrix* ParSparseMat::release()
   return owned_mat_.release();
 }
 
-ParSparseMat& ParSparseMat::operator+=( const ParSparseMatView& other )
+ParSparseMat& ParSparseMat::operator+=( const ConstParSparseMatView& other )
 {
   *this = *this + other;
   return *this;
 }
 
-ParSparseMat& ParSparseMat::operator-=( const ParSparseMatView& other )
+ParSparseMat& ParSparseMat::operator-=( const ConstParSparseMatView& other )
 {
   *this = *this - other;
   return *this;
 }
 
-ParSparseMat& ParSparseMat::operator*=( const ParSparseMatView& other )
+ParSparseMat& ParSparseMat::operator*=( const ConstParSparseMatView& other )
 {
   *this = *this * other;
   return *this;

@@ -35,8 +35,10 @@ namespace shared {
 #ifdef TRIBOL_USE_MPI
 
 class ParSparseMat;
+class ConstParSparseMatView;
 class ParSparseMatView;
 class ParVector;
+class ConstParVectorView;
 class ParVectorView;
 
 /**
@@ -142,8 +144,10 @@ class HypreMemory {
   };
 
   friend class ::shared::ParSparseMat;
+  friend class ::shared::ConstParSparseMatView;
   friend class ::shared::ParSparseMatView;
   friend class ::shared::ParVector;
+  friend class ::shared::ConstParVectorView;
   friend class ::shared::ParVectorView;
 };
 

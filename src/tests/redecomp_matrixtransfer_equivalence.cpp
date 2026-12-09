@@ -47,9 +47,7 @@ shared::RealT MaxAbsEntry( mfem::HypreParMatrix& mat )
 
 shared::RealT MaxAbsDiff( const shared::ParSparseMat& A, const shared::ParSparseMat& B )
 {
-  auto* A_nc = const_cast<mfem::HypreParMatrix*>( &A.get() );
-  auto* B_nc = const_cast<mfem::HypreParMatrix*>( &B.get() );
-  auto diff = shared::ParSparseMatView( *A_nc ) - shared::ParSparseMatView( *B_nc );
+  auto diff = shared::ConstParSparseMatView( A.get() ) - shared::ConstParSparseMatView( B.get() );
   auto host_diff = diff.cloneTo( shared::MemorySpace::Host );
   return MaxAbsEntry( host_diff.get() );
 }

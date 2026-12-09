@@ -169,7 +169,7 @@ void CompareHoToLorTransfers( const mfem::Operator& F, const mfem::HypreParMatri
 
   mfem::Vector y_tribol( lor_fes.GetVSize() );
   y_tribol = 0.0;
-  shared::ParSparseMatView( const_cast<mfem::HypreParMatrix&>( T_mat ) ).mult( x_ho, y_tribol );
+  shared::ConstParSparseMatView( T_mat ).mult( x_ho, y_tribol );
 
   mfem::Vector diff( y_mfem.Size() );
   diff = 0.0;
@@ -182,7 +182,7 @@ void CompareHoToLorTransfers( const mfem::Operator& F, const mfem::HypreParMatri
   EXPECT_LT( std::sqrt( global_norm2 ), 1e-10 );
 }
 
-tribol::RealT MaxAbsMatrixEntry( const shared::ParSparseMatView& mat )
+tribol::RealT MaxAbsMatrixEntry( const shared::ConstParSparseMatView& mat )
 {
   // Hypre stores diagonal and off-diagonal CSR blocks separately, so inspect both.
   tribol::RealT local_max = 0.0;
@@ -215,8 +215,7 @@ tribol::RealT LocalDiagonalEntry( const mfem::HypreParMatrix& mat, int local_row
 {
   // Helper to read the local diagonal entry (i,i) out of Hypre's diagonal CSR block. Used to validate the dual-dual
   // constraint identity block without needing a full matrix compare.
-  auto host_matrix =
-      shared::ParSparseMatView( const_cast<mfem::HypreParMatrix&>( mat ) ).cloneTo( HostMemorySpace() );
+  auto host_matrix = shared::ConstParSparseMatView( mat ).cloneTo( HostMemorySpace() );
   auto& host_mat = host_matrix.get();
 
   tribol::RealT result = 0.0;
@@ -598,8 +597,8 @@ void ExpectParMatricesNear( const mfem::HypreParMatrix& actual, const shared::Pa
 {
   // Compare two parallel sparse matrices by subtracting and checking the maximum absolute entry.
   // This avoids relying on Hypre internal equality checks and keeps the failure signal simple.
-  shared::ParSparseMatView lhs( const_cast<mfem::HypreParMatrix&>( actual ) );
-  shared::ParSparseMatView rhs( const_cast<mfem::HypreParMatrix&>( expected.get() ) );
+  shared::ConstParSparseMatView lhs( actual );
+  shared::ConstParSparseMatView rhs( expected.get() );
   auto diff = lhs - rhs;
   EXPECT_LT( MaxAbsMatrixEntry( shared::ParSparseMatView( diff.get() ) ), tol );
 }
