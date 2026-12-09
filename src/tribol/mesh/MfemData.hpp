@@ -2029,8 +2029,7 @@ class RedecompJacobianAssembler {
    * @param memory_space Destination memory space for the assembled surface matrix.
    */
   RedecompJacobianAssembler( const redecomp::MatrixTransfer& transfer,
-                             std::vector<PackedPairJacobianContribs> contributions,
-                             shared::MemorySpace memory_space );
+                             std::vector<PackedPairJacobianContribs> contributions, shared::MemorySpace memory_space );
 
   /**
    * @brief Assemble the redecomp-stage matrix from flattened element contributions
@@ -2066,8 +2065,7 @@ class JacobianAssembler {
    * @param memory_space Common memory space for all operators and intermediate matrices.
    */
   JacobianAssembler( std::vector<shared::ParSparseMatView> row_transfer_ops,
-                     std::vector<shared::ParSparseMatView> col_transfer_ops,
-                     shared::MemorySpace memory_space );
+                     std::vector<shared::ParSparseMatView> col_transfer_ops, shared::MemorySpace memory_space );
 
   /**
    * @brief Assemble the solver-visible Jacobian by composing the provided lor/submesh Jacobian
@@ -2220,8 +2218,7 @@ class MfemJacobianData {
      * @param memory_space Common memory space for retained transfer operators.
      */
     UpdateData( const MfemMeshData& parent_data, const MfemSubmeshData* submesh_data,
-                const mfem::Array<HYPRE_BigInt>& submesh2parent_vdof_list,
-                shared::MemorySpace memory_space );
+                const mfem::Array<HYPRE_BigInt>& submesh2parent_vdof_list, shared::MemorySpace memory_space );
 
     /**
      * @brief Transfer pathway for parent-final Jacobians

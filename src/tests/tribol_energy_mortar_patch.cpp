@@ -271,7 +271,8 @@ class MfemMortarEnergyPatchTest
       f_contact.Neg();
 
       // Inhomogeneous Dirichlet: rhs = f_contact - K * u_prescribed
-      shared::ParSparseMat A_total = shared::ParSparseMatView( A_elastic.get() ) + shared::ParSparseMatView( A_cont.get() );
+      shared::ParSparseMat A_total =
+          shared::ParSparseMatView( A_elastic.get() ) + shared::ParSparseMatView( A_cont.get() );
 
       mfem::Vector rhs( par_fe_space.GetTrueVSize() );
       A_total.mult( X_prescribed, rhs );

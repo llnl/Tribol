@@ -124,8 +124,7 @@ class MatrixTransfer {
    * HypreParMatrix returned to transform it to the t-dofs if parallel_assemble
    * is false.
    */
-  shared::ParSparseMat ConvertToParSparseMat( mfem::SparseMatrix&& sparse,
-                                              shared::MemorySpace destination_memory_space,
+  shared::ParSparseMat ConvertToParSparseMat( mfem::SparseMatrix&& sparse, shared::MemorySpace destination_memory_space,
                                               bool parallel_assemble = true ) const;
 
  private:

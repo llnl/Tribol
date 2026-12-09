@@ -835,8 +835,7 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id )
   return nullptr;
 }
 
-std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id,
-                                                   shared::MemorySpace destination_memory_space )
+std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id, shared::MemorySpace destination_memory_space )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
   SLIC_ERROR_ROOT_IF(
@@ -866,8 +865,7 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id )
   return nullptr;
 }
 
-std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id,
-                                                   shared::MemorySpace destination_memory_space )
+std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id, shared::MemorySpace destination_memory_space )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
   SLIC_ERROR_ROOT_IF(
@@ -897,8 +895,8 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id )
   return nullptr;
 }
 
-std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian(
-    IndexT cs_id, shared::MemorySpace destination_memory_space )
+std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id,
+                                                                  shared::MemorySpace destination_memory_space )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
   SLIC_ERROR_ROOT_IF(

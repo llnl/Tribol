@@ -61,8 +61,7 @@ class MassMatrixTest : public testing::TestWithParam<std::pair<std::string, int>
       redecomp_bf.ComputeElementMatrix( i, elem_mats[i] );
     }
     redecomp::MatrixTransfer matrix_xfer{ par_fes, par_fes, redecomp_fes, redecomp_fes };
-    auto redecomp_hpm =
-        matrix_xfer.TransferToParallel( elem_idx, elem_idx, elem_mats, shared::MemorySpace::Host );
+    auto redecomp_hpm = matrix_xfer.TransferToParallel( elem_idx, elem_idx, elem_mats, shared::MemorySpace::Host );
     mfem::SparseMatrix redecomp_sm;
     redecomp_hpm->MergeDiagAndOffd( redecomp_sm );
     mfem::DenseMatrix mass_diff;

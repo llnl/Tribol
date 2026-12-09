@@ -351,8 +351,7 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id );
  * @param destination_memory_space Memory space for the returned matrix's numerical data.
  * @return Caller-owned matrix, or null when the result was not calculated.
  */
-std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id,
-                                                   shared::MemorySpace destination_memory_space );
+std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id, shared::MemorySpace destination_memory_space );
 
 /**
  * @brief Get the derivative of the residual with respect to pressure
@@ -372,8 +371,7 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id );
  * @param destination_memory_space Memory space for the returned matrix's numerical data.
  * @return Caller-owned matrix, or null when the result was not calculated.
  */
-std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id,
-                                                   shared::MemorySpace destination_memory_space );
+std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id, shared::MemorySpace destination_memory_space );
 
 /**
  * @brief Get the weighted-gap coordinate Jacobian
