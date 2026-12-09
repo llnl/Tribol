@@ -97,14 +97,15 @@ void ConstParSparseMatView::normalizeHostMatrixOwnership( mfem::HypreParMatrix* 
   if ( mat->OwnsColMap() != 1 ) {
     const HYPRE_Int offd_col_count = hypre_CSRMatrixNumCols( hypre_ParCSRMatrixOffd( hypre_mat ) );
     auto* hypre_col_map = hypre_ParCSRMatrixColMapOffd( hypre_mat );
-    auto* mfem_col_map = offd_col_count > 0 ? new HYPRE_BigInt[offd_col_count] : nullptr;
+    auto mfem_col_map =
+        offd_col_count > 0 ? std::make_unique<HYPRE_BigInt[]>( static_cast<std::size_t>( offd_col_count ) ) : nullptr;
     if ( offd_col_count > 0 ) {
-      std::copy_n( hypre_col_map, offd_col_count, mfem_col_map );
+      std::copy_n( hypre_col_map, offd_col_count, mfem_col_map.get() );
     }
     if ( mat->OwnsColMap() == -1 ) {
       hypre_TFree( hypre_col_map, HYPRE_MEMORY_HOST );
     }
-    hypre_ParCSRMatrixColMapOffd( hypre_mat ) = mfem_col_map;
+    hypre_ParCSRMatrixColMapOffd( hypre_mat ) = mfem_col_map.release();
   }
 
   constexpr int hypre_owned_host_arrays = -1;
@@ -299,9 +300,8 @@ ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_Int l
                             HYPRE_BigInt* col_starts )
     : ParSparseMatView( nullptr, MemorySpace::Host )
 {
-  owned_mat_.reset( createOwnedHypreParMatrix( MemorySpace::Host, comm, local_num_rows, global_num_rows,
-                                               global_num_cols, row_offsets, column_indices, values, row_starts,
-                                               col_starts ) );
+  owned_mat_ = createOwnedHypreParMatrix( MemorySpace::Host, comm, local_num_rows, global_num_rows, global_num_cols,
+                                          row_offsets, column_indices, values, row_starts, col_starts );
   mat_ = owned_mat_.get();
   moveToMemorySpace( memory_space );
 }
@@ -310,7 +310,7 @@ ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigIn
                             mfem::SparseMatrix&& diagonal_block )
     : ParSparseMatView( nullptr, MemorySpace::Host )
 {
-  owned_mat_.reset( createOwnedHypreParMatrix( MemorySpace::Host, comm, global_size, row_starts, &diagonal_block ) );
+  owned_mat_ = createOwnedHypreParMatrix( MemorySpace::Host, comm, global_size, row_starts, &diagonal_block );
   mat_ = owned_mat_.get();
   mfem::HypreStealOwnership( *owned_mat_, diagonal_block );
   moveToMemorySpace( memory_space );
@@ -321,8 +321,8 @@ ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigIn
                             mfem::SparseMatrix&& diagonal_block )
     : ParSparseMatView( nullptr, MemorySpace::Host )
 {
-  owned_mat_.reset( createOwnedHypreParMatrix( MemorySpace::Host, comm, global_num_rows, global_num_cols, row_starts,
-                                               col_starts, &diagonal_block ) );
+  owned_mat_ = createOwnedHypreParMatrix( MemorySpace::Host, comm, global_num_rows, global_num_cols, row_starts,
+                                          col_starts, &diagonal_block );
   mat_ = owned_mat_.get();
   mfem::HypreStealOwnership( *owned_mat_, diagonal_block );
   moveToMemorySpace( memory_space );

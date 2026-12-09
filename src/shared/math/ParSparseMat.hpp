@@ -244,18 +244,19 @@ class ConstParSparseMatView {
    * @tparam Function Callable type.
    * @param memory_space Storage location for construction.
    * @param function Callable returning an MFEM matrix pointer.
-   * @return Owned raw matrix pointer returned by function.
+   * @return Owned matrix returned by function.
    */
   template <typename Function, std::enable_if_t<std::is_invocable_v<Function>, int> = 0>
-  static mfem::HypreParMatrix* createOwnedHypreParMatrix( MemorySpace memory_space, Function&& function )
+  static std::unique_ptr<mfem::HypreParMatrix> createOwnedHypreParMatrix( MemorySpace memory_space,
+                                                                          Function&& function )
   {
     return invokeWithHypreMemorySpace( memory_space, [&]() {
-      auto* result = std::forward<Function>( function )();
-      if ( result != nullptr ) {
+      std::unique_ptr<mfem::HypreParMatrix> result( std::forward<Function>( function )() );
+      if ( result ) {
         result->CopyRowStarts();
         result->CopyColStarts();
         if ( memory_space == MemorySpace::Host ) {
-          normalizeHostMatrixOwnership( result );
+          normalizeHostMatrixOwnership( result.get() );
         }
       }
       return result;
@@ -267,13 +268,13 @@ class ConstParSparseMatView {
    * @tparam Args MFEM constructor argument types.
    * @param memory_space Storage location for construction.
    * @param args MFEM constructor arguments.
-   * @return Owned raw matrix pointer.
+   * @return Owned matrix.
    */
   template <typename... Args>
-  static mfem::HypreParMatrix* createOwnedHypreParMatrix( MemorySpace memory_space, Args&&... args )
+  static std::unique_ptr<mfem::HypreParMatrix> createOwnedHypreParMatrix( MemorySpace memory_space, Args&&... args )
   {
-    return createOwnedHypreParMatrix( memory_space,
-                                      [&]() { return new mfem::HypreParMatrix( std::forward<Args>( args )... ); } );
+    return createOwnedHypreParMatrix(
+        memory_space, [&]() { return std::make_unique<mfem::HypreParMatrix>( std::forward<Args>( args )... ); } );
   }
 
   /// Borrowed matrix used for all view operations.
