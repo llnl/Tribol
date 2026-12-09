@@ -1646,6 +1646,7 @@ TEST( MfemCommonPlaneTimestepTest, computes_cfl_with_consistent_mass )
   mass_solver.SetAbsTol( 0.0 );
   mass_solver.SetMaxIter( 200 );
   mass_solver.SetPrintLevel( 0 );
+  mass_solver.iterative_mode = false;
 
   registerMfemCouplingScheme( coupling_scheme_id, 0, 1, parallel_mesh, coords, { lower_attribute }, { upper_attribute },
                               SURFACE_TO_SURFACE, NO_CASE, COMMON_PLANE, FRICTIONLESS, PENALTY, BINNING_GRID,
@@ -1689,11 +1690,12 @@ TEST( MfemCommonPlaneTimestepTest, computes_cfl_with_consistent_mass )
   {
     mfem::Vector coords_true;
     coords.GetTrueDofs( coords_true );
+    const auto* coords_true_data = coords_true.HostRead();
     const int num_true_nodes = coord_space.GetTrueVSize() / spatial_dim;
     int contact_ydof[4]{ -1, -1, -1, -1 };  // lower-left, lower-right, upper-left, upper-right
     for ( int node = 0; node < num_true_nodes; ++node ) {
-      const RealT x = coords_true[node];
-      const RealT y = coords_true[num_true_nodes + node];
+      const RealT x = coords_true_data[node];
+      const RealT y = coords_true_data[num_true_nodes + node];
       const int ydof = num_true_nodes + node;
       if ( std::abs( y - 1.01 ) < 1.0e-6 ) {
         contact_ydof[std::abs( x ) < 1.0e-6 ? 0 : 1] = ydof;
@@ -1713,10 +1715,11 @@ TEST( MfemCommonPlaneTimestepTest, computes_cfl_with_consistent_mass )
       }
       void Mult( const mfem::Vector& x, mfem::Vector& y ) const override
       {
+        const auto* x_data = x.HostRead();
         RealT u[4]{ 0.0, 0.0, 0.0, 0.0 };
         for ( int s = 0; s < 4; ++s ) {
           if ( ydofs[s] >= 0 ) {
-            u[s] = x[ydofs[s]];
+            u[s] = x_data[ydofs[s]];
           }
         }
         MPI_Allreduce( MPI_IN_PLACE, u, 4, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD );
@@ -1724,10 +1727,11 @@ TEST( MfemCommonPlaneTimestepTest, computes_cfl_with_consistent_mass )
         const RealT d1 = u[1] - u[3];
         const RealT f[4]{ ( penalty / 6.0 ) * ( 2.0 * d0 + d1 ), ( penalty / 6.0 ) * ( d0 + 2.0 * d1 ),
                           -( penalty / 6.0 ) * ( 2.0 * d0 + d1 ), -( penalty / 6.0 ) * ( d0 + 2.0 * d1 ) };
-        y = 0.0;
+        auto* y_data = y.HostWrite();
+        std::fill_n( y_data, y.Size(), 0.0 );
         for ( int s = 0; s < 4; ++s ) {
           if ( ydofs[s] >= 0 ) {
-            y[ydofs[s]] = f[s];
+            y_data[ydofs[s]] = f[s];
           }
         }
       }

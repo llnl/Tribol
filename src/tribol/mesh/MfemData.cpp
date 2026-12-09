@@ -64,7 +64,21 @@ std::unique_ptr<shared::ParSparseMat> TryGetMfemTrueRestrictionMatrix(
     return nullptr;
   }
 
-  return std::make_unique<shared::ParSparseMat>( CloneMfemMatrix( R_hypre, shared::MemorySpace::Host ) );
+  auto restriction = CloneMfemMatrix( R_hypre, shared::MemorySpace::Host );
+  mfem::Vector constants( restriction.width() );
+  constants = 1.0;
+  mfem::Vector row_sums( restriction.height() );
+  restriction.mult( constants, row_sums );
+  auto* row_scaling = row_sums.HostReadWrite();
+  for ( int row = 0; row < row_sums.Size(); ++row ) {
+    SLIC_ERROR_ROOT_IF( !std::isfinite( row_scaling[row] ) || row_scaling[row] == 0.0,
+                        "MFEM's assembled LOR restriction must have finite, nonzero row sums." );
+    row_scaling[row] = 1.0 / row_scaling[row];
+  }
+  auto normalization = shared::ParSparseMat::diagonalMatrix( shared::MemorySpace::Host, restriction.get().GetComm(),
+                                                             restriction.get().GetGlobalNumRows(),
+                                                             restriction.get().GetRowStarts(), row_sums );
+  return std::make_unique<shared::ParSparseMat>( normalization * restriction );
 }
 
 void TDofsListByVDim( const mfem::ParFiniteElementSpace& fes, int vdim, mfem::Array<int>& tdofs_list )
@@ -433,7 +447,11 @@ SubmeshLORTransfer::SubmeshLORTransfer( mfem::ParFiniteElementSpace& submesh_fes
           lor_mesh, std::make_unique<mfem::H1_FECollection>( 1, lor_mesh.SpaceDimension() ), submesh_fes.GetVDim() ) },
       lor_xfer_{ submesh_fes, *lor_gridfn_->ParFESpace() }
 {
-  lor_xfer_.UseEA( use_ea );
+  int comm_size = 1;
+  MPI_Comm_size( submesh_fes.GetComm(), &comm_size );
+  // MFEM's non-EA H1 projection leaves its rows mass-scaled with multiple ranks. The EA operator preserves constants
+  // and matches the normalized assembled transfer retained for Jacobian and timestep matrix assembly.
+  lor_xfer_.UseEA( use_ea || comm_size > 1 );
   if ( retains_jacobian_transfer ) {
     AssembleJacobianTransfer();
   }
