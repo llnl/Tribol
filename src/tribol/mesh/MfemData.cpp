@@ -65,6 +65,14 @@ std::unique_ptr<shared::ParSparseMat> TryGetMfemTrueRestrictionMatrix(
   }
 
   auto restriction = CloneMfemMatrix( R_hypre, shared::MemorySpace::Host );
+  int comm_size = 1;
+  MPI_Comm_size( ho_scalar_fes.GetComm(), &comm_size );
+  if ( comm_size == 1 ) {
+    return std::make_unique<shared::ParSparseMat>( std::move( restriction ) );
+  }
+
+  // TODO: Remove this normalization after Tribol's MFEM TPL includes mfem/mfem#5718 (commit 75e96b79fd).
+  // Older MFEM versions scale the rank-local mixed-mass rows before true-dof assembly in the parallel non-EA path.
   mfem::Vector constants( restriction.width() );
   constants = 1.0;
   mfem::Vector row_sums( restriction.height() );
@@ -449,9 +457,10 @@ SubmeshLORTransfer::SubmeshLORTransfer( mfem::ParFiniteElementSpace& submesh_fes
 {
   int comm_size = 1;
   MPI_Comm_size( submesh_fes.GetComm(), &comm_size );
-  // MFEM's non-EA H1 projection leaves its rows mass-scaled with multiple ranks. The EA operator preserves constants
-  // and matches the normalized assembled transfer retained for Jacobian and timestep matrix assembly.
-  lor_xfer_.UseEA( use_ea || comm_size > 1 );
+  const bool requires_parallel_non_ea_workaround = comm_size > 1;
+  // TODO: Remove the forced-EA workaround after Tribol's MFEM TPL includes mfem/mfem#5718 (commit 75e96b79fd).
+  // Until then, MFEM's parallel non-EA H1 projection can assemble an incorrectly scaled transfer operator.
+  lor_xfer_.UseEA( use_ea || requires_parallel_non_ea_workaround );
   if ( retains_jacobian_transfer ) {
     AssembleJacobianTransfer();
   }
