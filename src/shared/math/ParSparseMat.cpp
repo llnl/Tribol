@@ -399,7 +399,7 @@ ParSparseMat ParSparseMat::diagonalMatrix( MemorySpace memory_space, MPI_Comm co
   }
   local_num_rows = std::max( local_num_rows, 0 );
 
-  mfem::SparseMatrix diagonal_block( local_num_rows );
+  int diagonal_nonzeros = 0;
   int ordered_index = 0;
   for ( int row = 0; row < local_num_rows; ++row ) {
     while ( ordered_index < ordered_rows.Size() && ordered_rows[ordered_index] < row ) {
@@ -407,10 +407,35 @@ ParSparseMat ParSparseMat::diagonalMatrix( MemorySpace memory_space, MPI_Comm co
     }
     const bool row_is_selected = ordered_index < ordered_rows.Size() && ordered_rows[ordered_index] == row;
     if ( skip_rows != row_is_selected ) {
-      diagonal_block.Set( row, row, diagonal_value );
+      ++diagonal_nonzeros;
     }
   }
-  diagonal_block.Finalize();
+
+  auto row_offsets = std::make_unique<int[]>( local_num_rows + 1 );
+  auto column_indices = std::make_unique<int[]>( diagonal_nonzeros );
+  auto values = std::make_unique<mfem::real_t[]>( diagonal_nonzeros );
+
+  row_offsets[0] = 0;
+  int diagonal_index = 0;
+  ordered_index = 0;
+  for ( int row = 0; row < local_num_rows; ++row ) {
+    while ( ordered_index < ordered_rows.Size() && ordered_rows[ordered_index] < row ) {
+      ++ordered_index;
+    }
+    const bool row_is_selected = ordered_index < ordered_rows.Size() && ordered_rows[ordered_index] == row;
+    if ( skip_rows != row_is_selected ) {
+      column_indices[diagonal_index] = row;
+      values[diagonal_index] = diagonal_value;
+      ++diagonal_index;
+    }
+    row_offsets[row + 1] = diagonal_index;
+  }
+
+  mfem::SparseMatrix diagonal_block( row_offsets.get(), column_indices.get(), values.get(), local_num_rows,
+                                     local_num_rows );
+  row_offsets.release();
+  column_indices.release();
+  values.release();
 
   mfem::Array<HYPRE_BigInt> owned_row_starts = row_starts;
   return ParSparseMat( memory_space, comm, global_size, owned_row_starts.GetData(), std::move( diagonal_block ) );
@@ -431,12 +456,15 @@ ParSparseMat ParSparseMat::diagonalMatrix( MemorySpace memory_space, MPI_Comm co
                                            HYPRE_BigInt* row_starts, const mfem::Vector& diagonal_values )
 {
   const int local_num_rows = diagonal_values.Size();
-  mfem::SparseMatrix diagonal_block( local_num_rows );
+  constexpr int entries_per_row = 1;
+  mfem::SparseMatrix diagonal_block( local_num_rows, local_num_rows, entries_per_row );
+  auto* column_indices = diagonal_block.GetJ();
+  auto* values = diagonal_block.GetData();
   const auto* host_values = diagonal_values.HostRead();
   for ( int row = 0; row < local_num_rows; ++row ) {
-    diagonal_block.Set( row, row, host_values[row] );
+    column_indices[row] = row;
+    values[row] = host_values[row];
   }
-  diagonal_block.Finalize();
   return ParSparseMat( memory_space, comm, global_size, row_starts, std::move( diagonal_block ) );
 }
 
