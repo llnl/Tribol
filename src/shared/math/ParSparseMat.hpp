@@ -337,10 +337,11 @@ class ParSparseMatView : public ConstParSparseMatView {
 };
 
 /**
- * @brief Owning parallel sparse matrix with explicit numerical-data residency.
+ * @brief Owning parallel sparse matrix with explicit host or device CSR storage.
  *
- * MemorySpace controls numerical matrix data. Row and column partition arrays are copied into host-owned storage so
- * temporary MFEM finite-element spaces cannot invalidate an owned matrix.
+ * MemorySpace selects where the CSR row offsets, column indices, and coefficients are stored. MPI row and column
+ * partition arrays are copied into host-owned storage so their lifetime is independent of the MFEM finite-element
+ * space used to construct the matrix.
  */
 class ParSparseMat : public ParSparseMatView {
  public:

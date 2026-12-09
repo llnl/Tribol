@@ -201,7 +201,11 @@ class ParVectorView : public ConstParVectorView {
   friend class ParVector;
 };
 
-/** @brief Owning parallel vector with explicit numerical-data residency. */
+/**
+ * @brief Owning parallel vector with explicit host or device value storage.
+ *
+ * MemorySpace selects where the vector entries are stored.
+ */
 class ParVector : public ParVectorView {
  public:
   /** @brief Destroy the owned vector under its actual HYPRE memory location. */
