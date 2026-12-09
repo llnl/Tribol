@@ -128,6 +128,19 @@ class ConstParSparseMatView {
    * @param output Output vector writable in this matrix's memory space.
    */
   void mult( const mfem::Vector& input, mfem::Vector& output ) const;
+
+  /**
+   * @brief Compute the sum of the absolute values in each locally owned row.
+   * @param row_sums Output vector with one entry per locally owned row, stored in this matrix's memory space.
+   */
+  void absRowSums( mfem::Vector& row_sums ) const;
+
+  /**
+   * @brief Extract the locally owned diagonal entries.
+   * @param diagonal Output vector with one entry per locally owned row, stored in this matrix's memory space.
+   */
+  void diagonal( mfem::Vector& diagonal ) const;
+
   /**
    * @brief Apply the matrix transpose to MFEM vectors in this matrix's memory space.
    * @param input Input vector readable in this matrix's memory space.

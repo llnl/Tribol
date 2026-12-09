@@ -57,23 +57,35 @@ namespace {
  * @brief Fill a true-DOF vector with reproducible, pseudorandom values in [-1, 1].
  * @param vector Local entries of the distributed vector.
  * @param first_global_dof Global ID of the first local entry.
+ * @param use_device Whether to fill the vector on the device.
  */
-void fillDeterministicRandomVector( mfem::Vector& vector, HYPRE_BigInt first_global_dof )
+void fillDeterministicRandomVector( mfem::Vector& vector, HYPRE_BigInt first_global_dof, bool use_device )
 {
   constexpr std::uint64_t splitmix_increment = 0x9e3779b97f4a7c15ULL;
   constexpr std::uint64_t splitmix_mul1 = 0xbf58476d1ce4e5b9ULL;
   constexpr std::uint64_t splitmix_mul2 = 0x94d049bb133111ebULL;
   constexpr double inv_two_pow_53 = 1.0 / 9007199254740992.0;
 
-  auto* data = vector.HostWrite();
-  for ( int i = 0; i < vector.Size(); ++i ) {
+  vector.UseDevice( use_device );
+  auto* data = vector.Write( use_device );
+  mfem::forall_switch( use_device, vector.Size(), [=] MFEM_HOST_DEVICE( int i ) {
     std::uint64_t state = static_cast<std::uint64_t>( first_global_dof + i ) + splitmix_increment;
     state = ( state ^ ( state >> 30 ) ) * splitmix_mul1;
     state = ( state ^ ( state >> 27 ) ) * splitmix_mul2;
     state ^= ( state >> 31 );
     const double unit_sample = static_cast<double>( state >> 11 ) * inv_two_pow_53;
     data[i] = 2.0 * unit_sample - 1.0;
-  }
+  } );
+}
+
+bool usesDevice( const shared::ConstParSparseMatView& matrix )
+{
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+  return matrix.memorySpace() == shared::MemorySpace::Device;
+#else
+  static_cast<void>( matrix );
+  return false;
+#endif
 }
 
 /** @brief Largest eigenpair of the tridiagonal matrix formed by Lanczos. */
@@ -186,50 +198,46 @@ TridiagonalEigenpair largestSymmetricTridiagonalEigenpair( const std::vector<Rea
  * @param inverse_mass Nonnegative diagonal inverse mass on the same true DOFs.
  * @return Minimum of the trace and maximum absolute row sum of the mass-scaled matrix.
  */
-RealT diagonalMassEigenvalueBound( const mfem::HypreParMatrix& matrix, const mfem::Vector& inverse_mass )
+RealT diagonalMassEigenvalueBound( const shared::ConstParSparseMatView& matrix, const mfem::Vector& inverse_mass )
 {
-  // The stored rows are split between columns owned by this MPI rank and columns owned by other ranks.
-  matrix.HostRead();
-  mfem::SparseMatrix local_columns;
-  mfem::SparseMatrix remote_columns;
-  HYPRE_BigInt* remote_column_ids = nullptr;
-  matrix.GetDiag( local_columns );
-  matrix.GetOffd( remote_columns, remote_column_ids );
-  const auto* local_offsets = local_columns.GetI();
-  const auto* local_indices = local_columns.GetJ();
-  const auto* local_values = local_columns.GetData();
-  const auto* remote_offsets = remote_columns.GetI();
-  const auto* remote_values = remote_columns.GetData();
-  const auto* inverse_masses = inverse_mass.HostRead();
+  const bool use_device = usesDevice( matrix );
+  mfem::Vector absolute_row_sums;
+  mfem::Vector diagonal;
+  matrix.absRowSums( absolute_row_sums );
+  matrix.diagonal( diagonal );
+
+  mfem::Vector scaled_row_sums( matrix.height() );
+  mfem::Vector trace_terms( matrix.height() );
+  mfem::Vector invalid_entries( matrix.height() );
+  scaled_row_sums.UseDevice( use_device );
+  trace_terms.UseDevice( use_device );
+  invalid_entries.UseDevice( use_device );
+  const auto* row_sums = absolute_row_sums.Read( use_device );
+  const auto* diagonal_values = diagonal.Read( use_device );
+  const auto* inverse_masses = inverse_mass.Read( use_device );
+  auto* scaled_sums = scaled_row_sums.Write( use_device );
+  auto* scaled_diagonal = trace_terms.Write( use_device );
+  auto* invalid = invalid_entries.Write( use_device );
 
   // Scaling each row by its inverse mass bounds the spectral radius by the maximum absolute row sum.
   // The trace also bounds the largest eigenvalue because the mass-scaled matrix has nonnegative eigenvalues.
-  RealT row_sum_bound = 0.0;
-  RealT trace = 0.0;
-  int invalid_matrix = 0;
-  for ( int row = 0; row < matrix.Height(); ++row ) {
+  mfem::forall_switch( use_device, matrix.height(), [=] MFEM_HOST_DEVICE( int row ) {
     if ( inverse_masses[row] == 0.0 ) {
-      continue;
+      scaled_sums[row] = 0.0;
+      scaled_diagonal[row] = 0.0;
+      invalid[row] = 0.0;
+      return;
     }
-    RealT row_sum = 0.0;
-    for ( int entry = local_offsets[row]; entry < local_offsets[row + 1]; ++entry ) {
-      row_sum += std::abs( local_values[entry] );
-      if ( local_indices[entry] == row ) {
-        trace += inverse_masses[row] * std::abs( local_values[entry] );
-      }
-    }
-    for ( int entry = remote_offsets[row]; entry < remote_offsets[row + 1]; ++entry ) {
-      row_sum += std::abs( remote_values[entry] );
-    }
-    const RealT scaled_row_sum = inverse_masses[row] * row_sum;
-    if ( !std::isfinite( scaled_row_sum ) ) {
-      invalid_matrix = 1;
-    }
-    row_sum_bound = std::max( row_sum_bound, scaled_row_sum );
-  }
-  matrix.HypreRead();
+    scaled_sums[row] = inverse_masses[row] * row_sums[row];
+    scaled_diagonal[row] = inverse_masses[row] * std::abs( diagonal_values[row] );
+    invalid[row] = std::isfinite( scaled_sums[row] ) && std::isfinite( scaled_diagonal[row] ) ? 0.0 : 1.0;
+  } );
 
-  const auto comm = matrix.GetComm();
+  RealT row_sum_bound = matrix.height() > 0 ? scaled_row_sums.Max() : 0.0;
+  RealT trace = trace_terms.Sum();
+  int invalid_matrix = matrix.height() > 0 && invalid_entries.Max() > 0.0 ? 1 : 0;
+
+  const auto comm = matrix->GetComm();
   MPI_Allreduce( MPI_IN_PLACE, &row_sum_bound, 1, MPI_DOUBLE, MPI_MAX, comm );
   MPI_Allreduce( MPI_IN_PLACE, &trace, 1, MPI_DOUBLE, MPI_SUM, comm );
   MPI_Allreduce( MPI_IN_PLACE, &invalid_matrix, 1, MPI_INT, MPI_MAX, comm );
@@ -252,13 +260,15 @@ struct LanczosResult {
  * std::nullopt after reporting invalid data.
  */
 template <typename ApplyInverseMass>
-std::optional<LanczosResult> runLanczos( const mfem::HypreParMatrix& contact_matrix,
+std::optional<LanczosResult> runLanczos( const shared::ConstParSparseMatView& contact_matrix,
                                          const ApplyInverseMass& apply_inverse_mass, mfem::Vector start )
 {
-  const auto comm = contact_matrix.GetComm();
-  const int local_size = contact_matrix.Height();
+  const auto comm = contact_matrix->GetComm();
+  const int local_size = contact_matrix.height();
+  const bool use_device = usesDevice( contact_matrix );
   mfem::Vector contact_start( local_size );
-  contact_matrix.Mult( start, contact_start );
+  contact_start.UseDevice( use_device );
+  contact_matrix.mult( start, contact_start );
   const RealT contact_norm_sq = mfem::InnerProduct( comm, start, contact_start );
   if ( !std::isfinite( contact_norm_sq ) ) {
     SLIC_ERROR(
@@ -301,6 +311,8 @@ std::optional<LanczosResult> runLanczos( const mfem::HypreParMatrix& contact_mat
 
   mfem::Vector next_direction( local_size );
   mfem::Vector contact_next_direction( local_size );
+  next_direction.UseDevice( use_device );
+  contact_next_direction.UseDevice( use_device );
 
   for ( int j = 0; j < max_iterations; ++j ) {
     apply_inverse_mass( contact_basis_vectors[static_cast<std::size_t>( j )], next_direction );
@@ -335,7 +347,7 @@ std::optional<LanczosResult> runLanczos( const mfem::HypreParMatrix& contact_mat
 
     // Apply the matrix after orthogonalization. Updating both vectors separately before normalization lets
     // roundoff accumulate and can corrupt the contact norm and the subsequent eigenvalue estimates.
-    contact_matrix.Mult( next_direction, contact_next_direction );
+    contact_matrix.mult( next_direction, contact_next_direction );
     const RealT next_norm_sq = mfem::InnerProduct( comm, next_direction, contact_next_direction );
     if ( !std::isfinite( next_norm_sq ) ) {
       SLIC_ERROR(
@@ -362,6 +374,8 @@ std::optional<LanczosResult> runLanczos( const mfem::HypreParMatrix& contact_mat
     off_diagonal.push_back( next_basis_norm );
     mfem::Vector next_basis_vector( local_size );
     mfem::Vector next_contact_vector( local_size );
+    next_basis_vector.UseDevice( use_device );
+    next_contact_vector.UseDevice( use_device );
     next_basis_vector = next_direction;
     next_contact_vector = contact_next_direction;
     next_basis_vector /= next_basis_norm;
@@ -385,6 +399,7 @@ std::optional<LanczosResult> runLanczos( const mfem::HypreParMatrix& contact_mat
   // Reconstruct the approximate eigenvector only when another run needs it. It is already normalized in the
   // contact inner product used by Lanczos.
   mfem::Vector restart_vector( local_size );
+  restart_vector.UseDevice( use_device );
   restart_vector = 0.0;
   for ( std::size_t k = 0; k < eigenvector_weights.size(); ++k ) {
     restart_vector.Add( eigenvector_weights[k], basis_vectors[k] );
@@ -410,11 +425,12 @@ MfemParentPenaltyCflData prepareMfemParentPenaltyCfl( CouplingScheme& scheme )
   return { mesh_data, transfer_data };
 }
 
-std::optional<RealT> computeParentCflEigenvalue( const mfem::HypreParMatrix& contact_matrix,
+std::optional<RealT> computeParentCflEigenvalue( const shared::ConstParSparseMatView& contact_matrix,
                                                  const MfemMeshData& mesh_data, bool estimate_diagonal_mass )
 {
-  const MPI_Comm comm = contact_matrix.GetComm();
-  const int local_size = contact_matrix.Height();
+  const MPI_Comm comm = contact_matrix->GetComm();
+  const int local_size = contact_matrix.height();
+  const bool use_device = usesDevice( contact_matrix );
   const mfem::Operator* inverse_mass_op = mesh_data.GetParentInverseMassOperator();
   mfem::Vector diagonal_inverse_mass;
 
@@ -429,7 +445,7 @@ std::optional<RealT> computeParentCflEigenvalue( const mfem::HypreParMatrix& con
 
   if ( inverse_mass_op ) {
     int invalid_op = ( inverse_mass_op->Height() != local_size || inverse_mass_op->Width() != local_size ||
-                       contact_matrix.Width() != local_size )
+                       contact_matrix.width() != local_size )
                          ? 1
                          : 0;
     MPI_Allreduce( MPI_IN_PLACE, &invalid_op, 1, MPI_INT, MPI_MAX, comm );
@@ -447,19 +463,21 @@ std::optional<RealT> computeParentCflEigenvalue( const mfem::HypreParMatrix& con
     const bool compatible_space =
         mass_space && mass_space->GetParMesh() == parent_space.GetParMesh() &&
         mass_space->GetVDim() == parent_space.GetVDim() && mass_space->GetOrdering() == parent_space.GetOrdering() &&
-        mass_space->GetTrueVSize() == contact_matrix.Width() && contact_matrix.Width() == local_size &&
+        mass_space->GetTrueVSize() == contact_matrix.width() && contact_matrix.width() == local_size &&
         std::strcmp( mass_space->FEColl()->Name(), parent_space.FEColl()->Name() ) == 0;
 
     int invalid_mass = compatible_space ? 0 : 1;
     if ( compatible_space ) {
+      diagonal_inverse_mass.UseDevice( use_device );
       inverse_mass->GetTrueDofs( diagonal_inverse_mass );
-      const auto* values = diagonal_inverse_mass.HostRead();
-      for ( int dof = 0; dof < diagonal_inverse_mass.Size(); ++dof ) {
-        if ( !isFiniteNonnegative( values[dof] ) ) {
-          invalid_mass = 1;
-          break;
-        }
-      }
+      mfem::Vector invalid_entries( diagonal_inverse_mass.Size() );
+      invalid_entries.UseDevice( use_device );
+      const auto* values = diagonal_inverse_mass.Read( use_device );
+      auto* invalid = invalid_entries.Write( use_device );
+      mfem::forall_switch( use_device, diagonal_inverse_mass.Size(), [=] MFEM_HOST_DEVICE( int dof ) {
+        invalid[dof] = isFiniteNonnegative( values[dof] ) ? 0.0 : 1.0;
+      } );
+      invalid_mass = diagonal_inverse_mass.Size() > 0 && invalid_entries.Max() > 0.0 ? 1 : 0;
     }
     MPI_Allreduce( MPI_IN_PLACE, &invalid_mass, 1, MPI_INT, MPI_MAX, comm );
     if ( invalid_mass ) {
@@ -485,18 +503,18 @@ std::optional<RealT> computeParentCflEigenvalue( const mfem::HypreParMatrix& con
       inverse_mass_op->Mult( src, dst );
       return;
     }
-    const auto* src_data = src.HostRead();
-    const auto* inv_m_data = diagonal_inverse_mass.HostRead();
-    auto* dst_data = dst.HostWrite();
-    for ( int i = 0; i < local_size; ++i ) {
-      dst_data[i] = inv_m_data[i] * src_data[i];
-    }
+    dst.UseDevice( use_device );
+    const auto* src_data = src.Read( use_device );
+    const auto* inv_m_data = diagonal_inverse_mass.Read( use_device );
+    auto* dst_data = dst.Write( use_device );
+    mfem::forall_switch( use_device, local_size,
+                         [=] MFEM_HOST_DEVICE( int i ) { dst_data[i] = inv_m_data[i] * src_data[i]; } );
   };
 
   // Start each calculation from entries indexed by global DOF so the initial vector is reproducible.
   mfem::Vector start( local_size );
-  const HYPRE_BigInt first_global_dof = local_size > 0 ? contact_matrix.GetRowStarts()[0] : 0;
-  fillDeterministicRandomVector( start, first_global_dof );
+  const HYPRE_BigInt first_global_dof = local_size > 0 ? contact_matrix->GetRowStarts()[0] : 0;
+  fillDeterministicRandomVector( start, first_global_dof, use_device );
 
   // Restart from the best vector found on this matrix to cap memory use while allowing more iterations.
   constexpr int max_runs = 4;

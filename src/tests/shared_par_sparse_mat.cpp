@@ -106,6 +106,26 @@ class ParSparseMatTest : public ::testing::Test {
 class ParSparseMatMemorySpaceTest : public ParSparseMatTest,
                                     public ::testing::WithParamInterface<shared::MemorySpace> {};
 
+TEST_P( ParSparseMatMemorySpaceTest, EntryReductions )
+{
+  constexpr HYPRE_BigInt global_size = 10;
+  const auto memory_space = GetParam();
+  auto row_starts = GetRowStarts( MPI_COMM_WORLD, global_size );
+  auto matrix = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, global_size, row_starts, -3.0 );
+
+  mfem::Vector absolute_row_sums;
+  mfem::Vector diagonal;
+  matrix.absRowSums( absolute_row_sums );
+  matrix.diagonal( diagonal );
+
+  const auto* row_sums_data = absolute_row_sums.HostRead();
+  const auto* diagonal_data = diagonal.HostRead();
+  for ( int row = 0; row < matrix.height(); ++row ) {
+    EXPECT_DOUBLE_EQ( row_sums_data[row], 3.0 );
+    EXPECT_DOUBLE_EQ( diagonal_data[row], -3.0 );
+  }
+}
+
 // Test Construction
 TEST_P( ParSparseMatMemorySpaceTest, Construction )
 {

@@ -32,6 +32,7 @@
 #endif
 
 #ifdef BUILD_REDECOMP
+#include "shared/math/ParSparseMat.hpp"
 #include "tribol/assembly/MfemMatrixAssembler.hpp"
 #endif
 
@@ -74,7 +75,7 @@ MfemParentPenaltyCflData prepareMfemParentPenaltyCfl( CouplingScheme& scheme );
  * @return Bound or estimate, with zero for a zero operator, or std::nullopt after reporting invalid data or
  * failure to converge. The estimate can miss the largest eigenvalue.
  */
-std::optional<RealT> computeParentCflEigenvalue( const mfem::HypreParMatrix& contact_matrix,
+std::optional<RealT> computeParentCflEigenvalue( const shared::ConstParSparseMatView& contact_matrix,
                                                  const MfemMeshData& mesh_data, bool estimate_diagonal_mass );
 #else
 struct MfemParentPenaltyCflData;
@@ -568,7 +569,7 @@ class TimestepCalculator {
             return pair_penalty_matrix_view[pair_index]( row, column );
           } );
       const auto penalty_matrix = assembler.assemble();
-      const auto eigenvalue = detail::computeParentCflEigenvalue( penalty_matrix.get(), parent_cfl_data->mesh_data,
+      const auto eigenvalue = detail::computeParentCflEigenvalue( penalty_matrix, parent_cfl_data->mesh_data,
                                                                   criteria.estimate_nodal_penalty_cfl );
       if ( !eigenvalue ) {
         return std::nullopt;

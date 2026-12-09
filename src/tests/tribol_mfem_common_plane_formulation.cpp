@@ -1830,14 +1830,14 @@ TEST( MfemCommonPlaneTimestepTest, finds_largest_mode_with_small_eigenvalues_and
   }
   const auto matrix = shared::ParSparseMat::diagonalMatrix( MemorySpace::Host, MPI_COMM_WORLD, space.GlobalTrueVSize(),
                                                             space.GetTrueDofOffsets(), diagonal );
-  const auto bound = tribol::detail::computeParentCflEigenvalue( matrix.get(), mesh_data, false );
+  const auto bound = tribol::detail::computeParentCflEigenvalue( matrix, mesh_data, false );
   ASSERT_TRUE( bound.has_value() );
   EXPECT_NEAR( *bound, largest_eigenvalue, 1.0e-15 );
 
   // The identity operator isolates the two contact modes while exercising the operator API used for consistent mass.
   mfem::IdentityOperator inverse_mass( local_size );
   mesh_data.SetParentInverseMassOperator( inverse_mass );
-  const auto estimate = tribol::detail::computeParentCflEigenvalue( matrix.get(), mesh_data, false );
+  const auto estimate = tribol::detail::computeParentCflEigenvalue( matrix, mesh_data, false );
   ASSERT_TRUE( estimate.has_value() );
   EXPECT_NEAR( *estimate, largest_eigenvalue, 1.0e-15 );
 }
@@ -1882,7 +1882,7 @@ TEST( MfemCommonPlaneTimestepTest, converges_after_restarting_lanczos )
   }
   const auto matrix = shared::ParSparseMat::diagonalMatrix( MemorySpace::Host, MPI_COMM_WORLD, num_global_dofs,
                                                             space.GetTrueDofOffsets(), diagonal );
-  const auto estimate = tribol::detail::computeParentCflEigenvalue( matrix.get(), mesh_data, false );
+  const auto estimate = tribol::detail::computeParentCflEigenvalue( matrix, mesh_data, false );
   ASSERT_TRUE( estimate.has_value() );
   EXPECT_NEAR( *estimate, largest_eigenvalue, 1.0e-8 );
   constexpr int max_iterations_per_run = 32;

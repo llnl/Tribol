@@ -1807,16 +1807,16 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
                                                              damping );
     };
     const auto penalty_matrix = assemble( false );
-    const auto penalty_eig = computeParentCflEigenvalue( penalty_matrix.get(), parent_cfl_data->mesh_data,
-                                                         criteria.estimate_nodal_penalty_cfl );
+    const auto penalty_eig =
+        computeParentCflEigenvalue( penalty_matrix, parent_cfl_data->mesh_data, criteria.estimate_nodal_penalty_cfl );
     if ( !penalty_eig ) {
       return std::numeric_limits<RealT>::infinity();
     }
     global_penalty_bound = *penalty_eig;
     if ( include_damping ) {
       const auto damping_matrix = assemble( true );
-      const auto damping_eig = computeParentCflEigenvalue( damping_matrix.get(), parent_cfl_data->mesh_data,
-                                                           criteria.estimate_nodal_penalty_cfl );
+      const auto damping_eig =
+          computeParentCflEigenvalue( damping_matrix, parent_cfl_data->mesh_data, criteria.estimate_nodal_penalty_cfl );
       if ( !damping_eig ) {
         return std::numeric_limits<RealT>::infinity();
       }
