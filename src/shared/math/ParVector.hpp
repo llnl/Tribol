@@ -41,10 +41,10 @@ class ConstParVectorView {
   virtual ~ConstParVectorView() = default;
 
   /**
-   * @brief Access the MFEM vector for interoperability code.
+   * @brief Access the wrapped MFEM vector directly.
    *
-   * This escape hatch does not activate the stored memory space and does not make raw numerical operations safe. If
-   * external code changes vector residency, the next wrapper operation reports stale metadata before accessing data.
+   * This accessor does not configure HYPRE's active memory space. Operations that access vector entries must use
+   * memorySpace(), and the vector must remain in that memory space while this view is in use.
    * @return Read-only access to the borrowed MFEM vector.
    */
   const mfem::HypreParVector& get() const { return *vec_; }

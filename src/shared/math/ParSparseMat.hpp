@@ -42,10 +42,10 @@ class ConstParSparseMatView {
   virtual ~ConstParSparseMatView() = default;
 
   /**
-   * @brief Access the MFEM matrix for interoperability code.
+   * @brief Access the wrapped MFEM matrix directly.
    *
-   * This escape hatch does not activate the stored memory space and does not make raw numerical operations safe. If
-   * external code changes matrix residency, the next wrapper operation reports stale metadata before accessing data.
+   * This accessor does not configure HYPRE's active memory space. Operations that access matrix entries must use
+   * memorySpace(), and the matrix must remain in that memory space while this view is in use.
    * @return Read-only access to the borrowed MFEM matrix.
    */
   const mfem::HypreParMatrix& get() const { return *mat_; }
