@@ -111,12 +111,12 @@ ParVector::ParVector( std::unique_ptr<mfem::HypreParVector> vec )
 }
 
 ParVector::ParVector( MemorySpace memory_space, mfem::HypreParVector* vec )
-    : ParVectorView( vec, memory_space ), owned_vec_( vec )
+    : ParVectorView( &RequireVector( vec ), memory_space ), owned_vec_( vec )
 {
 }
 
 ParVector::ParVector( MemorySpace memory_space, std::unique_ptr<mfem::HypreParVector> vec )
-    : ParVectorView( vec.get(), memory_space ), owned_vec_( std::move( vec ) )
+    : ParVectorView( &RequireVector( vec.get() ), memory_space ), owned_vec_( std::move( vec ) )
 {
 }
 

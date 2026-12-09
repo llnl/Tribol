@@ -152,7 +152,7 @@ ParVector ConstParSparseMatView::operator*( const ConstParVectorView& vector ) c
 {
   validateMatchingMemorySpace( vector );
   return invokeWithHypreMemorySpace( memory_space_, [&]() {
-    ParVector result( memory_space_, new mfem::HypreParVector( *mat_, 1 ) );
+    ParVector result( memory_space_, *mat_, 1 );
     mat_->Mult( static_cast<const mfem::Vector&>( vector.get() ), static_cast<mfem::Vector&>( result.get() ) );
     return result;
   } );
@@ -162,7 +162,7 @@ ParVector operator*( const ConstParVectorView& vector, const ConstParSparseMatVi
 {
   mat.validateMatchingMemorySpace( vector );
   return ConstParSparseMatView::invokeWithHypreMemorySpace( mat.memory_space_, [&]() {
-    ParVector result( new mfem::HypreParVector( *mat.mat_, 0 ) );
+    ParVector result( mat.memory_space_, *mat.mat_, 0 );
     mat.mat_->MultTranspose( static_cast<const mfem::Vector&>( vector.get() ),
                              static_cast<mfem::Vector&>( result.get() ) );
     return result;
@@ -285,12 +285,12 @@ ParSparseMat::ParSparseMat( std::unique_ptr<mfem::HypreParMatrix> mat )
 }
 
 ParSparseMat::ParSparseMat( MemorySpace memory_space, mfem::HypreParMatrix* mat )
-    : ParSparseMatView( mat, memory_space ), owned_mat_( mat )
+    : ParSparseMatView( &RequireMatrix( mat ), memory_space ), owned_mat_( mat )
 {
 }
 
 ParSparseMat::ParSparseMat( MemorySpace memory_space, std::unique_ptr<mfem::HypreParMatrix> mat )
-    : ParSparseMatView( mat.get(), memory_space ), owned_mat_( std::move( mat ) )
+    : ParSparseMatView( &RequireMatrix( mat.get() ), memory_space ), owned_mat_( std::move( mat ) )
 {
 }
 
