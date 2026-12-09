@@ -169,7 +169,7 @@ ParVector ConstParVectorView::cloneTo( MemorySpace memory_space ) const
   detail::HypreMemory::ScopedActivation scoped_memory( memory_space );
   auto* source = static_cast<hypre_ParVector*>( *vec_ );
   auto* copy = hypre_ParVectorCloneDeep_v2( source, detail::HypreMemory::location( memory_space ) );
-  return ParVector( memory_space, new mfem::HypreParVector( reinterpret_cast<HYPRE_ParVector>( copy ) ) );
+  return ParVector( memory_space, reinterpret_cast<HYPRE_ParVector>( copy ) );
 }
 
 mfem::HypreParVector* ParVector::release()

@@ -183,8 +183,7 @@ ParSparseMat ConstParSparseMatView::cloneTo( MemorySpace memory_space ) const
   detail::HypreMemory::ScopedActivation host_memory( MemorySpace::Host );
   auto* source = static_cast<hypre_ParCSRMatrix*>( *mat_ );
   auto* copy = hypre_ParCSRMatrixClone_v2( source, true, HYPRE_MEMORY_HOST );
-  ParSparseMat result( MemorySpace::Host, createOwnedHypreParMatrix(
-                                              MemorySpace::Host, [&]() { return new mfem::HypreParMatrix( copy ); } ) );
+  ParSparseMat result( MemorySpace::Host, createOwnedHypreParMatrix( MemorySpace::Host, copy ) );
   if ( detail::HypreMemory::usesDevice( memory_space ) ) {
     detail::HypreMemory::ScopedActivation destination_memory( memory_space );
     result.get().HypreRead();
@@ -311,9 +310,7 @@ ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigIn
                             mfem::SparseMatrix&& diagonal_block )
     : ParSparseMatView( nullptr, MemorySpace::Host )
 {
-  owned_mat_.reset( createOwnedHypreParMatrix( MemorySpace::Host, [&]() {
-    return new mfem::HypreParMatrix( comm, global_size, row_starts, &diagonal_block );
-  } ) );
+  owned_mat_.reset( createOwnedHypreParMatrix( MemorySpace::Host, comm, global_size, row_starts, &diagonal_block ) );
   mat_ = owned_mat_.get();
   mfem::HypreStealOwnership( *owned_mat_, diagonal_block );
   moveToMemorySpace( memory_space );
@@ -324,9 +321,8 @@ ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigIn
                             mfem::SparseMatrix&& diagonal_block )
     : ParSparseMatView( nullptr, MemorySpace::Host )
 {
-  owned_mat_.reset( createOwnedHypreParMatrix( MemorySpace::Host, [&]() {
-    return new mfem::HypreParMatrix( comm, global_num_rows, global_num_cols, row_starts, col_starts, &diagonal_block );
-  } ) );
+  owned_mat_.reset( createOwnedHypreParMatrix( MemorySpace::Host, comm, global_num_rows, global_num_cols, row_starts,
+                                               col_starts, &diagonal_block ) );
   mat_ = owned_mat_.get();
   mfem::HypreStealOwnership( *owned_mat_, diagonal_block );
   moveToMemorySpace( memory_space );
