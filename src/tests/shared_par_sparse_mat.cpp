@@ -24,11 +24,23 @@ namespace {
 
 constexpr shared::MemorySpace HostMemorySpace() { return shared::MemorySpace::Host; }
 
-#if defined( TRIBOL_USE_CUDA )
-constexpr shared::MemorySpace DeviceMemorySpace() { return shared::MemorySpace::Device; }
-#elif defined( TRIBOL_USE_HIP )
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
 constexpr shared::MemorySpace DeviceMemorySpace() { return shared::MemorySpace::Device; }
 #endif
+
+std::vector<shared::MemorySpace> SupportedMemorySpaces()
+{
+  std::vector<shared::MemorySpace> memory_spaces{ HostMemorySpace() };
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+  memory_spaces.push_back( DeviceMemorySpace() );
+#endif
+  return memory_spaces;
+}
+
+std::string MemorySpaceName( const testing::TestParamInfo<shared::MemorySpace>& info )
+{
+  return info.param == HostMemorySpace() ? "Host" : "Device";
+}
 
 }  // namespace
 
@@ -82,15 +94,20 @@ class ParSparseMatTest : public ::testing::Test {
     return std::unique_ptr<mfem::HypreParMatrix>( result );
   }
 
-  void MultAtMemorySpace( const shared::ConstParSparseMatView& matrix, const mfem::Vector& x, mfem::Vector& y )
+  void SetEntry( shared::ParVector& vector, int index, shared::RealT value )
   {
-    test_utils::ScopedHypreSettings memory( matrix.memorySpace() );
-    matrix.get().Mult( x, y );
+    const auto memory_space = vector.memorySpace();
+    auto host_vector = vector.cloneTo( HostMemorySpace() );
+    host_vector[index] = value;
+    vector = host_vector.cloneTo( memory_space );
   }
 };
 
+class ParSparseMatMemorySpaceTest : public ParSparseMatTest,
+                                    public ::testing::WithParamInterface<shared::MemorySpace> {};
+
 // Test Construction
-TEST_F( ParSparseMatTest, Construction )
+TEST_P( ParSparseMatMemorySpaceTest, Construction )
 {
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
@@ -98,37 +115,41 @@ TEST_F( ParSparseMatTest, Construction )
   MPI_Comm_size( MPI_COMM_WORLD, &num_procs );
   constexpr int size = 10;
   int local_size = size / num_procs + ( rank < ( size % num_procs ) ? 1 : 0 );
-  if ( rank == 0 ) std::cout << "Testing Construction..." << std::endl;
+  if ( rank == 0 ) {
+    std::cout << "Testing Construction..." << std::endl;
+  }
 
   auto row_starts_array = GetRowStarts( MPI_COMM_WORLD, size );
 
   // 1. From mfem::HypreParMatrix*
+  const auto memory_space = GetParam();
   mfem::HypreParMatrix* m1 =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, size, row_starts_array, 1.0 ).release();
+      shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, size, row_starts_array, 1.0 ).release();
   shared::ParSparseMat psm1( m1 );
   EXPECT_EQ( psm1.height(), local_size );
 
   // 2. From unique_ptr
   auto m2 = std::unique_ptr<mfem::HypreParMatrix>(
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, size, row_starts_array, 2.0 )
-          .release() );
+      shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, size, row_starts_array, 2.0 ).release() );
   shared::ParSparseMat psm2( std::move( m2 ) );
   EXPECT_EQ( psm2.height(), local_size );
 
   // 3. From SparseMatrix rvalue
   mfem::SparseMatrix diag( local_size );
-  for ( int i = 0; i < local_size; ++i ) diag.Set( i, i, 3.0 );
+  for ( int i = 0; i < local_size; ++i ) {
+    diag.Set( i, i, 3.0 );
+  }
   diag.Finalize();
 
-  shared::ParSparseMat psm3( HostMemorySpace(), MPI_COMM_WORLD, (HYPRE_BigInt)size, row_starts_array.GetData(),
+  shared::ParSparseMat psm3( memory_space, MPI_COMM_WORLD, (HYPRE_BigInt)size, row_starts_array.GetData(),
                              std::move( diag ) );
   EXPECT_EQ( psm3.height(), local_size );
 
   // basic, non-exhaustive check to make sure matrix multiplication is working
-  mfem::Vector x( local_size ), y( local_size );
-  x = 1.0;
-  MultAtMemorySpace( psm3, x, y );
-  EXPECT_NEAR( y.Max(), 3.0, 1e-12 );
+  shared::ParVector x( memory_space, psm3.get(), 0 );
+  x.fill( 1.0 );
+  auto y = psm3 * x;
+  EXPECT_NEAR( y.max(), 3.0, 1e-12 );
 }
 
 TEST_F( ParSparseMatTest, HostConstructionOwnsNormalizedHypreData )
@@ -153,7 +174,7 @@ TEST_F( ParSparseMatTest, HostConstructionOwnsNormalizedHypreData )
   }
 }
 
-#if defined( TRIBOL_USE_CUDA ) || defined( TRIBOL_USE_HIP )
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
 TEST_F( ParSparseMatTest, HostConstructionAndDestructionRestoreDeviceGlobalPolicy )
 {
   constexpr HYPRE_BigInt global_size = 10;
@@ -182,7 +203,7 @@ TEST_F( ParSparseMatTest, HostConstructionAndDestructionRestoreDeviceGlobalPolic
 
 #endif
 
-TEST_F( ParSparseMatTest, ForwardingConstructor )
+TEST_P( ParSparseMatMemorySpaceTest, ForwardingConstructor )
 {
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
@@ -190,7 +211,9 @@ TEST_F( ParSparseMatTest, ForwardingConstructor )
   MPI_Comm_size( MPI_COMM_WORLD, &num_procs );
   constexpr int global_size = 10;
   const int local_size = global_size / num_procs + ( rank < ( global_size % num_procs ) ? 1 : 0 );
-  if ( rank == 0 ) std::cout << "Testing Forwarding Constructor..." << std::endl;
+  if ( rank == 0 ) {
+    std::cout << "Testing Forwarding Constructor..." << std::endl;
+  }
 
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, global_size );
   const int row_starts_idx = HYPRE_AssumedPartitionCheck() ? 0 : rank;
@@ -206,147 +229,155 @@ TEST_F( ParSparseMatTest, ForwardingConstructor )
   }
   I[local_size] = local_size;
 
-  shared::ParSparseMat A( HostMemorySpace(), MPI_COMM_WORLD, local_size, static_cast<HYPRE_BigInt>( global_size ),
+  const auto memory_space = GetParam();
+  shared::ParSparseMat A( memory_space, MPI_COMM_WORLD, local_size, static_cast<HYPRE_BigInt>( global_size ),
                           static_cast<HYPRE_BigInt>( global_size ), I, J, data, row_starts.GetData(),
                           row_starts.GetData() );
 
-  mfem::Vector x( A.width() ), y( A.height() );
-  x = 1.0;
-  MultAtMemorySpace( A, x, y );
-  EXPECT_NEAR( y.Max(), 7.0, 1e-12 );
-  EXPECT_NEAR( y.Min(), 7.0, 1e-12 );
+  shared::ParVector x( memory_space, A.get(), 0 );
+  x.fill( 1.0 );
+  auto y = A * x;
+  EXPECT_NEAR( y.max(), 7.0, 1e-12 );
+  EXPECT_NEAR( y.min(), 7.0, 1e-12 );
 }
 
 // Test View
-TEST_F( ParSparseMatTest, View )
+TEST_P( ParSparseMatMemorySpaceTest, View )
 {
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
-  if ( rank == 0 ) std::cout << "Testing View..." << std::endl;
+  if ( rank == 0 ) {
+    std::cout << "Testing View..." << std::endl;
+  }
 
+  const auto memory_space = GetParam();
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParSparseMat A =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 2.0 );
+  shared::ParSparseMat A = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 2.0 );
 
   // Construct View
   shared::ParSparseMatView view( A.get() );
 
   EXPECT_EQ( view.height(), A.height() );
-  EXPECT_EQ( view.memorySpace(), HostMemorySpace() );
+  EXPECT_EQ( view.memorySpace(), memory_space );
 
   // Operate on View
   shared::ParSparseMat B = view * 2.0;
   // creates a shared::ParVector compatible with the dimensions of B and using the same MPI_Comm
-  shared::ParVector x( HostMemorySpace(), B.get() );
+  shared::ParVector x( memory_space, B.get() );
   x.fill( 1.0 );
   auto y = B * x;
   EXPECT_NEAR( y.max(), 4.0, 1e-12 );
 }
 
 // Test Addition
-TEST_F( ParSparseMatTest, Addition )
+TEST_P( ParSparseMatMemorySpaceTest, Addition )
 {
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
-  if ( rank == 0 ) std::cout << "Testing Addition..." << std::endl;
+  if ( rank == 0 ) {
+    std::cout << "Testing Addition..." << std::endl;
+  }
 
+  const auto memory_space = GetParam();
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParSparseMat A =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 2.0 );
-  shared::ParSparseMat B =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 3.0 );
+  shared::ParSparseMat A = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 2.0 );
+  shared::ParSparseMat B = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 3.0 );
 
   // A + B
   shared::ParSparseMat C = A + B;
-  mfem::Vector x( A.width() ), y( A.height() );
-  x = 1.0;
-  MultAtMemorySpace( C, x, y );
+  shared::ParVector x( memory_space, A.get(), 0 );
+  x.fill( 1.0 );
+  auto y = C * x;
   // Result should be C*x = (A+B)*x = (2+3)*1 = 5
-  EXPECT_NEAR( y.Max(), 5.0, 1e-12 );
-  EXPECT_NEAR( y.Min(), 5.0, 1e-12 );
+  EXPECT_NEAR( y.max(), 5.0, 1e-12 );
+  EXPECT_NEAR( y.min(), 5.0, 1e-12 );
 
   // A += B
   A += B;
-  MultAtMemorySpace( A, x, y );
-  EXPECT_NEAR( y.Max(), 5.0, 1e-12 );
+  y = A * x;
+  EXPECT_NEAR( y.max(), 5.0, 1e-12 );
 }
 
 // Test Subtraction
-TEST_F( ParSparseMatTest, Subtraction )
+TEST_P( ParSparseMatMemorySpaceTest, Subtraction )
 {
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
-  if ( rank == 0 ) std::cout << "Testing Subtraction..." << std::endl;
+  if ( rank == 0 ) {
+    std::cout << "Testing Subtraction..." << std::endl;
+  }
 
+  const auto memory_space = GetParam();
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParSparseMat A =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 5.0 );
-  shared::ParSparseMat B =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 2.0 );
+  shared::ParSparseMat A = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 5.0 );
+  shared::ParSparseMat B = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 2.0 );
 
   // A - B
   shared::ParSparseMat C = A - B;
-  mfem::Vector x( A.width() ), y( A.height() );
-  x = 1.0;
-  MultAtMemorySpace( C, x, y );
+  shared::ParVector x( memory_space, A.get(), 0 );
+  x.fill( 1.0 );
+  auto y = C * x;
   // Result should be (5-2)*1 = 3
-  EXPECT_NEAR( y.Max(), 3.0, 1e-12 );
+  EXPECT_NEAR( y.max(), 3.0, 1e-12 );
 
   // A -= B
   A -= B;
-  MultAtMemorySpace( A, x, y );
-  EXPECT_NEAR( y.Max(), 3.0, 1e-12 );
+  y = A * x;
+  EXPECT_NEAR( y.max(), 3.0, 1e-12 );
 }
 
 // Test Scalar Multiplication
-TEST_F( ParSparseMatTest, ScalarMult )
+TEST_P( ParSparseMatMemorySpaceTest, ScalarMult )
 {
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
-  if ( rank == 0 ) std::cout << "Testing Scalar Multiplication..." << std::endl;
+  if ( rank == 0 ) {
+    std::cout << "Testing Scalar Multiplication..." << std::endl;
+  }
 
+  const auto memory_space = GetParam();
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParSparseMat A =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 2.0 );
+  shared::ParSparseMat A = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 2.0 );
 
   // A * s
   shared::ParSparseMat B = A * 3.0;
-  mfem::Vector x( A.width() ), y( A.height() );
-  x = 1.0;
-  MultAtMemorySpace( B, x, y );
-  EXPECT_NEAR( y.Max(), 6.0, 1e-12 );
+  shared::ParVector x( memory_space, A.get(), 0 );
+  x.fill( 1.0 );
+  auto y = B * x;
+  EXPECT_NEAR( y.max(), 6.0, 1e-12 );
 
   // s * A
   shared::ParSparseMat C = 4.0 * A;
-  MultAtMemorySpace( C, x, y );
-  EXPECT_NEAR( y.Max(), 8.0, 1e-12 );
+  y = C * x;
+  EXPECT_NEAR( y.max(), 8.0, 1e-12 );
 }
 
 // Test Matrix Multiplication
-TEST_F( ParSparseMatTest, MatrixMult )
+TEST_P( ParSparseMatMemorySpaceTest, MatrixMult )
 {
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
-  if ( rank == 0 ) std::cout << "Testing Matrix Multiplication..." << std::endl;
+  if ( rank == 0 ) {
+    std::cout << "Testing Matrix Multiplication..." << std::endl;
+  }
 
+  const auto memory_space = GetParam();
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParSparseMat A =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 2.0 );
-  shared::ParSparseMat B =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 3.0 );
+  shared::ParSparseMat A = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 2.0 );
+  shared::ParSparseMat B = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 3.0 );
 
   // A * B
   shared::ParSparseMat C = A * B;
-  mfem::Vector x( A.width() ), y( A.height() );
-  x = 1.0;
-  MultAtMemorySpace( C, x, y );
+  shared::ParVector x( memory_space, A.get(), 0 );
+  x.fill( 1.0 );
+  auto y = C * x;
   // Result should be (2*3)*1 = 6
-  EXPECT_NEAR( y.Max(), 6.0, 1e-12 );
+  EXPECT_NEAR( y.max(), 6.0, 1e-12 );
 
   // A *= B
   A *= B;
-  MultAtMemorySpace( A, x, y );
-  EXPECT_NEAR( y.Max(), 6.0, 1e-12 );
+  y = A * x;
+  EXPECT_NEAR( y.max(), 6.0, 1e-12 );
 }
 
 #if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
@@ -354,7 +385,9 @@ TEST_F( ParSparseMatTest, DeviceAlgebraUsesExplicitClones )
 {
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
-  if ( rank == 0 ) std::cout << "Testing explicit device matrix algebra..." << std::endl;
+  if ( rank == 0 ) {
+    std::cout << "Testing explicit device matrix algebra..." << std::endl;
+  }
 
   test_utils::ScopedHypreSettings caller_memory( HostMemorySpace() );
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
@@ -404,22 +437,20 @@ TEST_F( ParSparseMatTest, DeviceAlgebraUsesExplicitClones )
 #endif
 
 // Test Matrix-Vector Multiplication
-TEST_F( ParSparseMatTest, MatVecMult )
+TEST_P( ParSparseMatMemorySpaceTest, MatVecMult )
 {
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
-  if ( rank == 0 ) std::cout << "Testing Matrix-Vector Multiplication..." << std::endl;
+  if ( rank == 0 ) {
+    std::cout << "Testing Matrix-Vector Multiplication..." << std::endl;
+  }
 
+  const auto memory_space = GetParam();
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParSparseMat A =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 2.0 );
-  HYPRE_MemoryLocation old_hypre_mem_location;
-  HYPRE_GetMemoryLocation( &old_hypre_mem_location );
-  HYPRE_SetMemoryLocation( HYPRE_MEMORY_HOST );
-  mfem::HypreParVector x_hypre( A.get(), 1 );
-  HYPRE_SetMemoryLocation( old_hypre_mem_location );
-  x_hypre = 1.0;
-  const mfem::HypreParVector& const_x_hypre = x_hypre;
+  shared::ParSparseMat A = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 2.0 );
+  shared::ParVector x_owned( memory_space, A.get(), 1 );
+  x_owned.fill( 1.0 );
+  const mfem::HypreParVector& const_x_hypre = x_owned.get();
   shared::ConstParVectorView x( const_x_hypre );
 
   // y = A * x
@@ -428,16 +459,18 @@ TEST_F( ParSparseMatTest, MatVecMult )
 }
 
 // Test Vector-Matrix Multiplication
-TEST_F( ParSparseMatTest, VecMatMult )
+TEST_P( ParSparseMatMemorySpaceTest, VecMatMult )
 {
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
-  if ( rank == 0 ) std::cout << "Testing Vector-Matrix Multiplication..." << std::endl;
+  if ( rank == 0 ) {
+    std::cout << "Testing Vector-Matrix Multiplication..." << std::endl;
+  }
 
+  const auto memory_space = GetParam();
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParSparseMat A =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 3.0 );
-  shared::ParVector x( HostMemorySpace(), A.get(), 0 );
+  shared::ParSparseMat A = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 3.0 );
+  shared::ParVector x( memory_space, A.get(), 0 );
   x.fill( 1.0 );
 
   // y = x^T * A
@@ -447,15 +480,17 @@ TEST_F( ParSparseMatTest, VecMatMult )
 }
 
 // Test Elimination
-TEST_F( ParSparseMatTest, Elimination )
+TEST_P( ParSparseMatMemorySpaceTest, Elimination )
 {
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
-  if ( rank == 0 ) std::cout << "Testing Elimination..." << std::endl;
+  if ( rank == 0 ) {
+    std::cout << "Testing Elimination..." << std::endl;
+  }
 
+  const auto memory_space = GetParam();
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParSparseMat A =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 3.0 );
+  shared::ParSparseMat A = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 3.0 );
 
   // Eliminate row 0 (globally)
   // Determine if I own row 0
@@ -468,35 +503,38 @@ TEST_F( ParSparseMatTest, Elimination )
 
   // Check if row 0 is identity (or zero with diagonal 1)
   // Diagonal matrix means we can just check multiplication
-  shared::ParVector x( HostMemorySpace(), A.get(), 1 );
+  shared::ParVector x( memory_space, A.get(), 1 );
   x.fill( 1.0 );
   shared::ParVector y = A * x;  // y = A * x
+  auto y_host = y.cloneTo( HostMemorySpace() );
 
   // if rank owns row 0, the result for that row should be 0.0 * x[0] = 0.0 (since diag is 0.0)
   // other rows should be 3.0
 
   // local row 0 on rank 0 is global row 0
   if ( rank == 0 ) {
-    EXPECT_NEAR( y[0], 0.0, 1e-12 );
-    for ( int i = 1; i < y.size(); ++i ) {
-      EXPECT_NEAR( y[i], 3.0, 1e-12 );
+    EXPECT_NEAR( y_host[0], 0.0, 1e-12 );
+    for ( int i = 1; i < y_host.size(); ++i ) {
+      EXPECT_NEAR( y_host[i], 3.0, 1e-12 );
     }
   } else {
-    for ( int i = 0; i < y.size(); ++i ) {
-      EXPECT_NEAR( y[i], 3.0, 1e-12 );
+    for ( int i = 0; i < y_host.size(); ++i ) {
+      EXPECT_NEAR( y_host[i], 3.0, 1e-12 );
     }
   }
 
-  A = shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 3.0 );
+  A = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 3.0 );
   shared::ParSparseMat Ae = A.eliminateRowsCols( indices_to_elim );
   x.fill( 1.0 );
   y = A * x;
   shared::ParVector ye = Ae * x;
-  for ( int i = 0; i < y.size(); ++i ) {
-    EXPECT_NEAR( y[i] + ye[i], 3.0, 1e-12 );
+  y_host = y.cloneTo( HostMemorySpace() );
+  auto ye_host = ye.cloneTo( HostMemorySpace() );
+  for ( int i = 0; i < y_host.size(); ++i ) {
+    EXPECT_NEAR( y_host[i] + ye_host[i], 3.0, 1e-12 );
   }
 
-  A = shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 3.0 );
+  A = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 3.0 );
   int num_procs;
   MPI_Comm_size( MPI_COMM_WORLD, &num_procs );
 
@@ -508,33 +546,37 @@ TEST_F( ParSparseMatTest, Elimination )
 
   // Now check A * e_last = 0
   // Create vector with 1 at last_local_col, 0 elsewhere
-  shared::ParVector x_last( HostMemorySpace(), A.get(), 1 );
+  shared::ParVector x_last( memory_space, A.get(), 1 );
   x_last.fill( 0.0 );
-  x_last[last_local_col] = 1.0;
+  SetEntry( x_last, last_local_col, 1.0 );
   shared::ParVector y_last = A * x_last;
-  EXPECT_NEAR( y_last[last_local_col], 0.0, 1e-12 );
+  auto y_last_host = y_last.cloneTo( HostMemorySpace() );
+  EXPECT_NEAR( y_last_host[last_local_col], 0.0, 1e-12 );
 
   // Check Ae * e_last = original value
   ye = Ae * x_last;
   shared::RealT expected_val = 3.0;
 
-  EXPECT_NEAR( ye[last_local_col], expected_val, 1e-12 );
+  ye_host = ye.cloneTo( HostMemorySpace() );
+  EXPECT_NEAR( ye_host[last_local_col], expected_val, 1e-12 );
 }
 
 // Test Transpose and Square
-TEST_F( ParSparseMatTest, TransposeSquare )
+TEST_P( ParSparseMatMemorySpaceTest, TransposeSquare )
 {
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
-  if ( rank == 0 ) std::cout << "Testing Transpose and Square..." << std::endl;
+  if ( rank == 0 ) {
+    std::cout << "Testing Transpose and Square..." << std::endl;
+  }
 
+  const auto memory_space = GetParam();
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParSparseMat A =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 2.0 );
+  shared::ParSparseMat A = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 2.0 );
 
   // Transpose (Diagonal matrix is symmetric)
   shared::ParSparseMat At = A.transpose();
-  shared::ParVector x( HostMemorySpace(), At.get(), 0 );
+  shared::ParVector x( memory_space, At.get(), 0 );
   x.fill( 1.0 );
   auto y = At * x;
   EXPECT_NEAR( y.max(), 2.0, 1e-12 );
@@ -546,24 +588,24 @@ TEST_F( ParSparseMatTest, TransposeSquare )
 }
 
 // Test RAP
-TEST_F( ParSparseMatTest, RAP )
+TEST_P( ParSparseMatMemorySpaceTest, RAP )
 {
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
-  if ( rank == 0 ) std::cout << "Testing RAP..." << std::endl;
+  if ( rank == 0 ) {
+    std::cout << "Testing RAP..." << std::endl;
+  }
 
   // Use Identity for P to simplify testing: P^T * A * P = I * A * I = A
+  const auto memory_space = GetParam();
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, 10 );
-  shared::ParSparseMat A =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 5.0 );
-  shared::ParSparseMat P =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 1.0 );
-  shared::ParSparseMat R =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 1.0 );
+  shared::ParSparseMat A = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 5.0 );
+  shared::ParSparseMat P = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 1.0 );
+  shared::ParSparseMat R = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 1.0 );
 
   // rap(P)
   shared::ParSparseMat Res1 = A.rap( P );
-  shared::ParVector x( HostMemorySpace(), A.get(), 0 );
+  shared::ParVector x( memory_space, A.get(), 0 );
   x.fill( 1.0 );
   auto y = Res1 * x;
   EXPECT_NEAR( y.max(), 5.0, 1e-12 );
@@ -580,7 +622,7 @@ TEST_F( ParSparseMatTest, RAP )
 }
 
 // Test Accessors
-TEST_F( ParSparseMatTest, Accessors )
+TEST_P( ParSparseMatMemorySpaceTest, Accessors )
 {
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
@@ -588,11 +630,13 @@ TEST_F( ParSparseMatTest, Accessors )
   MPI_Comm_size( MPI_COMM_WORLD, &num_procs );
   constexpr int size = 10;
   int local_size = size / num_procs + ( rank < ( size % num_procs ) ? 1 : 0 );
-  if ( rank == 0 ) std::cout << "Testing Accessors..." << std::endl;
+  if ( rank == 0 ) {
+    std::cout << "Testing Accessors..." << std::endl;
+  }
 
+  const auto memory_space = GetParam();
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, size );
-  shared::ParSparseMat A =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, size, row_starts, 1.0 );
+  shared::ParSparseMat A = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, size, row_starts, 1.0 );
 
   // get()
   EXPECT_EQ( A.height(), local_size );
@@ -602,11 +646,13 @@ TEST_F( ParSparseMatTest, Accessors )
 }
 
 // Test Construction from Vector
-TEST_F( ParSparseMatTest, DiagonalFromVector )
+TEST_P( ParSparseMatMemorySpaceTest, DiagonalFromVector )
 {
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
-  if ( rank == 0 ) std::cout << "Testing Construction from Vector..." << std::endl;
+  if ( rank == 0 ) {
+    std::cout << "Testing Construction from Vector..." << std::endl;
+  }
 
   int num_procs;
   MPI_Comm_size( MPI_COMM_WORLD, &num_procs );
@@ -620,17 +666,22 @@ TEST_F( ParSparseMatTest, DiagonalFromVector )
     diag_vals[i] = static_cast<shared::RealT>( rank * 100 + i );
   }
 
+  const auto memory_space = GetParam();
   shared::ParSparseMat A =
-      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, size, row_starts.GetData(), diag_vals );
+      shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, size, row_starts.GetData(), diag_vals );
 
-  shared::ParVector x( HostMemorySpace(), A.get(), 0 );
+  shared::ParVector x( memory_space, A.get(), 0 );
   x.fill( 1.0 );
   auto y = A * x;
+  auto y_host = y.cloneTo( HostMemorySpace() );
 
   for ( int i = 0; i < local_size; ++i ) {
-    EXPECT_NEAR( y[i], static_cast<shared::RealT>( rank * 100 + i ), 1e-12 );
+    EXPECT_NEAR( y_host[i], static_cast<shared::RealT>( rank * 100 + i ), 1e-12 );
   }
 }
+
+INSTANTIATE_TEST_SUITE_P( MemorySpaces, ParSparseMatMemorySpaceTest, testing::ValuesIn( SupportedMemorySpaces() ),
+                          MemorySpaceName );
 
 //------------------------------------------------------------------------------
 #include "axom/slic/core/SimpleLogger.hpp"
