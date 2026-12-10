@@ -54,6 +54,10 @@ struct ContactFormulationInputs {
   /// the duration of the call.
   const mfem::HypreParVector* multiplier = nullptr;
 #endif
+  /// True to calculate an allowable timestep during computeNodalResiduals().
+  bool compute_time_step = false;
+  /// Current simulation timestep used by velocity-projection timestep voting, when provided.
+  std::optional<RealT> dt;
 };
 
 /**

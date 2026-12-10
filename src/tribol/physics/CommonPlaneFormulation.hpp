@@ -7,6 +7,7 @@
 #ifndef SRC_TRIBOL_PHYSICS_COMMONPLANEFORMULATION_HPP_
 #define SRC_TRIBOL_PHYSICS_COMMONPLANEFORMULATION_HPP_
 
+#include <optional>
 #include <utility>
 
 #include "tribol/config.hpp"
@@ -15,6 +16,7 @@
 #include "tribol/assembly/AssemblePairs.hpp"
 #include "tribol/physics/integrals/PairIntegrals.hpp"
 #include "tribol/physics/ContactFormulation.hpp"
+#include "tribol/physics/timestep/TimestepCalculator.hpp"
 #include "tribol/search/PairListBuilder.hpp"
 
 namespace tribol {
@@ -31,7 +33,7 @@ namespace tribol {
  */
 template <typename GapDefinition = CommonPlaneGap>
 struct CommonPlanePenaltyTraction {
-  RealT penalty;        ///< Fixed penalty stiffness per area.
+  RealT penalty;        ///< Fixed penalty stiffness per unit overlap measure.
   GapDefinition gap{};  ///< Owned gap configuration.
 
   /** @brief Empty tag carrying the pair's element geometry types without storing geometry data. */
@@ -76,21 +78,59 @@ struct CommonPlanePenaltyTraction {
       const PairGeometryData<Geometry1, Geometry2>& TRIBOL_UNUSED_PARAM( pair_geometry_data ) ) const
   {
     static_assert( Geometry1::spatial_dim == Geometry2::spatial_dim );
-    const RealT scalar_gap = gap.computeGap( point1, point2, normal );
-    if ( scalar_gap > 0.0 ) {
+    const RealT point_gap = gap.computeGap( point1, point2, normal );
+    if ( point_gap > 0.0 ) {
       return {};
     }
     QuadraturePointValue<MdArray<RealT, Geometry1::spatial_dim>> result;
     result.active = true;
-    const RealT pressure = penalty * scalar_gap;
-    for ( IndexT component = 0; component < Geometry1::spatial_dim; ++component ) {
-      result.value[component] = pressure * normal[component];
+    const RealT pressure = penalty * point_gap;
+    for ( IndexT d = 0; d < Geometry1::spatial_dim; ++d ) {
+      result.value[d] = pressure * normal[d];
     }
     return result;
+  }
+
+  /**
+   * @brief Compute the contact normal, contact activation, and penalty stiffness at one quadrature point for
+   * TimestepCalculator::compute().
+   *
+   * A separated point has valid geometry and an inactive penalty constraint. Its relative velocity can still limit
+   * the timestep if the projected gap would exceed the allowed penetration.
+   *
+   * @tparam Geometry1 First surface-element geometry type.
+   * @tparam Geometry2 Second surface-element geometry type.
+   * @param point1 Physical point on geometry1.
+   * @param point2 Physical point on geometry2.
+   * @param parametric_coords1 Element parametric coordinate on geometry1, unused.
+   * @param parametric_coords2 Element parametric coordinate on geometry2, unused.
+   * @param normal Unit integration-surface normal along which the rule paired the two points.
+   * @param pair_geometry_data Empty pair geometry tag, unused.
+   * @return Contact normal, contact activation, and penalty stiffness per unit overlap measure.
+   */
+  template <typename Geometry1, typename Geometry2>
+  TRIBOL_HOST_DEVICE QuadraturePointTimestepData computeTimestepDataAtQuadraturePoint(
+      const typename Geometry1::Point& point1, const typename Geometry2::Point& point2,
+      MdSpan<const RealT, Geometry1::parametric_dim> TRIBOL_UNUSED_PARAM( parametric_coords1 ),
+      MdSpan<const RealT, Geometry2::parametric_dim> TRIBOL_UNUSED_PARAM( parametric_coords2 ),
+      const typename Geometry1::Vector& normal,
+      const PairGeometryData<Geometry1, Geometry2>& TRIBOL_UNUSED_PARAM( pair_geometry_data ) ) const
+  {
+    static_assert( Geometry1::spatial_dim == Geometry2::spatial_dim );
+    QuadraturePointTimestepData qp_data;
+    const RealT point_gap = gap.computeGap( point1, point2, normal );
+    qp_data.valid = true;
+    qp_data.penalty_active = point_gap <= 0.0;
+    qp_data.penalty_stiffness = penalty;
+    for ( IndexT d = 0; d < Geometry1::spatial_dim; ++d ) {
+      qp_data.contact_normal[d] = normal[d];
+    }
+    return qp_data;
   }
 };
 
 #ifdef BUILD_REDECOMP
+
 /**
  * @brief Common Plane pair search followed by the configured residual evaluation and assembly.
  *
@@ -107,34 +147,54 @@ template <ExecutionMode Exec, typename PairRuleGenerator, typename GapDefinition
 class CommonPlaneFormulation final : public ContactFormulation {
  public:
   /**
-   * @brief Construct the penalty traction integral and own the output policy and pair search.
+   * @brief Construct the penalty traction integral and own the residual output mode, pair search, and optional
+   * timestep settings.
    * @param rule_generator Configured pair quadrature generator, retained by value.
    * @param penalty Fixed effective penalty stiffness.
    * @param gap Configured common-plane gap, retained by value.
-   * @param residual_outputs Configured output policy, retained by value.
+   * @param residual_outputs Configured residual output mode (ResidualOnly or ResidualAndJacobian), retained by value.
    * @param pair_builder Owned pair search composition.
+   * @param timestep_settings Optional timestep voting settings (std::nullopt disables timestep voting).
+   * @param parent_cfl_data MFEM transfer and mass data required for nodal penalty CFL.
    */
   CommonPlaneFormulation( PairRuleGenerator rule_generator, RealT penalty, GapDefinition gap,
-                          ResidualOutputs residual_outputs, PairListBuilder pair_builder )
+                          ResidualOutputs residual_outputs, PairListBuilder pair_builder,
+                          std::optional<TimestepSettings> timestep_settings = std::nullopt,
+                          std::optional<detail::MfemParentPenaltyCflData> parent_cfl_data = std::nullopt )
       : pair_integral_( std::move( rule_generator ), { penalty, std::move( gap ) } ),
         residual_outputs_( std::move( residual_outputs ) ),
-        pair_builder_( std::move( pair_builder ) )
+        pair_builder_( std::move( pair_builder ) ),
+        timestep_settings_( timestep_settings ),
+        parent_cfl_data_( parent_cfl_data )
   {
   }
 
   /**
-   * @brief Compute the Common Plane residual outputs selected by the policy.
+   * @brief Compute the Common Plane residual outputs for the configured ResidualOutputs mode, plus an allowable
+   * timestep when requested.
    * @param mesh1 Current first mesh.
    * @param mesh2 Current second mesh.
-   * @param inputs Unused; this formulation reads no caller-supplied fields.
-   * @return Owned residual outputs selected by ResidualOutputs; other outputs are absent.
+   * @param inputs Per-call timestep request and optional incoming simulation timestep for velocity-projection voting.
+   * @return Owned residual outputs for the configured ResidualOutputs mode and optional time_step; other outputs are
+   * absent.
    */
-  ContactFormulationResult computeNodalResiduals(
-      MeshData::Viewer mesh1, MeshData::Viewer mesh2,
-      [[maybe_unused]] const ContactFormulationInputs& inputs ) const override
+  ContactFormulationResult computeNodalResiduals( MeshData::Viewer mesh1, MeshData::Viewer mesh2,
+                                                  const ContactFormulationInputs& inputs ) const override
   {
     const auto pairs = pair_builder_.build( mesh1, mesh2 );
-    return residual_outputs_.template computeResidual<Exec>( pairs, mesh1, mesh2, pair_integral_ );
+    auto result = residual_outputs_.template computeResidual<Exec>( pairs, mesh1, mesh2, pair_integral_ );
+    if ( inputs.compute_time_step ) {
+      if ( !timestep_settings_.has_value() ) {
+        SLIC_ERROR(
+            "CommonPlaneFormulation::computeNodalResiduals(): compute_time_step requires timestep settings. "
+            "Enable timestep voting via enableTimestepVote() before constructing the formulation." );
+      } else {
+        result.time_step = TimestepCalculator( *timestep_settings_ )
+                               .template compute<Exec>( pairs, mesh1, mesh2, pair_integral_, inputs.dt,
+                                                        parent_cfl_data_ ? &*parent_cfl_data_ : nullptr );
+      }
+    }
+    return result;
   }
 
  private:
@@ -142,6 +202,8 @@ class CommonPlaneFormulation final : public ContactFormulation {
       pair_integral_;  ///< Integrates the fixed Common Plane penalty traction with the configured edge basis.
   const ResidualOutputs residual_outputs_;  ///< Owns the selected assembly behavior -- residual or residual + jacobian
   PairListBuilder pair_builder_;            ///< Owned search composition.
+  std::optional<TimestepSettings> timestep_settings_;  ///< Present when allowable timestep voting is enabled.
+  std::optional<detail::MfemParentPenaltyCflData> parent_cfl_data_;  ///< Required when nodal penalty CFL is enabled.
 };
 #endif
 

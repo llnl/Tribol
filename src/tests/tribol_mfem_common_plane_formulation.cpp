@@ -9,14 +9,17 @@
  *
  * Tests cover formulation selection and rebuilding, residual and Jacobian modes, quadrature and penalty settings,
  * quadratic 2D meshes evaluated without low-order refinement (and restoring LOR when disabled), and MPI ranks without
- * contact elements. Pair-level quadrature and derivatives are tested separately.
+ * contact elements. Timestep tests compare bounds on parent true DOFs for the formulation and legacy penalty force
+ * laws, including LOR transfer and legacy damping. Pair-level quadrature and derivatives are tested separately.
  */
 #include <cmath>
 #include <limits>
 #include "gtest/gtest.h"
 #include "SlicErrorTest.hpp"
+#include "ExecutionTest.hpp"
 #include "axom/slic/core/SimpleLogger.hpp"
 #include "mfem.hpp"
+#include "shared/math/ParSparseMat.hpp"
 #include "shared/mesh/MeshBuilder.hpp"
 #include "tribol/interface/tribol.hpp"
 #include "tribol/interface/mfem_tribol.hpp"
@@ -34,6 +37,19 @@ using namespace tribol;
 constexpr int one_point_polynomial_order = EdgeQuadratureRuleGenerator<1>::polynomial_order;
 constexpr int two_point_polynomial_order = EdgeQuadratureRuleGenerator<2>::polynomial_order;
 constexpr int three_point_polynomial_order = EdgeQuadratureRuleGenerator<3>::polynomial_order;
+
+/**
+ * @brief Compute elementwise reciprocals using MFEM's configured execution backend.
+ * @param values Input values.
+ * @param reciprocals Output reciprocals with the same size as values.
+ */
+void setVectorReciprocals( const mfem::Vector& values, mfem::Vector& reciprocals )
+{
+  const auto* input_values = values.Read();
+  auto* output_values = reciprocals.Write();
+  mfem::forall( reciprocals.Size(),
+                [=] MFEM_HOST_DEVICE( int entry ) { output_values[entry] = 1.0 / input_values[entry]; } );
+}
 
 #ifdef TRIBOL_USE_ENZYME
 /**
@@ -1163,6 +1179,729 @@ TEST( CommonPlaneSelection, evaluates_quadratic_residuals_and_jacobians_with_sub
   finalize();
 }
 
+/** @brief Build two unit-width quadrilaterals with aligned opposing contact edges.
+ * @param penetration Positive normal overlap between the contact edges.
+ * @return Mesh with the lower body and its contact edge assigned attribute 1 and the upper body and edge attribute 2.
+ */
+mfem::Mesh makeFlatTimestepContactPatch( RealT penetration )
+{
+  constexpr int spatial_dim = 2;
+  const RealT lower_edge_y = 1.0 + 0.5 * penetration;
+  const RealT upper_edge_y = 1.0 - 0.5 * penetration;
+  mfem::Mesh serial_mesh( spatial_dim, 8, 2, 2 );
+  serial_mesh.AddVertex( 0.0, 0.0 );
+  serial_mesh.AddVertex( 1.0, 0.0 );
+  serial_mesh.AddVertex( 1.0, lower_edge_y );
+  serial_mesh.AddVertex( 0.0, lower_edge_y );
+  serial_mesh.AddVertex( 0.0, upper_edge_y );
+  serial_mesh.AddVertex( 1.0, upper_edge_y );
+  serial_mesh.AddVertex( 1.0, 2.0 );
+  serial_mesh.AddVertex( 0.0, 2.0 );
+  const int lower_quad[4] = { 0, 1, 2, 3 };
+  const int upper_quad[4] = { 4, 5, 6, 7 };
+  serial_mesh.AddQuad( lower_quad, 1 );
+  serial_mesh.AddQuad( upper_quad, 2 );
+  const int lower_edge[2] = { 3, 2 };
+  const int upper_edge[2] = { 4, 5 };
+  serial_mesh.AddBdrSegment( lower_edge, 1 );
+  serial_mesh.AddBdrSegment( upper_edge, 2 );
+  serial_mesh.FinalizeQuadMesh( 1, 0, true );
+  return serial_mesh;
+}
+
+constexpr TimestepCriteria nodal_cfl_only{ .current_gap = false, .velocity_projection = false };
+constexpr TimestepCriteria pair_cfl_only{
+    .current_gap = false, .velocity_projection = false, .nodal_penalty_cfl = false, .pair_spring_mass_cfl = true };
+constexpr TimestepCriteria no_timestep_criteria{
+    .current_gap = false, .velocity_projection = false, .nodal_penalty_cfl = false };
+
+// CommonPlaneFormulation computes allowable timesteps for nodal penalty CFL, pair spring-mass CFL, velocity projection,
+// and combined criteria, and reports a SLIC error when an enabled criterion is missing its required fields.
+TEST( MfemCommonPlaneTimestepTest, takes_minimum_of_enabled_criteria )
+{
+  constexpr IndexT coupling_scheme_id = 0;
+  constexpr int lower_mesh_id = 0;
+  constexpr int upper_mesh_id = 1;
+  constexpr int lower_contact_attribute = 1;
+  constexpr int upper_contact_attribute = 2;
+  constexpr int spatial_dim = 2;
+  constexpr int linear_order = 1;
+
+  auto serial_mesh = makeFlatTimestepContactPatch( 0.02 );
+  mfem::ParMesh parallel_mesh( MPI_COMM_WORLD, serial_mesh );
+  mfem::H1_FECollection fe_collection( linear_order, spatial_dim );
+  mfem::ParFiniteElementSpace coord_space( &parallel_mesh, &fe_collection, spatial_dim, mfem::Ordering::byNODES );
+  mfem::ParGridFunction coords( &coord_space );
+  parallel_mesh.GetNodes( coords );
+
+  // Uniform inverse diagonal mass = 0.25 on both blocks (sqrt(inv_m) = 0.5).
+  mfem::ParGridFunction inv_mass( &coord_space );
+  inv_mass = 0.25;
+
+  // Approaching velocities: lower block (attribute 1) +vy = 10.0, upper block (attribute 2) -vy = -10.0.
+  mfem::ParGridFunction velocity( &coord_space );
+  mfem::Vector lower_vel( { 0.0, 10.0 } );
+  mfem::Vector upper_vel( { 0.0, -10.0 } );
+  mfem::VectorConstantCoefficient lower_vel_coeff( lower_vel );
+  mfem::VectorConstantCoefficient upper_vel_coeff( upper_vel );
+  mfem::PWVectorCoefficient vel_coeff( spatial_dim );
+  vel_coeff.UpdateCoefficient( 1, lower_vel_coeff );
+  vel_coeff.UpdateCoefficient( 2, upper_vel_coeff );
+  velocity.ProjectCoefficient( vel_coeff );
+
+  registerMfemCouplingScheme( coupling_scheme_id, lower_mesh_id, upper_mesh_id, parallel_mesh, coords,
+                              { lower_contact_attribute }, { upper_contact_attribute }, SURFACE_TO_SURFACE, NO_CASE,
+                              COMMON_PLANE, FRICTIONLESS, PENALTY, BINNING_GRID, ExecutionMode::Sequential );
+  // Series penalty = 8 * 8 / (8 + 8) = 4.0.
+  setMfemKinematicConstantPenalty( coupling_scheme_id, 8.0, 8.0 );
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, true, false );
+  setQuadratureOrder( coupling_scheme_id, 1 );  // Single midpoint quadrature point (phi = 0.5 on both endpoints).
+
+  // Enabling nodal_penalty_cfl without registering inverse mass must report a SLIC error.
+  enableTimestepVote( coupling_scheme_id, true );
+  setTimestepCriteria( coupling_scheme_id, nodal_cfl_only );
+  updateMfemParallelDecomposition( 1, true );
+  RealT dt = 10.0;
+  EXPECT_SLIC_ERROR( update( coupling_scheme_id, 0.0, dt ) );
+  setTimestepCriteria( coupling_scheme_id, pair_cfl_only );
+  EXPECT_SLIC_ERROR( update( coupling_scheme_id, 0.0, dt ) );
+  setTimestepCriteria( coupling_scheme_id, nodal_cfl_only );
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, false );
+  updateMfemParallelDecomposition( 1, true );
+  EXPECT_SLIC_ERROR( update( coupling_scheme_id, 0.0, dt ) );
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, true, false );
+
+  // Register inverse mass and verify exact analytical nodal penalty CFL timestep (returned unclamped even when dt_in <
+  // dt_vote).
+  registerMfemInverseMass( coupling_scheme_id, inv_mass );
+  setExplicitIntegratorStabilityFactor( coupling_scheme_id, 2.0 );
+  updateMfemParallelDecomposition( 1, true );
+  dt = 0.5;
+  ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
+  // Single midpoint quadrature on 2-node edges: w = 1.0, k_pen = 4.0, phi = 0.5 at all 4 nodes, sqrt(inv_m) = 0.5.
+  // normal_abs_sum = 4 * (0.5 * 0.5) = 1.0. Each y-DOF row sum = (1.0 * 4.0) * (0.5 * 0.5) * 1.0 = 1.0.
+  // dt_cfl = 2.0 / sqrt(1.0) = 2.0.
+  EXPECT_NEAR( dt, 2.0, 1.0e-10 );
+
+  // Direct ContactFormulation calls control timestep calculation per call via
+  // ContactFormulationInputs::compute_time_step.
+  {
+    auto& scheme = CouplingSchemeManager::getInstance().at( coupling_scheme_id );
+    const auto* formulation = scheme.getContactFormulation();
+    ASSERT_NE( formulation, nullptr );
+    const auto skipped_result =
+        formulation->computeNodalResiduals( scheme.getMesh1().getView(), scheme.getMesh2().getView(), {} );
+    ASSERT_NE( skipped_result.residual, nullptr );
+    EXPECT_FALSE( skipped_result.time_step.has_value() );
+
+    ContactFormulationInputs requested_inputs;
+    requested_inputs.compute_time_step = true;
+    requested_inputs.dt = 0.5;
+    const auto requested_result = formulation->computeNodalResiduals( scheme.getMesh1().getView(),
+                                                                      scheme.getMesh2().getView(), requested_inputs );
+    ASSERT_TRUE( requested_result.time_step.has_value() );
+    EXPECT_NEAR( *requested_result.time_step, 2.0, 1.0e-10 );
+  }
+
+  // Switch to pair_spring_mass_cfl only: each 2-node edge has total mass = 2 * (1/0.25) = 8.0 -> inv_m = 0.125.
+  // penalty_eigenvalue = 4.0 * 1.0 * (0.125 + 0.125) = 1.0 -> dt = 2.0 / sqrt(1.0) = 2.0.
+  setTimestepCriteria( coupling_scheme_id, pair_cfl_only );
+  dt = 0.5;
+  ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
+  EXPECT_NEAR( dt, 2.0, 1.0e-10 );
+
+  // When voting is enabled but no criteria are active, dt must be set to +infinity.
+  setTimestepCriteria( coupling_scheme_id, no_timestep_criteria );
+  dt = 1.0;
+  ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
+  EXPECT_TRUE( std::isinf( dt ) );
+
+  // Register velocity and enable current_gap + velocity_projection + nodal_penalty_cfl; velocity projection (dt ~
+  // 0.015) is tighter than nodal penalty CFL (dt = 2.0) and must govern.
+  registerMfemVelocity( coupling_scheme_id, velocity );
+  setTimestepPenFrac( coupling_scheme_id, 0.3 );
+  setTimestepCriteria( coupling_scheme_id, TimestepCriteria{} );
+  updateMfemParallelDecomposition( 1, true );
+  dt = 10.0;
+  ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
+  // Element thickness is ~1.01 on both blocks; relative closing speed is 20.0 -> dt_vel = 0.3 * 1.01 / 20.0 = 0.01515.
+  EXPECT_NEAR( dt, 0.3 * 1.01 / 20.0, 1.0e-3 );
+
+  // Verify disabling timestep voting leaves dt unchanged and rejects direct compute_time_step requests.
+  enableTimestepVote( coupling_scheme_id, false );
+  dt = 10.0;
+  ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
+  EXPECT_EQ( dt, 10.0 );
+  {
+    auto& scheme = CouplingSchemeManager::getInstance().at( coupling_scheme_id );
+    ContactFormulationInputs requested_inputs;
+    requested_inputs.compute_time_step = true;
+    EXPECT_SLIC_ERROR( scheme.getContactFormulation()->computeNodalResiduals(
+        scheme.getMesh1().getView(), scheme.getMesh2().getView(), requested_inputs ) );
+  }
+
+  finalize();
+}
+
+/** @brief Run the LOR CFL case on parent true DOFs on each execution mode. */
+class MfemCommonPlaneLorCflTest : public testing::TestWithParam<ExecutionMode> {};
+
+// Eight LOR elements per quadratic edge expose the difference between the LOR and parent CFL bounds. Unequal masses
+// exercise local and remote columns of the parent penalty matrix when the two bodies are on different MPI ranks.
+TEST_P( MfemCommonPlaneLorCflTest, computes_penalty_cfl_on_parent_true_dofs )
+{
+  constexpr IndexT coupling_scheme_id = 0;
+  constexpr int lower_mesh_id = 0;
+  constexpr int upper_mesh_id = 1;
+  constexpr int lower_attribute = 1;
+  constexpr int upper_attribute = 2;
+  constexpr int spatial_dim = 2;
+  constexpr int quadratic_order = 2;
+  constexpr int lor_factor = 8;
+  constexpr RealT stability_factor = 2.0;
+  constexpr RealT lower_inverse_mass = 1.0;
+  constexpr RealT upper_inverse_mass = 0.25;
+
+  auto serial_mesh = makeFlatTimestepContactPatch( 2.0e-6 );
+  mfem::ParMesh parallel_mesh( MPI_COMM_WORLD, serial_mesh );
+  parallel_mesh.SetCurvature( quadratic_order );
+  mfem::H1_FECollection fe_collection( quadratic_order, spatial_dim );
+  mfem::ParFiniteElementSpace coord_space( &parallel_mesh, &fe_collection, spatial_dim, mfem::Ordering::byNODES );
+  mfem::ParGridFunction coords( &coord_space );
+  parallel_mesh.GetNodes( coords );
+  mfem::ParGridFunction velocity( &coord_space );
+  velocity = 0.0;
+  auto nodal_and_projection = nodal_cfl_only;
+  nodal_and_projection.velocity_projection = true;
+
+  mfem::ParGridFunction inverse_mass( &coord_space );
+  mfem::VectorConstantCoefficient lower_mass( mfem::Vector( { 0.0, lower_inverse_mass } ) );
+  mfem::VectorConstantCoefficient upper_mass( mfem::Vector( { 0.0, upper_inverse_mass } ) );
+  mfem::PWVectorCoefficient inverse_mass_coefficient( spatial_dim );
+  inverse_mass_coefficient.UpdateCoefficient( lower_attribute, lower_mass );
+  inverse_mass_coefficient.UpdateCoefficient( upper_attribute, upper_mass );
+  inverse_mass.ProjectCoefficient( inverse_mass_coefficient );
+
+  registerMfemCouplingScheme( coupling_scheme_id, lower_mesh_id, upper_mesh_id, parallel_mesh, coords,
+                              { lower_attribute }, { upper_attribute }, SURFACE_TO_SURFACE, NO_CASE, COMMON_PLANE,
+                              FRICTIONLESS, PENALTY, BINNING_GRID, GetParam() );
+  setMfemKinematicConstantPenalty( coupling_scheme_id, 8.0, 8.0 );
+  setMfemLORFactor( coupling_scheme_id, lor_factor );
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, true, false );
+  setQuadratureOrder( coupling_scheme_id, three_point_polynomial_order );
+  registerMfemInverseMass( coupling_scheme_id, inverse_mass );
+  registerMfemVelocity( coupling_scheme_id, velocity );
+  registerMfemReferenceCoords( coupling_scheme_id, coords );
+  setTimestepCriteria( coupling_scheme_id, nodal_cfl_only );
+  setExplicitIntegratorStabilityFactor( coupling_scheme_id, stability_factor );
+  updateMfemParallelDecomposition( 1, true );
+
+  // Enable voting after decomposition to exercise construction of the matrix transfer in residual-only mode.
+  enableTimestepVote( coupling_scheme_id, true );
+  RealT dt = 10.0;
+  ASSERT_EQ( update( 0, 0.0, dt ), 0 );
+
+  // A bound assembled directly on the eight LOR intervals would miss the larger frequency of the quadratic
+  // displacement modes. On the parent space, the midpoint basis value 1.0 acts across almost the entire edge.
+  EXPECT_GT( dt, 0.0 );
+  EXPECT_LT( dt, stability_factor );
+  const auto& scheme = CouplingSchemeManager::getInstance().at( coupling_scheme_id );
+  EXPECT_EQ( scheme.getContactFormulationResult().df_dx, nullptr );
+
+  // Match the legacy single-point centroid rule on each LOR interval with one-point quadrature.
+  setQuadratureOrder( coupling_scheme_id, one_point_polynomial_order );
+  RealT one_point_lor_dt = 10.0;
+  ASSERT_EQ( update( 0, 0.0, one_point_lor_dt ), 0 );
+
+  // pair_spring_mass_cfl is rejected on LOR meshes for both CommonPlaneFormulation and legacy COMMON_PLANE.
+  setTimestepCriteria( coupling_scheme_id, pair_cfl_only );
+  dt = 10.0;
+  EXPECT_SLIC_ERROR( update( 0, 0.0, dt ) );
+
+  // The legacy single-point rule matches the one-point formulation eigenvalue on the aligned LOR intervals.
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, false );
+  updateMfemParallelDecomposition( 1, true );
+  dt = 10.0;
+  EXPECT_SLIC_ERROR( update( 1, 0.0, dt ) );
+  setTimestepCriteria( coupling_scheme_id, nodal_cfl_only );
+  dt = 10.0;
+  ASSERT_EQ( update( 1, 0.0, dt ), 0 );
+  EXPECT_NEAR( dt, one_point_lor_dt, 1.0e-8 );
+
+  // Register thickness on the LOR path before switching to subdivision. Stationary surfaces keep the
+  // velocity-projection criterion from contributing a competing vote.
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, true, false );
+  setTimestepCriteria( coupling_scheme_id, nodal_and_projection );
+  setQuadratureOrder( coupling_scheme_id, three_point_polynomial_order );
+  updateMfemParallelDecomposition( 1 );
+  enableQuadratureSubdivision( coupling_scheme_id, true );
+  updateMfemParallelDecomposition( 1 );
+  dt = 10.0;
+  ASSERT_EQ( update( 2, 0.0, dt ), 0 );
+
+  // The quadratic boundary mass matrix on [0, 1] has diagonal (4, 16, 4) / 30 and a maximum absolute
+  // row sum of 20 / 30. Include the series penalty and both surfaces when comparing the two bounds.
+  constexpr RealT series_penalty = 4.0;
+  constexpr RealT trace = series_penalty * ( lower_inverse_mass + upper_inverse_mass ) * 24.0 / 30.0;
+  constexpr RealT max_row_sum = series_penalty * lower_inverse_mass * 2.0 * 20.0 / 30.0;
+  EXPECT_NEAR( dt, stability_factor / std::sqrt( std::min( trace, max_row_sum ) ), 1.0e-8 );
+  EXPECT_TRUE( scheme.hasMfemJacobianData() );
+
+  // With LOR bypassed by native quadratic subdivision, pair_spring_mass_cfl uses the 3-node quadratic edges directly.
+  setTimestepCriteria( coupling_scheme_id, pair_cfl_only );
+  dt = 10.0;
+  ASSERT_EQ( update( 2, 0.0, dt ), 0 );
+  constexpr RealT native_pair_inv_mass = lower_inverse_mass / 3.0 + upper_inverse_mass / 3.0;
+  constexpr RealT native_pair_bound = 4.0 * 1.0 * native_pair_inv_mass;
+  EXPECT_NEAR( dt, stability_factor / std::sqrt( native_pair_bound ), 1.0e-10 );
+  // Switch back to LOR with the thickness field and check the original one-point limit again.
+  enableQuadratureSubdivision( coupling_scheme_id, false );
+  setQuadratureOrder( coupling_scheme_id, one_point_polynomial_order );
+  setTimestepCriteria( coupling_scheme_id, nodal_and_projection );
+  updateMfemParallelDecomposition( 1 );
+  dt = 10.0;
+  ASSERT_EQ( update( 3, 0.0, dt ), 0 );
+  EXPECT_NEAR( dt, one_point_lor_dt, 1.0e-8 );
+
+  // With every parent DOF fixed, the mass-normalized operator is zero and the CFL criterion gives no finite vote.
+  inverse_mass = 0.0;
+  registerMfemInverseMass( coupling_scheme_id, inverse_mass );
+  updateMfemParallelDecomposition( 1 );
+  dt = 10.0;
+  ASSERT_EQ( update( 3, 0.0, dt ), 0 );
+  EXPECT_TRUE( std::isinf( dt ) ) << "Timestep vote was " << dt;
+
+  finalize();
+}
+
+// Rotate a partial-overlap patch so both displacement components contribute to the normal penalty matrix. The
+// overlap length is one half, so normal rate penalty and tangential damping must use different integration scaling.
+TEST( MfemCommonPlaneTimestepTest, matches_legacy_force_and_damped_cfl_for_oblique_partial_overlap )
+{
+  constexpr IndexT coupling_scheme_id = 0;
+  constexpr int lower_attribute = 1;
+  constexpr int upper_attribute = 2;
+  constexpr int spatial_dim = 2;
+  constexpr RealT penetration = 0.02;
+  constexpr RealT overlap_length = 0.5;
+  constexpr RealT upper_offset = 0.1;
+  constexpr RealT tangent_x = 0.8;
+  constexpr RealT tangent_y = 0.6;
+  constexpr RealT penalty = 4.0;
+  constexpr RealT stability_factor = 2.0;
+
+  auto serial_mesh = makeFlatTimestepContactPatch( penetration );
+  constexpr int num_vertices_per_body = 4;
+  for ( int vertex = 0; vertex < serial_mesh.GetNV(); ++vertex ) {
+    auto* coords = serial_mesh.GetVertex( vertex );
+    const RealT x = vertex < num_vertices_per_body ? coords[0] : upper_offset + overlap_length * coords[0];
+    const RealT y = coords[1];
+    coords[0] = tangent_x * x - tangent_y * y;
+    coords[1] = tangent_y * x + tangent_x * y;
+  }
+  mfem::ParMesh parallel_mesh( MPI_COMM_WORLD, serial_mesh );
+  mfem::H1_FECollection fe_collection( 1, spatial_dim );
+  mfem::ParFiniteElementSpace coord_space( &parallel_mesh, &fe_collection, spatial_dim, mfem::Ordering::byNODES );
+  mfem::ParGridFunction coords( &coord_space );
+  parallel_mesh.GetNodes( coords );
+  mfem::ParGridFunction inverse_mass( &coord_space );
+  inverse_mass = 1.0;
+  mfem::ParGridFunction velocity( &coord_space );
+  const mfem::Vector normal( { -tangent_y, tangent_x } );
+  mfem::VectorConstantCoefficient normal_field( normal );
+  mfem::VectorConstantCoefficient zero_field( mfem::Vector( { 0.0, 0.0 } ) );
+  mfem::PWVectorCoefficient upper_normal_field( spatial_dim );
+  upper_normal_field.UpdateCoefficient( lower_attribute, zero_field );
+  upper_normal_field.UpdateCoefficient( upper_attribute, normal_field );
+  mfem::ParGridFunction upper_normal( &coord_space );
+  upper_normal.ProjectCoefficient( upper_normal_field );
+  velocity = upper_normal;
+  velocity *= -1.0;
+
+  registerMfemCouplingScheme( coupling_scheme_id, 0, 1, parallel_mesh, coords, { lower_attribute }, { upper_attribute },
+                              SURFACE_TO_SURFACE, NO_CASE, COMMON_PLANE, VISCOUS_TANGENTIAL, PENALTY, BINNING_GRID,
+                              ExecutionMode::Sequential );
+  setMfemKinematicConstantPenalty( coupling_scheme_id, 2.0 * penalty, 2.0 * penalty );
+  setMfemViscousDampingCoeff( coupling_scheme_id, 0.0, 0.0 );
+  registerMfemVelocity( coupling_scheme_id, velocity );
+  registerMfemInverseMass( coupling_scheme_id, inverse_mass );
+  setTimestepCriteria( coupling_scheme_id, nodal_cfl_only );
+  enableTimestepVote( coupling_scheme_id, true );
+
+  const auto run_contact = [&]() {
+    updateMfemParallelDecomposition( 1, true );
+    RealT dt = 10.0;
+    EXPECT_EQ( update( 0, 0.0, dt ), 0 );
+    return dt;
+  };
+  const auto read_force = [&]() {
+    mfem::Vector force( coord_space.GetVSize() );
+    force = 0.0;
+    getMfemResponse( coupling_scheme_id, force );
+    return force;
+  };
+
+  // At the centroid (0.35 along the lower edge), the rank-1 normal penalty eigenvalue is rotation-invariant:
+  // lambda_max = overlap_length * penalty * (phi1_0^2 + phi1_1^2 + phi2_0^2 + phi2_1^2).
+  const RealT max_basis = 1.0 - ( upper_offset + 0.5 * overlap_length );
+  const RealT min_basis = 1.0 - max_basis;
+  const RealT basis_norm_sq = max_basis * max_basis + min_basis * min_basis + 0.5;
+  const RealT penalty_eigenvalue = overlap_length * penalty * basis_norm_sq;
+  EXPECT_NEAR( run_contact(), stability_factor / std::sqrt( penalty_eigenvalue ), 1.0e-8 );
+
+  // A uniform normal shift of the upper body changes only the gap. Compare the resulting force change with the
+  // normal penalty matrix action along that displacement.
+  const auto initial_force = read_force();
+  constexpr RealT displacement = 1.0e-4;
+  coords.Add( displacement, upper_normal );
+  run_contact();
+  auto force_error = read_force();
+  force_error.Add( -( 1.0 - displacement / penetration ), initial_force );
+  EXPECT_LT( std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, force_error, force_error ) ), 1.0e-10 );
+
+  // Matching the weighted normal rate and tangential coefficients makes the velocity projection the identity.
+  // The tangential force is scaled by the coefficient alone, while the normal rate force also uses overlap length.
+  constexpr RealT damping_coefficient = 1.0;
+  setMfemRateConstantPenalty( coupling_scheme_id, damping_coefficient / overlap_length,
+                              damping_coefficient / overlap_length );
+  setMfemViscousDampingCoeff( coupling_scheme_id, damping_coefficient, damping_coefficient );
+  // The damping matrix has two equal nonzero eigenvalues. Its maximum absolute row sum uses the largest
+  // basis value and the sum of absolute signed basis values across both geometries.
+  const RealT damping_trace = 2.0 * damping_coefficient * basis_norm_sq;
+  const RealT damping_row_sum = 2.0 * damping_coefficient * max_basis;
+  const RealT half_damping_bound = 0.5 * std::min( damping_trace, damping_row_sum );
+  EXPECT_NEAR( run_contact(),
+               stability_factor /
+                   ( std::sqrt( penalty_eigenvalue + half_damping_bound * half_damping_bound ) + half_damping_bound ),
+               1.0e-8 );
+  finalize();
+}
+
+// Two unit quadrilateral faces exercise the legacy parent matrix assembly with three displacement components.
+TEST( MfemCommonPlaneTimestepTest, computes_legacy_nodal_cfl_for_quadrilateral_faces )
+{
+  constexpr IndexT coupling_scheme_id = 0;
+  constexpr int lower_contact_attribute = 6;
+  constexpr int upper_contact_attribute = 7;
+  constexpr int spatial_dim = 3;
+  constexpr RealT penalty = 8.0;
+  auto mesh_builder = shared::MeshBuilder::Unify(
+      { shared::MeshBuilder::CubeMesh( 1, 1, 1 ), shared::MeshBuilder::CubeMesh( 1, 1, 1 )
+                                                      .translate( { 0.0, 0.0, 0.99 } )
+                                                      .updateBdrAttrib( 1, upper_contact_attribute )
+                                                      .updateBdrAttrib( lower_contact_attribute, 8 ) } );
+  mfem::ParMesh parallel_mesh = shared::ParMeshBuilder( MPI_COMM_WORLD, std::move( mesh_builder ) );
+  mfem::H1_FECollection fe_collection( 1, spatial_dim );
+  mfem::ParFiniteElementSpace coord_space( &parallel_mesh, &fe_collection, spatial_dim, mfem::Ordering::byNODES );
+  mfem::ParGridFunction coords( &coord_space );
+  parallel_mesh.GetNodes( coords );
+  mfem::ParGridFunction inverse_mass( &coord_space );
+  inverse_mass = 1.0;
+
+  registerMfemCouplingScheme( coupling_scheme_id, 0, 1, parallel_mesh, coords, { lower_contact_attribute },
+                              { upper_contact_attribute }, SURFACE_TO_SURFACE, NO_CASE, COMMON_PLANE, FRICTIONLESS,
+                              PENALTY, BINNING_GRID, ExecutionMode::Sequential );
+  setMfemKinematicConstantPenalty( coupling_scheme_id, penalty, penalty );
+  registerMfemInverseMass( coupling_scheme_id, inverse_mass );
+  setTimestepCriteria( coupling_scheme_id, nodal_cfl_only );
+  enableTimestepVote( coupling_scheme_id, true );
+  updateMfemParallelDecomposition( 1, true );
+
+  RealT dt = 10.0;
+  ASSERT_EQ( update( 0, 0.0, dt ), 0 );
+  // Each centroid basis value is 0.25, and the absolute values of the signed gap weights sum to 2.0.
+  const RealT penalty_eigenvalue = ( 0.5 * penalty ) * 0.25 * 2.0;
+  EXPECT_NEAR( dt, 2.0 / std::sqrt( penalty_eigenvalue ), 1.0e-10 );
+  finalize();
+}
+
+// On this patch the consistent mass gives a higher contact frequency than the lumped mass. Compare the
+// resulting timestep with the frequency found using the analytic contact matrix.
+TEST( MfemCommonPlaneTimestepTest, computes_cfl_with_consistent_mass )
+{
+  constexpr IndexT coupling_scheme_id = 0;
+  constexpr int lower_attribute = 1;
+  constexpr int upper_attribute = 2;
+  constexpr int spatial_dim = 2;
+  constexpr int linear_order = 1;
+  constexpr RealT stability_factor = 2.0;
+
+  auto serial_mesh = makeFlatTimestepContactPatch( 0.02 );
+  mfem::ParMesh parallel_mesh( MPI_COMM_WORLD, serial_mesh );
+  mfem::H1_FECollection fe_collection( linear_order, spatial_dim );
+  mfem::ParFiniteElementSpace coord_space( &parallel_mesh, &fe_collection, spatial_dim, mfem::Ordering::byNODES );
+  mfem::ParGridFunction coords( &coord_space );
+  parallel_mesh.GetNodes( coords );
+
+  // Assemble the parent consistent mass matrix M_c and its row-sum lumped diagonal M_L on the unit-density patch.
+  mfem::ParBilinearForm mass_form( &coord_space );
+  mfem::ConstantCoefficient unit_density( 1.0 );
+  mass_form.AddDomainIntegrator( new mfem::VectorMassIntegrator( unit_density ) );
+  mass_form.Assemble();
+  mass_form.Finalize();
+  std::unique_ptr<mfem::HypreParMatrix> consistent_mass( mass_form.ParallelAssemble() );
+
+  mfem::Vector ones( coord_space.GetTrueVSize() );
+  ones = 1.0;
+  mfem::Vector lumped_mass_true( coord_space.GetTrueVSize() );
+  consistent_mass->Mult( ones, lumped_mass_true );
+  mfem::Vector lumped_inv_mass_true( coord_space.GetTrueVSize() );
+  setVectorReciprocals( lumped_mass_true, lumped_inv_mass_true );
+  mfem::ParGridFunction lumped_inv_mass( &coord_space );
+  lumped_inv_mass.SetFromTrueDofs( lumped_inv_mass_true );
+
+  // Use CG to apply the inverse of the consistent mass matrix.
+  mfem::CGSolver mass_solver( MPI_COMM_WORLD );
+  mass_solver.SetOperator( *consistent_mass );
+  mass_solver.SetRelTol( 1.0e-12 );
+  mass_solver.SetAbsTol( 0.0 );
+  mass_solver.SetMaxIter( 200 );
+  mass_solver.SetPrintLevel( 0 );
+  mass_solver.iterative_mode = false;
+
+  registerMfemCouplingScheme( coupling_scheme_id, 0, 1, parallel_mesh, coords, { lower_attribute }, { upper_attribute },
+                              SURFACE_TO_SURFACE, NO_CASE, COMMON_PLANE, FRICTIONLESS, PENALTY, BINNING_GRID,
+                              ExecutionMode::Sequential );
+  setMfemKinematicConstantPenalty( coupling_scheme_id, 8.0, 8.0 );  // Series penalty = 4.0.
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, true, false );
+  setQuadratureOrder( coupling_scheme_id, three_point_polynomial_order );
+  setExplicitIntegratorStabilityFactor( coupling_scheme_id, stability_factor );
+  setTimestepCriteria( coupling_scheme_id, nodal_cfl_only );
+  enableTimestepVote( coupling_scheme_id, true );
+
+  // Compute the lumped-mass CFL limit first for comparison.
+  registerMfemInverseMass( coupling_scheme_id, lumped_inv_mass );
+  updateMfemParallelDecomposition( 1, true );
+  RealT lumped_dt = 10.0;
+  ASSERT_EQ( update( 0, 0.0, lumped_dt ), 0 );
+
+  // Switch to the consistent mass operator; consistent mass has higher contact frequencies (smaller dt) than M_L.
+  registerMfemInverseMassOperator( coupling_scheme_id, mass_solver );
+  auto& scheme = CouplingSchemeManager::getInstance().at( coupling_scheme_id );
+  EXPECT_FALSE( scheme.getMesh1().hasInverseMass() );
+  EXPECT_FALSE( scheme.getMesh2().hasInverseMass() );
+  RealT operator_dt = 10.0;
+  // The pair criterion requires a diagonal field. It must report that field as missing before a mesh refresh.
+  setTimestepCriteria( coupling_scheme_id, pair_cfl_only );
+  EXPECT_SLIC_ERROR( update( 1, 0.0, operator_dt ) );
+  setTimestepCriteria( coupling_scheme_id, nodal_cfl_only );
+  ASSERT_TRUE( scheme.init() );
+  const auto* formulation = scheme.getContactFormulation();
+  ASSERT_NE( formulation, nullptr );
+
+  ContactFormulationInputs timestep_inputs;
+  timestep_inputs.compute_time_step = true;
+  const auto consistent_mass_result =
+      formulation->computeNodalResiduals( scheme.getMesh1().getView(), scheme.getMesh2().getView(), timestep_inputs );
+  ASSERT_TRUE( consistent_mass_result.time_step.has_value() );
+  EXPECT_LT( *consistent_mass_result.time_step, lumped_dt );
+
+  // Cross-check the Lanczos eigenvalue against MFEM's built-in PowerMethod (no LAPACK required) using the exact
+  // analytic contact penalty matrix K for the aligned unit-width linear edges on parent true DOFs.
+  {
+    mfem::Vector coords_true;
+    coords.GetTrueDofs( coords_true );
+    const auto* coords_true_data = coords_true.HostRead();
+    const int num_true_nodes = coord_space.GetTrueVSize() / spatial_dim;
+    int contact_ydof[4]{ -1, -1, -1, -1 };  // lower-left, lower-right, upper-left, upper-right
+    for ( int node = 0; node < num_true_nodes; ++node ) {
+      const RealT x = coords_true_data[node];
+      const RealT y = coords_true_data[num_true_nodes + node];
+      const int ydof = num_true_nodes + node;
+      if ( std::abs( y - 1.01 ) < 1.0e-6 ) {
+        contact_ydof[std::abs( x ) < 1.0e-6 ? 0 : 1] = ydof;
+      } else if ( std::abs( y - 0.99 ) < 1.0e-6 ) {
+        contact_ydof[std::abs( x ) < 1.0e-6 ? 2 : 3] = ydof;
+      }
+    }
+
+    struct AnalyticFlatPenaltyOperator final : public mfem::Operator {
+      int ydofs[4];
+      RealT penalty;
+      AnalyticFlatPenaltyOperator( int size, const int ( &contact_ydofs )[4], RealT series_penalty )
+          : mfem::Operator( size, size ),
+            ydofs{ contact_ydofs[0], contact_ydofs[1], contact_ydofs[2], contact_ydofs[3] },
+            penalty( series_penalty )
+      {
+      }
+      void Mult( const mfem::Vector& x, mfem::Vector& y ) const override
+      {
+        const auto* x_data = x.HostRead();
+        RealT u[4]{ 0.0, 0.0, 0.0, 0.0 };
+        for ( int s = 0; s < 4; ++s ) {
+          if ( ydofs[s] >= 0 ) {
+            u[s] = x_data[ydofs[s]];
+          }
+        }
+        MPI_Allreduce( MPI_IN_PLACE, u, 4, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD );
+        const RealT d0 = u[0] - u[2];
+        const RealT d1 = u[1] - u[3];
+        const RealT f[4]{ ( penalty / 6.0 ) * ( 2.0 * d0 + d1 ), ( penalty / 6.0 ) * ( d0 + 2.0 * d1 ),
+                          -( penalty / 6.0 ) * ( 2.0 * d0 + d1 ), -( penalty / 6.0 ) * ( d0 + 2.0 * d1 ) };
+        auto* y_data = y.HostWrite();
+        std::fill_n( y_data, y.Size(), 0.0 );
+        for ( int s = 0; s < 4; ++s ) {
+          if ( ydofs[s] >= 0 ) {
+            y_data[ydofs[s]] = f[s];
+          }
+        }
+      }
+    };
+
+    AnalyticFlatPenaltyOperator analytic_penalty_op( coord_space.GetTrueVSize(), contact_ydof, 4.0 );
+    mfem::ProductOperator power_op( &mass_solver, &analytic_penalty_op, false, false );
+    mfem::PowerMethod power_method( MPI_COMM_WORLD );
+    mfem::Vector power_vec( coord_space.GetTrueVSize() );
+    const RealT power_lambda = power_method.EstimateLargestEigenvalue( power_op, power_vec, 200, 1.0e-10, 12345 );
+    EXPECT_NEAR( *consistent_mass_result.time_step, stability_factor / std::sqrt( power_lambda ), 1.0e-6 );
+  }
+
+  // Legacy MFEM COMMON_PLANE also supports registerMfemInverseMassOperator and matches one-point formulation dt.
+  setQuadratureOrder( coupling_scheme_id, one_point_polynomial_order );
+  RealT one_point_consistent_dt = 10.0;
+  ASSERT_EQ( update( 1, 0.0, one_point_consistent_dt ), 0 );
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, false );
+  updateMfemParallelDecomposition( 1, true );
+  RealT legacy_consistent_dt = 10.0;
+  ASSERT_EQ( update( 2, 0.0, legacy_consistent_dt ), 0 );
+  EXPECT_NEAR( legacy_consistent_dt, one_point_consistent_dt, 1.0e-8 );
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, true, false );
+
+  // Enabling pair_spring_mass_cfl when only an inverse mass operator is registered reports a SLIC error.
+  setTimestepCriteria( coupling_scheme_id, pair_cfl_only );
+  updateMfemParallelDecomposition( 1, true );
+  RealT pair_dt = 10.0;
+  EXPECT_SLIC_ERROR( update( 3, 0.0, pair_dt ) );
+  setTimestepCriteria( coupling_scheme_id, nodal_cfl_only );
+
+  // Mismatched operator dimensions and negative-definite operators report a SLIC error.
+  struct InvalidMassOperator final : public mfem::Operator {
+    RealT scale;
+    InvalidMassOperator( int size, RealT factor ) : mfem::Operator( size, size ), scale( factor ) {}
+    void Mult( const mfem::Vector& x, mfem::Vector& y ) const override { y.Set( scale, x ); }
+  };
+  InvalidMassOperator wrong_size_op( coord_space.GetTrueVSize() + 1, 1.0 );
+  registerMfemInverseMassOperator( coupling_scheme_id, wrong_size_op );
+  RealT invalid_dt = 10.0;
+  EXPECT_SLIC_ERROR( update( 4, 0.0, invalid_dt ) );
+
+  InvalidMassOperator negative_op( coord_space.GetTrueVSize(), -1.0 );
+  registerMfemInverseMassOperator( coupling_scheme_id, negative_op );
+  EXPECT_SLIC_ERROR( update( 4, 0.0, invalid_dt ) );
+
+  // Open contact has a zero penalty matrix and produces no timestep vote.
+  registerMfemInverseMassOperator( coupling_scheme_id, mass_solver );
+  for ( int elem = 0; elem < parallel_mesh.GetNE(); ++elem ) {
+    if ( parallel_mesh.GetAttribute( elem ) != upper_attribute ) {
+      continue;
+    }
+    mfem::Array<int> dofs;
+    coord_space.GetElementDofs( elem, dofs );
+    for ( const int dof : dofs ) {
+      coords[coord_space.DofToVDof( dof, 1 )] += 0.1;
+    }
+  }
+  updateMfemParallelDecomposition( 1, true );
+  ASSERT_TRUE( scheme.init() );
+  const auto open_result = scheme.getContactFormulation()->computeNodalResiduals(
+      scheme.getMesh1().getView(), scheme.getMesh2().getView(), timestep_inputs );
+  EXPECT_FALSE( open_result.time_step.has_value() );
+  RealT open_dt = 10.0;
+  ASSERT_EQ( update( 5, 0.0, open_dt ), 0 );
+  EXPECT_TRUE( std::isinf( open_dt ) );
+
+  finalize();
+}
+
+// Separate diagonal modes give an exact largest eigenvalue. Their small scale tests relative convergence.
+// Rank zero owns all parent true DOFs, so other ranks participate without local entries.
+TEST( MfemCommonPlaneTimestepTest, finds_largest_mode_with_small_eigenvalues_and_empty_ranks )
+{
+  auto serial_mesh = makeFlatTimestepContactPatch( 0.02 );
+  const int partition[]{ 0, 0 };
+  mfem::ParMesh parent_mesh( MPI_COMM_WORLD, serial_mesh, partition );
+  mfem::H1_FECollection collection( 1, 2 );
+  mfem::ParFiniteElementSpace space( &parent_mesh, &collection, 2, mfem::Ordering::byNODES );
+  mfem::ParGridFunction coords( &space );
+  parent_mesh.GetNodes( coords );
+  MfemMeshData mesh_data( 0, 1, parent_mesh, coords, { 1 }, { 2 }, ExecutionMode::Sequential, MemorySpace::Host );
+
+  mfem::ParGridFunction diagonal_inverse_mass( &space );
+  diagonal_inverse_mass = 1.0;
+  mesh_data.SetParentInverseMass( diagonal_inverse_mass );
+  const int local_size = space.GetTrueVSize();
+  const bool owns_dofs = local_size > 0;
+  mfem::Vector diagonal( local_size );
+  diagonal = 0.0;
+  constexpr RealT small_eigenvalue = 1.0e-8;
+  constexpr RealT largest_eigenvalue = 4.0e-8;
+  if ( owns_dofs ) {
+    diagonal[0] = small_eigenvalue;
+    diagonal[1] = largest_eigenvalue;
+  }
+  const auto matrix = shared::ParSparseMat::diagonalMatrix( MemorySpace::Host, MPI_COMM_WORLD, space.GlobalTrueVSize(),
+                                                            space.GetTrueDofOffsets(), diagonal );
+  const auto bound = tribol::detail::computeParentCflEigenvalue( matrix, mesh_data, false );
+  ASSERT_TRUE( bound.has_value() );
+  EXPECT_NEAR( *bound, largest_eigenvalue, 1.0e-15 );
+
+  // The identity operator isolates the two contact modes while exercising the operator API used for consistent mass.
+  mfem::IdentityOperator inverse_mass( local_size );
+  mesh_data.SetParentInverseMassOperator( inverse_mass );
+  const auto estimate = tribol::detail::computeParentCflEigenvalue( matrix, mesh_data, false );
+  ASSERT_TRUE( estimate.has_value() );
+  EXPECT_NEAR( *estimate, largest_eigenvalue, 1.0e-15 );
+}
+
+// An 8-by-8 square mesh supplies enough true DOFs for a diagonal matrix with many closely spaced eigenvalues.
+// The exact largest eigenvalue is known, and the estimate requires a restart on the same matrix.
+TEST( MfemCommonPlaneTimestepTest, converges_after_restarting_lanczos )
+{
+  constexpr int num_elements_per_axis = 8;
+  constexpr int spatial_dim = 2;
+  auto serial_mesh =
+      mfem::Mesh::MakeCartesian2D( num_elements_per_axis, num_elements_per_axis, mfem::Element::QUADRILATERAL );
+  mfem::ParMesh parent_mesh( MPI_COMM_WORLD, serial_mesh );
+  mfem::H1_FECollection collection( 1, spatial_dim );
+  mfem::ParFiniteElementSpace space( &parent_mesh, &collection, spatial_dim, mfem::Ordering::byNODES );
+  mfem::ParGridFunction coords( &space );
+  parent_mesh.GetNodes( coords );
+
+  // Count inverse mass applications to confirm that the estimate needs more than one Lanczos run.
+  struct CountingIdentity final : public mfem::Operator {
+    mutable int num_applications = 0;
+    explicit CountingIdentity( int size ) : mfem::Operator( size ) {}
+    void Mult( const mfem::Vector& x, mfem::Vector& y ) const override
+    {
+      ++num_applications;
+      y = x;
+    }
+  };
+  const int local_size = space.GetTrueVSize();
+  CountingIdentity inverse_mass( local_size );
+  MfemMeshData mesh_data( 0, 1, parent_mesh, coords, { 1 }, { 3 }, ExecutionMode::Sequential, MemorySpace::Host );
+  mesh_data.SetParentInverseMassOperator( inverse_mass );
+
+  constexpr RealT smallest_eigenvalue = 1.0;
+  constexpr RealT largest_eigenvalue = 3.0;
+  const auto num_global_dofs = space.GlobalTrueVSize();
+  const auto first_global_dof = space.GetMyTDofOffset();
+  const RealT eigenvalue_spacing = ( largest_eigenvalue - smallest_eigenvalue ) / ( num_global_dofs - 1 );
+  mfem::Vector diagonal( local_size );
+  for ( int dof = 0; dof < local_size; ++dof ) {
+    diagonal[dof] = smallest_eigenvalue + eigenvalue_spacing * ( first_global_dof + dof );
+  }
+  const auto matrix = shared::ParSparseMat::diagonalMatrix( MemorySpace::Host, MPI_COMM_WORLD, num_global_dofs,
+                                                            space.GetTrueDofOffsets(), diagonal );
+  const auto estimate = tribol::detail::computeParentCflEigenvalue( matrix, mesh_data, false );
+  ASSERT_TRUE( estimate.has_value() );
+  EXPECT_NEAR( *estimate, largest_eigenvalue, 1.0e-8 );
+  constexpr int max_iterations_per_run = 32;
+  EXPECT_GT( inverse_mass.num_applications, max_iterations_per_run );
+}
+
+INSTANTIATE_TEST_SUITE_P( execution_modes, MfemCommonPlaneLorCflTest, tribol::detail::enabledExecutionModes() );
+
 INSTANTIATE_TEST_SUITE_P( quadrature, MfemCommonPlaneTest,
                           testing::Values( one_point_polynomial_order, two_point_polynomial_order,
                                            three_point_polynomial_order ) );
@@ -1175,6 +1914,11 @@ int main( int argc, char** argv )
   MPI_Init( &argc, &argv );
   testing::InitGoogleTest( &argc, argv );
   axom::slic::SimpleLogger logger;
+#if defined( TRIBOL_USE_CUDA ) && defined( MFEM_USE_CUDA )
+  mfem::Device device( "cuda" );
+#elif defined( TRIBOL_USE_HIP ) && defined( MFEM_USE_HIP )
+  mfem::Device device( "hip" );
+#endif
   const int test_status = RUN_ALL_TESTS();
   MPI_Finalize();
   return test_status;

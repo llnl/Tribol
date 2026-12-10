@@ -14,6 +14,7 @@
 // C++ includes
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -856,6 +857,52 @@ class MfemMeshData {
   std::vector<const RealT*> GetRedecompVelocityPtrs() const { return velocity_->GetRedecompFieldPtrs(); }
 
   /**
+   * @brief Add/replace the parent component-wise inverse diagonal mass grid function
+   *
+   * @param inverse_mass Component-wise inverse diagonal mass grid function on the parent mesh
+   */
+  void SetParentInverseMass( const mfem::ParGridFunction& inverse_mass );
+
+  /**
+   * @brief Set/replace the parent true-DOF inverse mass operator (e.g., consistent mass solver)
+   *
+   * @param inverse_mass_operator Non-owning reference to an operator applying M^{-1} on parent displacement true DOFs
+   */
+  void SetParentInverseMassOperator( const mfem::Operator& inverse_mass_operator );
+
+  /**
+   * @brief Determine if an inverse diagonal mass grid function has been set
+   *
+   * @return true: Inverse diagonal mass grid function has been set
+   * @return false: Inverse diagonal mass grid function has not been set
+   */
+  bool HasInverseMass() const { return inverse_mass_ != nullptr; }
+
+  /** @brief Return true if a parent true-DOF inverse mass operator has been registered. */
+  bool HasInverseMassOperator() const { return inverse_mass_operator_ != nullptr; }
+
+  /** @brief Return true if either a parent inverse diagonal mass or an inverse mass operator has been registered. */
+  bool HasParentInverseMass() const { return inverse_mass_ != nullptr || inverse_mass_operator_ != nullptr; }
+
+  /** @brief Return the registered parent inverse diagonal mass, or nullptr if it has not been registered. */
+  const mfem::ParGridFunction* GetParentInverseMass() const
+  {
+    return inverse_mass_ ? &inverse_mass_->GetParentGridFn() : nullptr;
+  }
+
+  /** @brief Return the registered parent inverse mass operator, or nullptr if it has not been registered. */
+  const mfem::Operator* GetParentInverseMassOperator() const { return inverse_mass_operator_; }
+
+  /**
+   * @brief Get pointers to component arrays of the inverse diagonal mass on the RedecompMesh
+   *
+   * @return std::vector<const RealT*> of length 3
+   *
+   * @note The third entry is nullptr in two dimensions
+   */
+  std::vector<const RealT*> GetRedecompInverseMassPtrs() const { return inverse_mass_->GetRedecompFieldPtrs(); }
+
+  /**
    * @brief Clears all kinematic and rate penalty data
    */
   void ClearAllPenaltyData();
@@ -1019,7 +1066,7 @@ class MfemMeshData {
    *
    * @return const RealT*
    */
-  const RealT* GetRedecompElemThickness1() const { return tribol_elem_thickness_1_->data(); }
+  const RealT* GetRedecompElemThickness1() const { return redecomp_thickness_->mesh1.data(); }
 
   /**
    * @brief Get a pointer to the element thickness array for the second Tribol
@@ -1027,7 +1074,7 @@ class MfemMeshData {
    *
    * @return const RealT*
    */
-  const RealT* GetRedecompElemThickness2() const { return tribol_elem_thickness_2_->data(); }
+  const RealT* GetRedecompElemThickness2() const { return redecomp_thickness_->mesh2.data(); }
 
   /**
    * @brief Get a pointer to the material modulus array for the first Tribol
@@ -1035,7 +1082,7 @@ class MfemMeshData {
    *
    * @return const RealT*
    */
-  const RealT* GetRedecompMaterialModulus1() const { return tribol_material_modulus_1_->data(); }
+  const RealT* GetRedecompMaterialModulus1() const { return redecomp_modulus_->mesh1.data(); }
 
   /**
    * @brief Get a pointer to the material modulus array for the second Tribol
@@ -1043,7 +1090,7 @@ class MfemMeshData {
    *
    * @return const RealT*
    */
-  const RealT* GetRedecompMaterialModulus2() const { return tribol_material_modulus_2_->data(); }
+  const RealT* GetRedecompMaterialModulus2() const { return redecomp_modulus_->mesh2.data(); }
 
   /**
    * @brief Get the map from Tribol registered mesh 1 element indices to
@@ -1192,9 +1239,25 @@ class MfemMeshData {
   bool IsLORFieldTransferEnabled() const { return transfers_fields_through_lor_; }
 
   /**
+   * @brief Determine if element thicknesses have been computed
+   *
+   * @return true: Element thicknesses have been computed
+   * @return false: Element thicknesses have not been computed
+   */
+  bool HasElemThickness() const { return elem_thickness_ != nullptr; }
+
+  /**
    * @brief Computes element thicknesses for volume elements attached to the contact surface
    */
   void ComputeElementThicknesses();
+
+  /**
+   * @brief Determine if material moduli have been set
+   *
+   * @return true: Material moduli have been set
+   * @return false: Material moduli have not been set
+   */
+  bool HasMaterialModulus() const { return material_modulus_ != nullptr; }
 
   /**
    * @brief Compute material modulus field at each element
@@ -1224,6 +1287,22 @@ class MfemMeshData {
   void SetRedecompTriggerDisplacement( RealT val ) { redecomp_trigger_displacement_ = val; }
 
  private:
+  /** @brief Owns one scalar per surface element in each registered mesh. */
+  struct ElementFields {
+    ArrayT<RealT> mesh1;  ///< Values in mesh1 element order.
+    ArrayT<RealT> mesh2;  ///< Values in mesh2 element order.
+  };
+
+  /**
+   * @brief Redistribute a scalar element field and gather its values in coupling-scheme mesh order.
+   * @param field One scalar per element on the submesh or LOR mesh used to build the current Redecomp mesh.
+   * @return Owning arrays for both registered meshes.
+   */
+  ElementFields transferElementField( const mfem::QuadratureFunction& field );
+
+  /** @brief Release fields and transfers that reference the current Redecomp mesh before replacing it. */
+  void clearRedecompData();
+
   /**
    * @brief Creates and stores data that changes when the RedecompMesh is updated
    */
@@ -1438,6 +1517,13 @@ class MfemMeshData {
   std::unique_ptr<ParentField> velocity_;
 
   /**
+   * @brief Contains component-wise inverse diagonal mass grid function and transfer operators if set;
+   * nullptr otherwise
+   */
+  std::unique_ptr<ParentField> inverse_mass_;
+  const mfem::Operator* inverse_mass_operator_{ nullptr };
+
+  /**
    * @brief Kinematic constant contact penalty for the first Tribol registered mesh
    */
   std::unique_ptr<RealT> kinematic_constant_penalty_1_;
@@ -1489,26 +1575,11 @@ class MfemMeshData {
    */
   std::unique_ptr<RealT> viscous_damping_coeff_2_;
 
-  /**
-   * @brief Stores element thicknesses for element-based penalty calculations on
-   * the submesh or the LOR mesh (if it exists); nullptr otherwise
-   */
+  /** @brief Thickness on the submesh, independent of LOR refinement. */
   std::unique_ptr<mfem::QuadratureFunction> elem_thickness_;
 
-  /**
-   * @brief Element thickness stored on the redecomp mesh
-   */
-  std::unique_ptr<mfem::QuadratureFunction> redecomp_elem_thickness_;
-
-  /**
-   * @brief Element thicknesses for the first Tribol registered mesh
-   */
-  std::unique_ptr<ArrayT<RealT>> tribol_elem_thickness_1_;
-
-  /**
-   * @brief Element thicknesses for the second Tribol registered mesh
-   */
-  std::unique_ptr<ArrayT<RealT>> tribol_elem_thickness_2_;
+  std::optional<ElementFields> redecomp_thickness_;  ///< Thickness in registered mesh order.
+  bool thickness_changed_{ false };                  ///< Whether the submesh field needs to be transferred again.
 
   /**
    * @brief Stores material moduli for element-based penalty calculations on
@@ -1516,20 +1587,8 @@ class MfemMeshData {
    */
   std::unique_ptr<mfem::QuadratureFunction> material_modulus_;
 
-  /**
-   * @brief Material modulus stored on the redecomp mesh
-   */
-  std::unique_ptr<mfem::QuadratureFunction> redecomp_material_modulus_;
-
-  /**
-   * @brief Material moduli for the first Tribol registered mesh
-   */
-  std::unique_ptr<ArrayT<RealT>> tribol_material_modulus_1_;
-
-  /**
-   * @brief Material moduli for the second Tribol registered mesh
-   */
-  std::unique_ptr<ArrayT<RealT>> tribol_material_modulus_2_;
+  std::optional<ElementFields> redecomp_modulus_;  ///< Modulus in registered mesh order.
+  bool modulus_changed_{ false };                  ///< Whether the modulus field needs to be transferred again.
 
   /**
    * @brief UpdateData object created upon call to UpdateMeshData()
@@ -2169,6 +2228,9 @@ class MfemJacobianData {
    * @brief Builds new transfer data after a new redecomp mesh has been built
    */
   void UpdateJacobianXfer();
+
+  /** @brief Return whether the transfer to parent true DOFs has been initialized. */
+  bool HasParentPath() const { return update_data_ != nullptr; }
 
   /**
    * @brief Assemble a solver-visible Jacobian on caller-provided final FE spaces

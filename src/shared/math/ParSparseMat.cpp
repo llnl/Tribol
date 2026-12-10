@@ -6,6 +6,7 @@
 #include "shared/math/ParSparseMat.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 #include <_hypre_parcsr_mv.h>
 
@@ -122,6 +123,62 @@ void ConstParSparseMatView::mult( const mfem::Vector& input, mfem::Vector& outpu
 {
   validateMemorySpace();
   invokeWithHypreMemorySpace( memory_space_, [&]() { mat_->Mult( input, output ); } );
+}
+
+void ConstParSparseMatView::absRowSums( mfem::Vector& row_sums ) const
+{
+  validateMemorySpace();
+  invokeWithHypreMemorySpace( memory_space_, [&]() {
+    mat_->HypreRead();
+    auto* parcsr = static_cast<hypre_ParCSRMatrix*>( *mat_ );
+    const auto* diagonal = hypre_ParCSRMatrixDiag( parcsr );
+    const auto* off_diagonal = hypre_ParCSRMatrixOffd( parcsr );
+    const auto* diagonal_offsets = hypre_CSRMatrixI( diagonal );
+    const auto* diagonal_values = hypre_CSRMatrixData( diagonal );
+    const auto* off_diagonal_offsets = hypre_CSRMatrixI( off_diagonal );
+    const auto* off_diagonal_values = hypre_CSRMatrixData( off_diagonal );
+    const bool use_device = detail::HypreMemory::usesDevice( memory_space_ );
+    row_sums.SetSize( height() );
+    row_sums.UseDevice( use_device );
+    auto* sums = row_sums.Write( use_device );
+    mfem::forall_switch( use_device, height(), [=] MFEM_HOST_DEVICE( int row ) {
+      RealT sum = 0.0;
+      for ( HYPRE_Int entry = diagonal_offsets[row]; entry < diagonal_offsets[row + 1]; ++entry ) {
+        sum += std::abs( diagonal_values[entry] );
+      }
+      for ( HYPRE_Int entry = off_diagonal_offsets[row]; entry < off_diagonal_offsets[row + 1]; ++entry ) {
+        sum += std::abs( off_diagonal_values[entry] );
+      }
+      sums[row] = sum;
+    } );
+  } );
+}
+
+void ConstParSparseMatView::diagonal( mfem::Vector& diagonal ) const
+{
+  validateMemorySpace();
+  invokeWithHypreMemorySpace( memory_space_, [&]() {
+    mat_->HypreRead();
+    auto* parcsr = static_cast<hypre_ParCSRMatrix*>( *mat_ );
+    const auto* diagonal_block = hypre_ParCSRMatrixDiag( parcsr );
+    const auto* row_offsets = hypre_CSRMatrixI( diagonal_block );
+    const auto* column_indices = hypre_CSRMatrixJ( diagonal_block );
+    const auto* values = hypre_CSRMatrixData( diagonal_block );
+    const bool use_device = detail::HypreMemory::usesDevice( memory_space_ );
+    diagonal.SetSize( height() );
+    diagonal.UseDevice( use_device );
+    auto* diagonal_values = diagonal.Write( use_device );
+    mfem::forall_switch( use_device, height(), [=] MFEM_HOST_DEVICE( int row ) {
+      RealT value = 0.0;
+      for ( HYPRE_Int entry = row_offsets[row]; entry < row_offsets[row + 1]; ++entry ) {
+        if ( column_indices[entry] == row ) {
+          value = values[entry];
+          break;
+        }
+      }
+      diagonal_values[row] = value;
+    } );
+  } );
 }
 
 void ConstParSparseMatView::multTranspose( const mfem::Vector& input, mfem::Vector& output ) const

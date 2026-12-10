@@ -1889,6 +1889,11 @@ TRIBOL_HOST_DEVICE inline void ProjectPointToSegment( const RealT x, const RealT
 }  // end ProjectPointToSegment()
 
 //------------------------------------------------------------------------------
+// When NVCC 12.9 inlines this signed edge accumulation into the GPU pair filter at -O3, valid quad overlaps receive
+// zero area. Keep inline linkage for this header definition, but compile the routine as a separate device function.
+#if defined( TRIBOL_USE_CUDA ) && defined( __NVCC__ ) && __CUDACC_VER_MAJOR__ == 12 && __CUDACC_VER_MINOR__ == 9
+[[gnu::noinline]]
+#endif
 TRIBOL_HOST_DEVICE inline void PolyInterYCentroid( const int namax, const RealT* const xa, const RealT* const ya,
                                                    const int nbmax, const RealT* const xb, const RealT* const yb,
                                                    const int isym, RealT& area, RealT& ycent )
@@ -2050,7 +2055,7 @@ TRIBOL_HOST_DEVICE inline void PolyInterYCentroid( const int namax, const RealT*
 
       RealT area1;
       RealT qy1;
-      RealT ym;
+      RealT ym = 0.0;
 
       // check if lines intersect
       RealT dslope = slopea - slopeb;

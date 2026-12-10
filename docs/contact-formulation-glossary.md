@@ -53,7 +53,7 @@ each basis-function index in a 2D displacement field has two associated scalar D
 | Numerical extent | An array length or matrix row/column size. Use `Size...` / `size_...`, such as `SizeValues`, `size_coords`, and `size_geom1_basis`. For example, `size_coords` is the number of scalar entries in a coordinate input array. |
 | Entity count | `Num...` / `num_...`, such as `num_pairs`, `num_nodes`, `num_fields`, and `num_required_points`. |
 | Multiplicity | `Num...` / `num_...` for values per basis or node. |
-| Dimension | `Dim` / `dim` in identifiers, including `spatial_dim` and `parametric_dim`. Spell out "dimension" in prose. |
+| Dimension | `Dim` / `dim` in identifiers, including `spatial_dim` and `parametric_dim`. Use `d` for a spatial-dimension loop index. Spell out "dimension" in prose. |
 | Rank | The number of array dimensions, returned by `rank()`. |
 | Extent | The size along one array dimension, returned by `extent<Dim>()`. |
 | Size | The number of entries, returned by `size()`. Fixed numerical sizes may be compile-time constants. |
@@ -160,3 +160,14 @@ An empty optional or null output pointer means that quantity was not calculated 
 A calculated zero is an available result. Returned outputs remain valid after another calculation or destruction of the
 formulation, provided their associated MFEM spaces and MPI communicator remain alive. Formulations retain fixed
 configuration and references to transfer data, but do not retain mesh views or previously returned outputs.
+
+## Timestep voting
+
+An **incoming timestep** is the simulation timestep supplied for velocity projection. A **timestep vote** is the
+limit a contact criterion supplies for the current configuration. The coupling schemes return the minimum available
+vote. A formulation represents the absence of a vote with an empty `time_step`.
+
+The **penalty matrix** used for a Common Plane CFL vote describes the linear penalty response with the overlap
+geometry held fixed. The **residual Jacobian** includes the coordinate derivatives of the full residual. A
+**damping matrix** relates changes in velocity to changes in the damping response. Use **eigenvalue bound** for a
+conservative upper bound and **eigenvalue estimate** for an approximation from an iterative eigensolver.
