@@ -454,6 +454,37 @@ TEST_F( ParSparseMatTest, DeviceAlgebraUsesExplicitClones )
   HYPRE_GetExecutionPolicy( &restored_execution_policy );
   EXPECT_EQ( restored_execution_policy, HYPRE_EXEC_HOST );
 }
+
+TEST_F( ParSparseMatTest, DeviceClonesPreserveOffRankEntries )
+{
+  int rank;
+  MPI_Comm_rank( MPI_COMM_WORLD, &rank );
+  int num_ranks;
+  MPI_Comm_size( MPI_COMM_WORLD, &num_ranks );
+  if ( num_ranks < 2 ) {
+    GTEST_SKIP() << "Off-rank clone coverage requires at least two MPI ranks.";
+  }
+
+  constexpr HYPRE_Int local_num_rows = 1;
+  const HYPRE_BigInt global_size = num_ranks;
+  HYPRE_Int row_offsets[]{ 0, 1 };
+  HYPRE_BigInt column_indices[]{ ( rank + 1 ) % num_ranks };
+  constexpr shared::RealT off_rank_value = 4.0;
+  shared::RealT values[]{ off_rank_value };
+  auto row_starts = GetRowStarts( MPI_COMM_WORLD, global_size );
+  shared::ParSparseMat host_matrix( HostMemorySpace(), MPI_COMM_WORLD, local_num_rows, global_size, global_size,
+                                    row_offsets, column_indices, values, row_starts.GetData(), row_starts.GetData() );
+
+  auto device_matrix = host_matrix.cloneTo( DeviceMemorySpace() );
+  auto device_clone = device_matrix.cloneTo( DeviceMemorySpace() );
+  EXPECT_EQ( shared::ParSparseMat::memorySpaceOf( device_matrix.get() ), DeviceMemorySpace() );
+  EXPECT_EQ( shared::ParSparseMat::memorySpaceOf( device_clone.get() ), DeviceMemorySpace() );
+
+  shared::ParVector input( DeviceMemorySpace(), device_matrix.get(), 0 );
+  input.fill( 1.0 );
+  EXPECT_NEAR( ( device_matrix * input ).max(), off_rank_value, 1e-12 );
+  EXPECT_NEAR( ( device_clone * input ).max(), off_rank_value, 1e-12 );
+}
 #endif
 
 // Test Matrix-Vector Multiplication
@@ -639,6 +670,22 @@ TEST_P( ParSparseMatMemorySpaceTest, RAP )
   shared::ParSparseMat Res2 = shared::ParSparseMat::rap( R, A, P );
   y = Res2 * x;
   EXPECT_NEAR( y.max(), 5.0, 1e-12 );
+
+  shared::ParVector diagonal( memory_space, A.get(), 0 );
+  diagonal.fill( 7.0 );
+  shared::ParSparseMat weighted_prolongation =
+      shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 2.0 );
+  shared::ParSparseMat weighted_restriction =
+      shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, 10, row_starts, 3.0 );
+
+  shared::ParSparseMat weighted_result = shared::ParSparseMat::weightedRap( diagonal, weighted_prolongation );
+  y = weighted_result * x;
+  EXPECT_NEAR( y.max(), 28.0, 1e-12 );
+
+  shared::ParSparseMat mixed_weighted_result =
+      shared::ParSparseMat::weightedRap( weighted_restriction, diagonal, weighted_prolongation );
+  y = mixed_weighted_result * x;
+  EXPECT_NEAR( y.max(), 42.0, 1e-12 );
 }
 
 // Test Accessors

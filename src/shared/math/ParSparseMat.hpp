@@ -109,7 +109,8 @@ class ConstParSparseMatView {
    * @brief Deep-copy this matrix to another memory space.
    *
    * The result has independent ownership even when the destination matches this matrix, so matching memory spaces
-   * still require a data copy.
+   * still require a data copy. Device destinations are cloned directly into HYPRE device memory. Host destinations
+   * normalize array ownership after cloning.
    * @param memory_space Destination memory space.
    * @return Independently owned matrix using memory_space.
    */
@@ -169,6 +170,23 @@ class ConstParSparseMatView {
    */
   static ParSparseMat rap( const ConstParSparseMatView& restriction_transpose, const ConstParSparseMatView& matrix,
                            const ConstParSparseMatView& prolongation );
+
+  /**
+   * @brief Form a Galerkin product whose middle operator is a diagonal vector.
+   * @param diagonal Local diagonal values in the same memory space as prolongation.
+   * @param prolongation Prolongation matrix whose rows match diagonal.
+   * @return Product prolongation^T * diagonal * prolongation.
+   */
+  static ParSparseMat weightedRap( const ConstParVectorView& diagonal, const ConstParSparseMatView& prolongation );
+  /**
+   * @brief Form a weighted product with distinct left and right transfer matrices.
+   * @param restriction_transpose Left transfer matrix whose rows match diagonal.
+   * @param diagonal Local diagonal values in the same memory space as both matrices.
+   * @param prolongation Right transfer matrix whose rows match diagonal.
+   * @return Product restriction_transpose^T * diagonal * prolongation.
+   */
+  static ParSparseMat weightedRap( const ConstParSparseMatView& restriction_transpose,
+                                   const ConstParVectorView& diagonal, const ConstParSparseMatView& prolongation );
 
  protected:
   /**

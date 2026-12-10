@@ -238,15 +238,17 @@ ParSparseMat ConstParSparseMatView::square() const { return *this * *this; }
 ParSparseMat ConstParSparseMatView::cloneTo( MemorySpace memory_space ) const
 {
   validateMemorySpace();
-  detail::HypreMemory::ScopedActivation host_memory( MemorySpace::Host );
   auto* source = static_cast<hypre_ParCSRMatrix*>( *mat_ );
+  if ( detail::HypreMemory::usesDevice( memory_space ) ) {
+    const auto destination = detail::HypreMemory::location( memory_space );
+    return ParSparseMat( memory_space, createOwnedHypreParMatrix( memory_space, [&]() {
+                           return new mfem::HypreParMatrix( hypre_ParCSRMatrixClone_v2( source, true, destination ) );
+                         } ) );
+  }
+
+  detail::HypreMemory::ScopedActivation host_memory( MemorySpace::Host );
   auto* copy = hypre_ParCSRMatrixClone_v2( source, true, HYPRE_MEMORY_HOST );
   ParSparseMat result( MemorySpace::Host, createOwnedHypreParMatrix( MemorySpace::Host, copy ) );
-  if ( detail::HypreMemory::usesDevice( memory_space ) ) {
-    detail::HypreMemory::ScopedActivation destination_memory( memory_space );
-    result.get().HypreRead();
-  }
-  result.memory_space_ = memory_space;
   result.validateMemorySpace();
   return result;
 }
@@ -291,6 +293,33 @@ ParSparseMat ConstParSparseMatView::rap( const ConstParSparseMatView& restrictio
   return ParSparseMat( matrix.memory_space_, createOwnedHypreParMatrix( matrix.memory_space_, [&]() {
                          return mfem::RAP( restriction_transpose.mat_, matrix.mat_, prolongation.mat_ );
                        } ) );
+}
+
+ParSparseMat ConstParSparseMatView::weightedRap( const ConstParVectorView& diagonal,
+                                                 const ConstParSparseMatView& prolongation )
+{
+  return weightedRap( prolongation, diagonal, prolongation );
+}
+
+ParSparseMat ConstParSparseMatView::weightedRap( const ConstParSparseMatView& restriction_transpose,
+                                                 const ConstParVectorView& diagonal,
+                                                 const ConstParSparseMatView& prolongation )
+{
+  restriction_transpose.validateMatchingMemorySpace( diagonal );
+  restriction_transpose.validateMatchingMemorySpace( prolongation );
+  SLIC_ERROR_IF(
+      restriction_transpose.height() != diagonal.get().Size() || prolongation.height() != diagonal.get().Size(),
+      "Weighted RAP matrices must have one row per diagonal value." );
+
+  auto scaled_prolongation = prolongation.cloneTo( prolongation.memorySpace() );
+  invokeWithHypreMemorySpace( prolongation.memorySpace(), [&]() {
+    auto* scaled_matrix = static_cast<hypre_ParCSRMatrix*>( scaled_prolongation.get() );
+    auto* diagonal_vector = static_cast<hypre_ParVector*>( diagonal.get() );
+    hypre_ParCSRMatrixDiagScale( scaled_matrix, diagonal_vector, nullptr );
+  } );
+
+  auto restriction = restriction_transpose.transpose();
+  return restriction * scaled_prolongation;
 }
 
 void ParSparseMatView::eliminateRows( const mfem::Array<int>& rows )
