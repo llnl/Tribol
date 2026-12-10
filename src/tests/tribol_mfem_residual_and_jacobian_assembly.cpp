@@ -15,6 +15,7 @@
 #include "gtest/gtest.h"
 #include "SlicErrorTest.hpp"
 #include "axom/slic/core/SimpleLogger.hpp"
+#include "shared/math/ParSparseMat.hpp"
 #include "shared/mesh/MeshBuilder.hpp"
 #include "tribol/interface/tribol.hpp"
 #include "tribol/interface/mfem_tribol.hpp"
@@ -370,7 +371,7 @@ TEST_F( MfemResidualAndJacobianAssemblyTest, assembles_prescribed_residual_and_n
   residual_difference -= *residual_reference;
   EXPECT_LT( norm( residual_difference ), assembly_tolerance );
   mfem::Vector jacobian_action( coordinate_space_->GetTrueVSize() );
-  assembled_result.df_dx->Mult( true_direction, jacobian_action );
+  shared::ConstParSparseMatView( *assembled_result.df_dx ).mult( true_direction, jacobian_action );
   jacobian_action -= *action_reference;
   EXPECT_LT( norm( jacobian_action ), assembly_tolerance );
   int rank = 0;
@@ -406,7 +407,7 @@ TEST_F( MfemResidualAndJacobianAssemblyTest, returns_zero_outputs_for_empty_or_r
   EXPECT_EQ( norm( residual.get() ), 0.0 );
   mfem::Vector direction( coordinate_space_->GetTrueVSize() ), action( coordinate_space_->GetTrueVSize() );
   direction = 1.0;
-  df_dx->Mult( direction, action );
+  shared::ConstParSparseMatView( df_dx.get() ).mult( direction, action );
   EXPECT_EQ( norm( action ), 0.0 );
 }
 
@@ -419,7 +420,7 @@ TEST_F( MfemResidualAndJacobianAssemblyTest, assembles_scalar_fields_and_dual_tr
   const auto upper_mesh = coupling_scheme.getMesh2().getView();
   auto& dual_data = *coupling_scheme.getMfemSubmeshData();
   const auto& dual_fes = dual_data.GetSubmeshFESpace();
-  shared::ParVector field( const_cast<mfem::ParFiniteElementSpace*>( &dual_fes ) );
+  shared::ParVector field( MemorySpace::Host, const_cast<mfem::ParFiniteElementSpace*>( &dual_fes ) );
   field.fill( 2.5 );
   const auto redecomp_field = dual_data.TransferTrueDofsToRedecomp( field.get() );
   for ( int dof = 0; dof < redecomp_field.Size(); ++dof ) {
@@ -452,7 +453,7 @@ TEST_F( MfemResidualAndJacobianAssemblyTest, assembles_scalar_fields_and_dual_tr
     MPI_Allreduce( &local_sum, &global_sum, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD );
     const RealT expected = global_pairs * node_weight_sum * factors[field_index];
     EXPECT_NEAR( global_sum, expected, assembly_tolerance );
-    assembled_fields[field_index].jacobian->Mult( direction, action );
+    shared::ConstParSparseMatView( assembled_fields[field_index].jacobian.get() ).mult( direction, action );
     RealT local_action = action.Sum();
     RealT global_action = 0.0;
     MPI_Allreduce( &local_action, &global_action, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD );
@@ -529,7 +530,7 @@ TEST_P( MfemMatrixAssemblyTest, assembles_rectangular_matrices_in_both_orientati
     const auto zero = empty_forward_assembler.assemble();
     mfem::Vector coordinate_direction( coordinate_space_->GetTrueVSize() ), scalar_action( zero->Height() );
     coordinate_direction = 1.0;
-    zero->Mult( coordinate_direction, scalar_action );
+    shared::ConstParSparseMatView( zero.get() ).mult( coordinate_direction, scalar_action );
     EXPECT_EQ( norm( scalar_action ), 0.0 );
 
     const ForwardMatrixReader read_forward;
@@ -552,8 +553,8 @@ TEST_P( MfemMatrixAssemblyTest, assembles_rectangular_matrices_in_both_orientati
     for ( int dof = 0; dof < coordinate_direction.Size(); ++dof ) {
       coordinate_direction[dof] = 1.0 + 0.1 * dof;
     }
-    expected_forward->Mult( coordinate_direction, expected_scalar );
-    actual_forward->Mult( coordinate_direction, scalar_action );
+    shared::ConstParSparseMatView( expected_forward.get() ).mult( coordinate_direction, expected_scalar );
+    shared::ConstParSparseMatView( actual_forward.get() ).mult( coordinate_direction, scalar_action );
     scalar_action -= expected_scalar;
     EXPECT_LT( norm( scalar_action ), assembly_tolerance );
     mfem::Vector scalar_direction( actual_reverse->Width() ), actual_coordinate_action( actual_reverse->Height() ),
@@ -561,8 +562,8 @@ TEST_P( MfemMatrixAssemblyTest, assembles_rectangular_matrices_in_both_orientati
     for ( int dof = 0; dof < scalar_direction.Size(); ++dof ) {
       scalar_direction[dof] = 1.0 + 0.2 * dof;
     }
-    expected_reverse->Mult( scalar_direction, expected_coordinate_action );
-    actual_reverse->Mult( scalar_direction, actual_coordinate_action );
+    shared::ConstParSparseMatView( expected_reverse.get() ).mult( scalar_direction, expected_coordinate_action );
+    shared::ConstParSparseMatView( actual_reverse.get() ).mult( scalar_direction, actual_coordinate_action );
     EXPECT_GT( norm( expected_coordinate_action ), 0.0 );
     actual_coordinate_action -= expected_coordinate_action;
     EXPECT_LT( norm( actual_coordinate_action ), assembly_tolerance );
@@ -620,11 +621,14 @@ TEST_P( MfemMatrixAssemblyTest, composes_residual_and_jacobian_assembly_views )
     mfem::Vector direction( coordinate_space_->GetTrueVSize() ), expected_action( coordinate_space_->GetTrueVSize() ),
         action( coordinate_space_->GetTrueVSize() );
     direction = 1.0;
-    reference_jacobian_assembler.assemble()->Mult( direction, expected_action );
-    composed_jacobian_assembler.assemble()->Mult( direction, action );
+    auto reference_jacobian = reference_jacobian_assembler.assemble();
+    auto composed_jacobian = composed_jacobian_assembler.assemble();
+    shared::ConstParSparseMatView( reference_jacobian.get() ).mult( direction, expected_action );
+    shared::ConstParSparseMatView( composed_jacobian.get() ).mult( direction, action );
     action -= expected_action;
     EXPECT_LT( norm( action ), assembly_tolerance );
-    jacobian_only_assembler.assemble()->Mult( direction, action );
+    auto jacobian_only = jacobian_only_assembler.assemble();
+    shared::ConstParSparseMatView( jacobian_only.get() ).mult( direction, action );
     action -= expected_action;
     EXPECT_LT( norm( action ), assembly_tolerance );
   } );
@@ -662,8 +666,8 @@ TEST_P( MfemMatrixAssemblyTest, assembles_scalar_fields_and_gradients )
       auto value_difference = backend_fields[field].values.get();
       value_difference -= sequential_fields[field].values.get();
       EXPECT_LT( norm( value_difference ), assembly_tolerance );
-      sequential_fields[field].jacobian->Mult( direction, expected_action );
-      backend_fields[field].jacobian->Mult( direction, action );
+      shared::ConstParSparseMatView( sequential_fields[field].jacobian.get() ).mult( direction, expected_action );
+      shared::ConstParSparseMatView( backend_fields[field].jacobian.get() ).mult( direction, action );
       action -= expected_action;
       EXPECT_LT( norm( action ), assembly_tolerance );
     }

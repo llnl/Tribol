@@ -41,6 +41,8 @@ class MfemJacobianTest : public testing::Test {
 
 namespace {
 
+shared::MemorySpace HostMemorySpace() { return shared::MemorySpace::Host; }
+
 enum class FieldKind
 {
   Displacement,
@@ -107,8 +109,8 @@ shared::ParSparseMat AssembleSolverBlockJacobian( const JacobianTestContext& ctx
     for ( int i = 0; i < static_cast<int>( expected_inactive.size() ); ++i ) {
       inactive_tdofs[i] = expected_inactive[static_cast<size_t>( i )];
     }
-    return shared::ParSparseMat::diagonalMatrix( comm, dual_fes.GlobalTrueVSize(), dual_fes.GetTrueDofOffsets(), 1.0,
-                                                 inactive_tdofs, false );
+    return shared::ParSparseMat::diagonalMatrix( ctx.jac_data->memorySpace(), comm, dual_fes.GlobalTrueVSize(),
+                                                 dual_fes.GetTrueDofOffsets(), 1.0, inactive_tdofs, false );
   }
 
   const mfem::ParFiniteElementSpace* row_final_fes = ( row_block == SolverBlock::Primary )
@@ -167,7 +169,7 @@ void CompareHoToLorTransfers( const mfem::Operator& F, const mfem::HypreParMatri
 
   mfem::Vector y_tribol( lor_fes.GetVSize() );
   y_tribol = 0.0;
-  T_mat.Mult( x_ho, y_tribol );
+  shared::ConstParSparseMatView( T_mat ).mult( x_ho, y_tribol );
 
   mfem::Vector diff( y_mfem.Size() );
   diff = 0.0;
@@ -180,11 +182,12 @@ void CompareHoToLorTransfers( const mfem::Operator& F, const mfem::HypreParMatri
   EXPECT_LT( std::sqrt( global_norm2 ), 1e-10 );
 }
 
-tribol::RealT MaxAbsMatrixEntry( const shared::ParSparseMatView& mat )
+tribol::RealT MaxAbsMatrixEntry( const shared::ConstParSparseMatView& mat )
 {
   // Hypre stores diagonal and off-diagonal CSR blocks separately, so inspect both.
   tribol::RealT local_max = 0.0;
-  HYPRE_ParCSRMatrix csr = mat.get();
+  auto host_matrix = mat.cloneTo( HostMemorySpace() );
+  HYPRE_ParCSRMatrix csr = host_matrix.get();
   auto* parcsr = (hypre_ParCSRMatrix*)csr;
 
   auto* diag = hypre_ParCSRMatrixDiag( parcsr );
@@ -212,16 +215,12 @@ tribol::RealT LocalDiagonalEntry( const mfem::HypreParMatrix& mat, int local_row
 {
   // Helper to read the local diagonal entry (i,i) out of Hypre's diagonal CSR block. Used to validate the dual-dual
   // constraint identity block without needing a full matrix compare.
-  HYPRE_MemoryLocation old_loc;
-  HYPRE_GetMemoryLocation( &old_loc );
-  HYPRE_SetMemoryLocation( HYPRE_MEMORY_HOST );
-
-  auto& nc_mat = const_cast<mfem::HypreParMatrix&>( mat );
-  nc_mat.HostReadWrite();  // Ensure the underlying Hypre data are valid on host.
+  auto host_matrix = shared::ConstParSparseMatView( mat ).cloneTo( HostMemorySpace() );
+  auto& host_mat = host_matrix.get();
 
   tribol::RealT result = 0.0;
-  if ( local_row >= 0 && local_row < nc_mat.NumRows() ) {
-    HYPRE_ParCSRMatrix csr = nc_mat;
+  if ( local_row >= 0 && local_row < host_mat.NumRows() ) {
+    HYPRE_ParCSRMatrix csr = host_mat;
     auto* parcsr = (hypre_ParCSRMatrix*)csr;
     auto* diag = hypre_ParCSRMatrixDiag( parcsr );
     auto* I = hypre_CSRMatrixI( diag );
@@ -238,7 +237,6 @@ tribol::RealT LocalDiagonalEntry( const mfem::HypreParMatrix& mat, int local_row
     }
   }
 
-  HYPRE_SetMemoryLocation( old_loc );
   return result;
 }
 
@@ -299,6 +297,16 @@ JacobianTestContext CreateJacobianTestContext( mfem::ParMesh& mesh, mfem::ParGri
   }
 
   jac_data->UpdateJacobianXfer();
+  const auto expected_memory_space = shared::hypreMemorySpaceForExecution( mesh_data->GetExecutionMode() );
+  EXPECT_EQ( jac_data->memorySpace(), expected_memory_space );
+  for ( const auto& transfer : jac_data->ParentPath().ops ) {
+    EXPECT_EQ( transfer.memorySpace(), expected_memory_space );
+    EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( transfer.get() ), expected_memory_space );
+  }
+  for ( const auto& transfer : jac_data->SubmeshPath().ops ) {
+    EXPECT_EQ( transfer.memorySpace(), expected_memory_space );
+    EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( transfer.get() ), expected_memory_space );
+  }
   return { cs, mesh_data, submesh_data, jac_data };
 }
 
@@ -589,10 +597,10 @@ void ExpectParMatricesNear( const mfem::HypreParMatrix& actual, const shared::Pa
 {
   // Compare two parallel sparse matrices by subtracting and checking the maximum absolute entry.
   // This avoids relying on Hypre internal equality checks and keeps the failure signal simple.
-  shared::ParSparseMatView lhs( const_cast<mfem::HypreParMatrix*>( &actual ) );
-  shared::ParSparseMatView rhs( const_cast<mfem::HypreParMatrix*>( &expected.get() ) );
+  shared::ConstParSparseMatView lhs( actual );
+  shared::ConstParSparseMatView rhs( expected.get() );
   auto diff = lhs - rhs;
-  EXPECT_LT( MaxAbsMatrixEntry( shared::ParSparseMatView( &diff.get() ) ), tol );
+  EXPECT_LT( MaxAbsMatrixEntry( shared::ParSparseMatView( diff.get() ) ), tol );
 }
 
 }  // namespace
@@ -650,11 +658,14 @@ TEST_F( MfemJacobianTest, lor_or_submesh_jacobian_and_solver_composition_smoke )
       ASSERT_NE( col_redecomp_fes, nullptr );
 
       redecomp::MatrixTransfer transfer( *row_surface_fes, *col_surface_fes, *row_redecomp_fes, *col_redecomp_fes );
-      tribol::RedecompJacobianAssembler redecomp_to_surface( transfer, contributions );
+      tribol::RedecompJacobianAssembler redecomp_to_surface( transfer, contributions, jac_data->memorySpace() );
       auto surface_jacobian = redecomp_to_surface.Assemble();
 
       auto ParJ = jac_data->GetMfemJacobian( mesh_data->GetParentCoords().ParFESpace(),
                                              mesh_data->GetParentCoords().ParFESpace(), contributions );
+      EXPECT_EQ( surface_jacobian.memorySpace(), jac_data->memorySpace() );
+      EXPECT_EQ( ParJ.memorySpace(), jac_data->memorySpace() );
+      EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( ParJ.get() ), jac_data->memorySpace() );
 
       int local_pairs = 0;
       for ( const auto& contrib : contributions ) {
@@ -804,8 +815,8 @@ TEST_F( MfemJacobianTest, jacobian_primary_primary_aggregates_mortar_and_nonmort
         EXPECT_GT( combined->NNZ(), 0 );
       }
 
-      auto diff = shared::ParSparseMatView( &combined.get() ) - shared::ParSparseMatView( &expected.get() );
-      EXPECT_LT( MaxAbsMatrixEntry( shared::ParSparseMatView( &diff.get() ) ), 1e-12 );
+      auto diff = shared::ParSparseMatView( combined.get() ) - shared::ParSparseMatView( expected.get() );
+      EXPECT_LT( MaxAbsMatrixEntry( shared::ParSparseMatView( diff.get() ) ), 1e-12 );
     } );
   }
 }
