@@ -38,6 +38,19 @@ constexpr int one_point_polynomial_order = EdgeQuadratureRuleGenerator<1>::polyn
 constexpr int two_point_polynomial_order = EdgeQuadratureRuleGenerator<2>::polynomial_order;
 constexpr int three_point_polynomial_order = EdgeQuadratureRuleGenerator<3>::polynomial_order;
 
+/**
+ * @brief Compute elementwise reciprocals using MFEM's configured execution backend.
+ * @param values Input values.
+ * @param reciprocals Output reciprocals with the same size as values.
+ */
+void setVectorReciprocals( const mfem::Vector& values, mfem::Vector& reciprocals )
+{
+  const auto* input_values = values.Read();
+  auto* output_values = reciprocals.Write();
+  mfem::forall( reciprocals.Size(),
+                [=] MFEM_HOST_DEVICE( int entry ) { output_values[entry] = 1.0 / input_values[entry]; } );
+}
+
 #ifdef TRIBOL_USE_ENZYME
 /**
  * @brief Check whether a factory result contains the requested Common Plane Gauss rule.
@@ -1633,9 +1646,7 @@ TEST( MfemCommonPlaneTimestepTest, computes_cfl_with_consistent_mass )
   mfem::Vector lumped_mass_true( coord_space.GetTrueVSize() );
   consistent_mass->Mult( ones, lumped_mass_true );
   mfem::Vector lumped_inv_mass_true( coord_space.GetTrueVSize() );
-  for ( int i = 0; i < lumped_inv_mass_true.Size(); ++i ) {
-    lumped_inv_mass_true[i] = 1.0 / lumped_mass_true[i];
-  }
+  setVectorReciprocals( lumped_mass_true, lumped_inv_mass_true );
   mfem::ParGridFunction lumped_inv_mass( &coord_space );
   lumped_inv_mass.SetFromTrueDofs( lumped_inv_mass_true );
 

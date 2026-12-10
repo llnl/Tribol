@@ -75,7 +75,7 @@ struct PairedQuadraturePoint {
  * @return Paired locations and their integration-surface normal.
  */
 template <typename Geometry1, typename Geometry2, typename Rule>
-TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE PairedQuadraturePoint<Geometry1, Geometry2> readPairedQuadraturePoint(
+TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE inline PairedQuadraturePoint<Geometry1, Geometry2> readPairedQuadraturePoint(
     const Geometry1& geometry1, const Geometry2& geometry2, const Rule& rule, IndexT point_index )
 {
   static_assert( Rule::spatial_dim == Geometry1::spatial_dim );
@@ -95,7 +95,7 @@ TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE PairedQuadraturePoint<Geometry1, Geometr
  * @return Values in basis-index order.
  */
 template <FiniteElementBasis Basis>
-TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE MdArray<RealT, Basis::size_basis> evaluateQuadraturePointBasis(
+TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE inline MdArray<RealT, Basis::size_basis> evaluateQuadraturePointBasis(
     MdSpan<const RealT, Basis::parametric_dim> parametric_coords )
 {
   MdArray<RealT, Basis::size_basis> basis_values{};

@@ -123,6 +123,8 @@ ParVector::ParVector( MemorySpace memory_space, std::unique_ptr<mfem::HypreParVe
 ParVector::ParVector( MemorySpace memory_space, const mfem::HypreParVector& vec )
     : ParVectorView( nullptr, memory_space )
 {
+  const auto source_memory_space = ConstParVectorView::memorySpaceOf( vec );
+  detail::HypreMemory::ScopedActivation source_memory( source_memory_space );
   vec.HypreRead();
   ConstParVectorView source( vec );
   *this = source.cloneTo( memory_space );

@@ -19,6 +19,7 @@
 
 #include "tribol/common/ExecModel.hpp"
 #include "tribol/interface/tribol.hpp"
+#include "tribol/mesh/CouplingScheme.hpp"
 
 namespace tribol {
 
@@ -209,6 +210,9 @@ RealT runExample( int num_elems_1d )
   constexpr RealT t = 1.0;
   RealT dt = 1.0;
   update( cycle, t, dt );
+
+  auto& coupling_scheme = CouplingSchemeManager::getInstance().at( cs_id );
+  EXPECT_EQ( coupling_scheme.getInterfacePairs().size(), num_contact_elems );
 
   RealT tot_force = top_force.Norml1() + bottom_force.Norml1();
   std::cout << "Total |force|: " << tot_force << std::endl;
