@@ -10,9 +10,13 @@
  * Tests cover formulation selection and rebuilding, residual and Jacobian modes, quadrature and penalty settings,
  * quadratic 2D meshes evaluated without low-order refinement (and restoring LOR when disabled), and MPI ranks without
  * contact elements. Timestep tests compare bounds on parent true DOFs for the formulation and legacy penalty force
- * laws, including LOR transfer and legacy damping. Pair-level quadrature and derivatives are tested separately.
+ * laws, including LOR transfer and legacy damping. Element-penalty cases check reference thickness, modulus sampling
+ * across subdivision modes, and agreement with the legacy response. Pair-level quadrature and derivatives are tested
+ * separately.
  */
+#include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include "gtest/gtest.h"
 #include "SlicErrorTest.hpp"
@@ -617,7 +621,7 @@ TEST_P( MfemCommonPlaneTest, uses_configured_pressure_rule_for_interpenetrating_
   }
 }
 
-// Residual Jacobians on parent-mesh displacement true DOFs differentiate through pair maps and MPI transfers.
+// Element-penalty Jacobians differentiate through pair maps and MPI transfers while holding reference thickness fixed.
 TEST_P( MfemCommonPlaneTest, assembled_jacobian_matches_finite_difference )
 {
   constexpr int spatial_dim = 2;
@@ -629,6 +633,10 @@ TEST_P( MfemCommonPlaneTest, assembled_jacobian_matches_finite_difference )
       ( *coordinates_ )[coordinate_space_->DofToVDof( node, 0 )] += 0.13;
     }
   }
+  mfem::ParGridFunction reference_coordinates( *coordinates_ );
+  registerMfemReferenceCoords( coupling_scheme_id, reference_coordinates );
+  mfem::FunctionCoefficient modulus( []( const mfem::Vector& x ) { return 4.0 + x[0]; } );
+  setMfemKinematicElementPenalty( coupling_scheme_id, modulus );
   enableCommonPlaneFormulation();
   redecomposeAndUpdate();
   auto assembled_jacobian = getMfemDfDx( coupling_scheme_id );
@@ -772,6 +780,61 @@ TEST_P( MfemCommonPlaneTest, rejected_switch_keeps_active_formulation )
   EXPECT_LT( parallelL2Norm( restored_residual_difference ), residual_tolerance );
 }
 
+// Nonmatching boundaries with varying modulus exercise element IDs on both sides. A reference mesh twice as tall as
+// the current mesh distinguishes reference thickness from thickness calculated when setting the penalty.
+TEST_P( MfemCommonPlaneTest, matches_legacy_element_penalty_and_refreshes_reference_thickness )
+{
+  mfem::FunctionCoefficient modulus( []( const mfem::Vector& x ) { return 4.0 + 3.0 * x[0]; } );
+  setMfemKinematicElementPenalty( coupling_scheme_id, modulus );
+  EXPECT_SLIC_ERROR( setMfemUseCommonPlaneFormulation( coupling_scheme_id, true, false ) );
+  EXPECT_FALSE( couplingScheme().getParameters().use_common_plane_formulation );
+
+  constexpr RealT reference_height_scale = 2.0;
+  mfem::ParGridFunction reference_coords( *coordinates_ );
+  mfem::ParGridFunction replacement_coords( *coordinates_ );
+  for ( int node = 0; node < coordinate_space_->GetNDofs(); ++node ) {
+    const auto y = coordinate_space_->DofToVDof( node, 1 );
+    reference_coords[y] *= reference_height_scale;
+    replacement_coords[y] = reference_height_scale * reference_coords[y];
+  }
+  registerMfemReferenceCoords( coupling_scheme_id, reference_coords );
+  enableCommonPlaneFormulation( false );
+  constexpr RealT lower_scale = 2.0;
+  constexpr RealT upper_scale = 3.0;
+  setMfemKinematicPenaltyScale( coupling_scheme_id, lower_scale, upper_scale );
+  EXPECT_SLIC_ERROR( setMfemKinematicPenaltyScale( coupling_scheme_id, 0.0, upper_scale ) );
+  redecomposeAndUpdate();
+  const auto reference_residual = getMfemContactResidual( coupling_scheme_id );
+  ASSERT_GT( parallelL2Norm( reference_residual ), 0.0 );
+  const auto lower_thickness = couplingScheme().getMesh1().getView().getElementData().m_thickness;
+  for ( IndexT i = 0; i < lower_thickness.size(); ++i ) {
+    EXPECT_DOUBLE_EQ( lower_thickness[i], reference_height_scale );
+  }
+
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, false );
+  redecomposeAndUpdate();
+  mfem::Vector local_force( coordinate_space_->GetVSize() );
+  getMfemResponse( coupling_scheme_id, local_force );
+  mfem::Vector true_force( coordinate_space_->GetTrueVSize() );
+  coordinate_space_->GetProlongationMatrix()->MultTranspose( local_force, true_force );
+  true_force += reference_residual;
+  constexpr RealT tolerance = 1.0e-11;
+  EXPECT_LT( parallelL2Norm( true_force ), tolerance );
+
+  enableCommonPlaneFormulation( false );
+  registerMfemReferenceCoords( coupling_scheme_id, replacement_coords );
+  redecomposeAndUpdate();
+  auto difference = getMfemContactResidual( coupling_scheme_id );
+  difference.Add( -1.0 / reference_height_scale, reference_residual );
+  EXPECT_LT( parallelL2Norm( difference ), tolerance );
+
+  mfem::ConstantCoefficient invalid_modulus( std::numeric_limits<RealT>::quiet_NaN() );
+  updateMfemMaterialModulus( coupling_scheme_id, invalid_modulus );
+  updateMfemParallelDecomposition( 1, true );
+  RealT dt = 1.0;
+  EXPECT_SLIC_ERROR( update( 0, 0.0, dt ) );
+}
+
 // Rejected configuration must leave the legacy selection and its resources intact.
 TEST_P( MfemCommonPlaneTest, rejects_unsupported_settings_before_selection )
 {
@@ -793,6 +856,8 @@ TEST_P( MfemCommonPlaneTest, rejects_unsupported_settings_before_selection )
   couplingScheme().getParameters().enforcement_location = EnforcementLocation::QuadraturePoint;
   auto& penalty = couplingScheme().getEnforcementOptions().penalty_options;
   penalty.kinematic_calculation = KINEMATIC_ELEMENT;
+  // Selecting the element mode without registering modulus and thickness must fail even with reference coordinates.
+  registerMfemReferenceCoords( coupling_scheme_id, *coordinates_ );
   check_selection_rejected();
   penalty.kinematic_calculation = KINEMATIC_CONSTANT;
   penalty.rate_calc_set = true;
@@ -1345,6 +1410,97 @@ TEST( MfemCommonPlaneTimestepTest, takes_minimum_of_enabled_criteria )
 
 /** @brief Run the LOR CFL case on parent true DOFs on each execution mode. */
 class MfemCommonPlaneLorCflTest : public testing::TestWithParam<ExecutionMode> {};
+
+// The two LOR centroids and the single quadratic centroid sample different moduli. Both sampled fields must survive
+// destruction of the coefficient, and the quadratic sample must determine the pair spring-mass timestep.
+TEST_P( MfemCommonPlaneLorCflTest, retains_element_modulus_across_subdivision )
+{
+  constexpr IndexT scheme_id = 0;
+  constexpr RealT penetration = 0.02;
+  constexpr RealT inverse_mass_value = 0.25;
+  constexpr RealT stability_factor = 2.0;
+  constexpr RealT lower_scale = 2.0;
+  constexpr RealT upper_scale = 3.0;
+  constexpr int quadratic_order = 2;
+  constexpr int spatial_dim = 2;
+  auto serial_mesh = makeFlatTimestepContactPatch( penetration );
+  mfem::ParMesh parent_mesh( MPI_COMM_WORLD, serial_mesh );
+  parent_mesh.SetCurvature( quadratic_order );
+  mfem::H1_FECollection collection( quadratic_order, spatial_dim );
+  mfem::ParFiniteElementSpace space( &parent_mesh, &collection, spatial_dim, mfem::Ordering::byNODES );
+  mfem::ParGridFunction coords( &space );
+  parent_mesh.GetNodes( coords );
+  const mfem::ParGridFunction reference_coords( coords );
+  mfem::ParGridFunction inverse_mass( &space );
+  inverse_mass = inverse_mass_value;
+
+  registerMfemCouplingScheme( scheme_id, 0, 1, parent_mesh, coords, { 1 }, { 2 }, SURFACE_TO_SURFACE, NO_CASE,
+                              COMMON_PLANE, FRICTIONLESS, PENALTY, BINNING_GRID, GetParam() );
+  registerMfemReferenceCoords( scheme_id, reference_coords );
+  {
+    mfem::FunctionCoefficient modulus( []( const mfem::Vector& x ) { return 4.0 + 2.0 * x[0]; } );
+    setMfemKinematicElementPenalty( scheme_id, modulus );
+  }
+  setMfemUseCommonPlaneFormulation( scheme_id, true, false );
+  setMfemKinematicPenaltyScale( scheme_id, lower_scale, upper_scale );
+  const auto& scheme = CouplingSchemeManager::getInstance().at( scheme_id );
+  auto& mesh_data = *scheme.getMfemMeshData();
+  RealT dt = 10.0;
+  const auto update_contact = [&]() {
+    updateMfemParallelDecomposition( 1, true );
+    dt = 10.0;
+    ASSERT_EQ( update( 0, 0.0, dt ), 0 );
+  };
+  const auto check_modulus_samples = [&]( std::initializer_list<RealT> expected ) {
+    for ( const auto* mesh : { &scheme.getMesh1(), &scheme.getMesh2() } ) {
+      const auto samples = mesh->getElementData().m_mat_mod;
+      ArrayT<RealT, 1, MemorySpace::Host> host_samples( samples );
+      int count = static_cast<int>( host_samples.size() );
+      MPI_Allreduce( MPI_IN_PLACE, &count, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
+      EXPECT_EQ( count, expected.size() );
+      if ( !host_samples.empty() ) {
+        ASSERT_EQ( host_samples.size(), expected.size() );
+        std::sort( host_samples.begin(), host_samples.end() );
+        auto sample = host_samples.begin();
+        for ( RealT value : expected ) {
+          EXPECT_NEAR( *sample++, value, 1.0e-12 );
+        }
+      }
+    }
+  };
+
+  update_contact();
+  check_modulus_samples( { 4.5, 5.5 } );
+  enableQuadratureSubdivision( scheme_id, true );
+  registerMfemInverseMass( scheme_id, inverse_mass );
+  enableTimestepVote( scheme_id, true );
+  setTimestepCriteria( scheme_id, pair_cfl_only );
+  setExplicitIntegratorStabilityFactor( scheme_id, stability_factor );
+  update_contact();
+  constexpr RealT quadratic_modulus = 5.0;
+  check_modulus_samples( { quadratic_modulus } );
+  // Each side has thickness 1 + penetration/2, unit overlap, and three equal nodal masses.
+  constexpr RealT thickness = 1.0 + 0.5 * penetration;
+  constexpr RealT stiffness = quadratic_modulus / ( thickness * ( 1.0 / lower_scale + 1.0 / upper_scale ) );
+  constexpr RealT inverse_pair_mass = 2.0 * inverse_mass_value / 3.0;
+  EXPECT_NEAR( dt, stability_factor / std::sqrt( stiffness * inverse_pair_mass ), 1.0e-10 );
+
+  enableTimestepVote( scheme_id, false );
+  enableQuadratureSubdivision( scheme_id, false );
+  update_contact();
+  check_modulus_samples( { 4.5, 5.5 } );
+
+  constexpr int new_lor_factor = 3;
+  setMfemLORFactor( scheme_id, new_lor_factor );
+  EXPECT_FALSE( mesh_data.HasMaterialModulus() );
+  {
+    mfem::ConstantCoefficient modulus( quadratic_modulus );
+    updateMfemMaterialModulus( scheme_id, modulus );
+  }
+  update_contact();
+  check_modulus_samples( { quadratic_modulus, quadratic_modulus, quadratic_modulus } );
+  finalize();
+}
 
 // Eight LOR elements per quadratic edge expose the difference between the LOR and parent CFL bounds. Unequal masses
 // exercise local and remote columns of the parent penalty matrix when the two bodies are on different MPI ranks.

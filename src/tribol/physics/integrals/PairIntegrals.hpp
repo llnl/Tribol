@@ -187,6 +187,8 @@ class PairTractionIntegral {
  public:
   using Geometry1 = typename RuleGenerator::Geometry1;  ///< First element geometry.
   using Geometry2 = typename RuleGenerator::Geometry2;  ///< Second element geometry.
+  using Geometry1Basis = Basis1;                        ///< Residual basis on geometry1.
+  using Geometry2Basis = Basis2;                        ///< Residual basis on geometry2.
   using Coords1 = typename Geometry1::Coords;           ///< Geometry1 coordinate view.
   using Coords2 = typename Geometry2::Coords;           ///< Geometry2 coordinate view.
   /**

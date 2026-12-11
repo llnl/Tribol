@@ -8,6 +8,9 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
 ## [Unreleased] - Release date YYYY-MM-DD
 
 ### Added
+- Added element penalty to 2D MFEM Common Plane formulations. It uses thickness from registered reference coordinates
+  and holds that thickness fixed when calculating the coordinate Jacobian. Quadratic contact keeps separate modulus
+  samples for the boundary submesh and LOR mesh so subdivision can be toggled after registration.
 - Added explicit penalty CFL timestep votes for legacy `COMMON_PLANE` and `CommonPlaneFormulation`. The nodal penalty
   criterion is enabled by default when voting is enabled. The pair spring-mass estimate is optional.
   Added `TimestepCriteria`, `setTimestepCriteria()`,
@@ -31,6 +34,8 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
   elements.
 
 ### Fixed
+- Common Plane calculates element penalties as springs in series using the measured thicknesses. The calculation
+  accepts positive finite thickness without adding a length offset.
 
 ### Changed
 - **Breaking changes to Common Plane timestep voting**:

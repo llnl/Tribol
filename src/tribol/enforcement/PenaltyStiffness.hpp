@@ -24,7 +24,10 @@ namespace detail {
  * @param stiffness Mesh or effective stiffness.
  * @return True for a positive, finite stiffness.
  */
-inline bool isValidPenaltyStiffness( RealT stiffness ) { return std::isfinite( stiffness ) && stiffness > 0.0; }
+TRIBOL_HOST_DEVICE inline bool isValidPenaltyStiffness( RealT stiffness )
+{
+  return std::isfinite( stiffness ) && stiffness > 0.0;
+}
 
 /**
  * @brief Check a mesh or effective penalty before constructing a formulation.

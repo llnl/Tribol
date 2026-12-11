@@ -34,6 +34,7 @@ set(tribol_headers
     common/Parameters.hpp
     common/Reductions.hpp
 
+    enforcement/PairPenalty.hpp
     enforcement/PenaltyEnergy.hpp
     enforcement/PenaltyStiffness.hpp
 

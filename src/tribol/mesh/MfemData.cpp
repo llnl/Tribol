@@ -925,9 +925,10 @@ bool MfemMeshData::UpdateMfemMeshData( RealT binning_proximity_scale, int n_rank
     TRIBOL_MARK_END( "Copy element thickness to Redecomp mesh" );
   }
 
-  if ( material_modulus_ && ( rebuilt || modulus_changed_ ) ) {
+  if ( HasMaterialModulus() && ( rebuilt || modulus_changed_ ) ) {
     TRIBOL_MARK_BEGIN( "Copy material modulus to Redecomp mesh" );
-    redecomp_modulus_ = transferElementField( *material_modulus_ );
+    const auto& modulus = GetLORMesh() ? *lor_material_modulus_ : *submesh_material_modulus_;
+    redecomp_modulus_ = transferElementField( modulus );
     modulus_changed_ = false;
     TRIBOL_MARK_END( "Copy material modulus to Redecomp mesh" );
   }
@@ -1015,7 +1016,8 @@ void MfemMeshData::ClearAllPenaltyData()
   elem_thickness_.reset( nullptr );
   redecomp_thickness_.reset();
   thickness_changed_ = false;
-  material_modulus_.reset( nullptr );
+  submesh_material_modulus_.reset();
+  lor_material_modulus_.reset();
   redecomp_modulus_.reset();
   modulus_changed_ = false;
 }
@@ -1051,14 +1053,17 @@ void MfemMeshData::SetLORFactor( int lor_factor )
   }
   clearRedecompData();
   // Modulus is sampled on the mesh used during registration. A different LOR mesh requires resampling.
-  material_modulus_.reset();
+  lor_material_modulus_.reset();
   submesh_lor_xfer_.reset();
   lor_factor_ = lor_factor;
   // Refine the boundary submesh uniformly to create the linear surface elements used by Redecomp.
-  lor_mesh_ = std::make_unique<mfem::ParMesh>(
-      mfem::ParMesh::MakeRefined( submesh_, lor_factor, mfem::BasisType::ClosedUniform ) );
-  lor_mesh_->EnsureNodes();
-  const bool can_reuse_transfer = cached_lor_transfer_mat_ && cached_lor_factor_ == lor_factor;
+  lor_mesh_ = makeLORMesh( lor_factor );
+  buildLORTransfer();
+}
+
+void MfemMeshData::buildLORTransfer()
+{
+  const bool can_reuse_transfer = cached_lor_transfer_mat_ && cached_lor_factor_ == lor_factor_;
   submesh_lor_xfer_ = std::make_unique<SubmeshLORTransfer>( *submesh_xfer_gridfn_.ParFESpace(), *lor_mesh_, use_device_,
                                                             retains_lor_jacobian_transfer_ && !can_reuse_transfer );
   if ( can_reuse_transfer ) {
@@ -1067,6 +1072,14 @@ void MfemMeshData::SetLORFactor( int lor_factor )
     cached_lor_transfer_mat_.reset();
   }
   cached_lor_factor_ = 0;
+}
+
+std::unique_ptr<mfem::ParMesh> MfemMeshData::makeLORMesh( int lor_factor )
+{
+  auto mesh = std::make_unique<mfem::ParMesh>(
+      mfem::ParMesh::MakeRefined( submesh_, lor_factor, mfem::BasisType::ClosedUniform ) );
+  mesh->EnsureNodes();
+  return mesh;
 }
 
 void MfemMeshData::clearRedecompData()
@@ -1097,8 +1110,11 @@ void MfemMeshData::SetLORFieldTransferEnabled( bool enabled )
   clearRedecompData();
   transfers_fields_through_lor_ = enabled;
   if ( !enabled ) {
-    if ( lor_mesh_ ) {
-      material_modulus_.reset();
+    if ( lor_material_modulus_ ) {
+      // The modulus quadrature space refers to the LOR mesh. Keep that mesh and its transfer available for reuse.
+      inactive_lor_mesh_ = std::move( lor_mesh_ );
+      inactive_submesh_lor_xfer_ = std::move( submesh_lor_xfer_ );
+      return;
     }
     if ( submesh_lor_xfer_ && submesh_lor_xfer_->transfer_mat_ ) {
       cached_lor_transfer_mat_ = std::move( submesh_lor_xfer_->transfer_mat_ );
@@ -1111,6 +1127,16 @@ void MfemMeshData::SetLORFieldTransferEnabled( bool enabled )
 
   const int coordinate_order = coords_.GetParentGridFn().FESpace()->FEColl()->GetOrder();
   if ( coordinate_order <= 1 ) {
+    return;
+  }
+  if ( inactive_lor_mesh_ ) {
+    lor_mesh_ = std::move( inactive_lor_mesh_ );
+    submesh_lor_xfer_ = std::move( inactive_submesh_lor_xfer_ );
+    if ( !submesh_lor_xfer_ ) {
+      buildLORTransfer();
+    } else if ( retains_lor_jacobian_transfer_ && !submesh_lor_xfer_->GetTransferMatrix() ) {
+      assembleLORJacobianTransferOnRefinedMesh();
+    }
     return;
   }
   const int restored_lor_factor = lor_factor_ > 1 ? lor_factor_ : coordinate_order;
@@ -1126,13 +1152,17 @@ void MfemMeshData::EnableLORJacobianTransfer()
   if ( update_data_ ) {
     // A decomposition replaces the refined mesh coordinates with projected current coordinates. Build the matrix on
     // a temporary freshly refined mesh so switching from force-only evaluation does not invalidate decomposition data.
-    auto pristine_lor_mesh = mfem::ParMesh::MakeRefined( submesh_, lor_factor_, mfem::BasisType::ClosedUniform );
-    pristine_lor_mesh.EnsureNodes();
-    SubmeshLORTransfer pristine_xfer( *submesh_xfer_gridfn_.ParFESpace(), pristine_lor_mesh, use_device_, true );
-    submesh_lor_xfer_->transfer_mat_ = std::move( pristine_xfer.transfer_mat_ );
+    assembleLORJacobianTransferOnRefinedMesh();
     return;
   }
   submesh_lor_xfer_->AssembleJacobianTransfer();
+}
+
+void MfemMeshData::assembleLORJacobianTransferOnRefinedMesh()
+{
+  auto refined_mesh = makeLORMesh( lor_factor_ );
+  SubmeshLORTransfer refined_xfer( *submesh_xfer_gridfn_.ParFESpace(), *refined_mesh, use_device_, true );
+  submesh_lor_xfer_->transfer_mat_ = std::move( refined_xfer.transfer_mat_ );
 }
 
 void MfemMeshData::ComputeElementThicknesses()
@@ -1213,11 +1243,32 @@ void MfemMeshData::ComputeElementThicknesses()
 
 void MfemMeshData::SetMaterialModulus( mfem::Coefficient& modulus_field )
 {
-  material_modulus_ = std::make_unique<mfem::QuadratureFunction>(
-      new mfem::QuadratureSpace( GetLORMesh() ? GetLORMesh() : &submesh_, 0 ) );
-  material_modulus_->SetOwnsSpace( true );
-  // TODO: why isn't Project() const?
-  modulus_field.Project( *material_modulus_ );
+  const auto sample_modulus = [&]( mfem::ParMesh& mesh ) {
+    auto samples = std::make_unique<mfem::QuadratureFunction>( new mfem::QuadratureSpace( &mesh, 0 ) );
+    samples->SetOwnsSpace( true );
+    modulus_field.Project( *samples );
+    return samples;
+  };
+
+  const int coordinate_order = coords_.GetParentGridFn().FESpace()->FEColl()->GetOrder();
+  const bool supports_subdivision = coordinate_order == 2 && parent_mesh_.SpaceDimension() == 2;
+  auto* active_lor = GetLORMesh();
+  if ( supports_subdivision && !active_lor ) {
+    if ( !inactive_lor_mesh_ ) {
+      lor_factor_ = lor_factor_ > 1 ? lor_factor_ : coordinate_order;
+      inactive_lor_mesh_ = makeLORMesh( lor_factor_ );
+    } else if ( inactive_submesh_lor_xfer_ ) {
+      auto& submesh_coords = static_cast<mfem::ParGridFunction&>( *submesh_.GetNodes() );
+      auto& lor_coords = static_cast<mfem::ParGridFunction&>( *inactive_lor_mesh_->GetNodes() );
+      inactive_submesh_lor_xfer_->SubmeshToLOR( submesh_coords, lor_coords );
+    }
+  }
+  // Quadratic contact can use either mesh. Sample both while the caller's coefficient is available.
+  auto* sampling_lor = active_lor ? active_lor : inactive_lor_mesh_.get();
+  auto lor_samples = sampling_lor ? sample_modulus( *sampling_lor ) : nullptr;
+  auto submesh_samples = !active_lor || supports_subdivision ? sample_modulus( submesh_ ) : nullptr;
+  lor_material_modulus_ = std::move( lor_samples );
+  submesh_material_modulus_ = std::move( submesh_samples );
   modulus_changed_ = true;
 }
 

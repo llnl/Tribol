@@ -14,6 +14,8 @@
 #ifndef SRC_TRIBOL_ASSEMBLY_EVALUATEPAIRS_HPP_
 #define SRC_TRIBOL_ASSEMBLY_EVALUATEPAIRS_HPP_
 
+#include <utility>
+
 #include "tribol/assembly/EnzymePairDerivative.hpp"
 #include "tribol/assembly/PairBuffers.hpp"
 #include "tribol/assembly/PairFunctionData.hpp"
@@ -31,22 +33,23 @@ namespace tribol {
  * evaluations store zero values; callers must check quadrature before assembly.
  * For example, Common Plane explicit contact could obtain a PairValueBuffer from evaluatePairValues(), check its
  * quadratureMetadata(), and assemble its active values as a nodal residual.
- * @tparam PairFunction Function evaluating two rank-two node-by-spatial-dimension coordinate views.
  * @tparam Exec Concrete execution mode for pair evaluation.
+ * @tparam Factory Supplies a pair function evaluating two rank-two node-by-spatial-dimension coordinate views.
  * @param pairs Supplied element pairs in execution-accessible memory.
  * @param mesh1 Current first mesh.
  * @param mesh2 Current second mesh.
- * @param pair_function Fixed pair configuration.
+ * @param make_pair_function Device-callable factory supplying a configured function for each pair index.
  * @return Owned values and quadrature results in pairs.getAllocatorID(), with one slot per pair.
  * Empty input returns zero slots. Evaluation finishes before returning; the arrays remain valid after pairs and
  * the input meshes are destroyed. Quadrature failures are recorded for the caller to check.
  */
-template <ExecutionMode Exec, PairFunctionType PairFunction>
-  requires( PairFunction::Coords1::rank() == 2 && PairFunction::Coords2::rank() == 2 )
-PairValueBuffer<PairFunction::size_values> evaluatePairValues( const ArrayT<InterfacePair>& pairs,
-                                                               MeshData::Viewer mesh1, MeshData::Viewer mesh2,
-                                                               PairFunction pair_function )
+template <ExecutionMode Exec, PairFunctionFactory Factory>
+  requires( detail::FactoryPairFunction<Factory>::Coords1::rank() == 2 &&
+            detail::FactoryPairFunction<Factory>::Coords2::rank() == 2 )
+PairValueBuffer<detail::FactoryPairFunction<Factory>::size_values> evaluatePairValues(
+    const ArrayT<InterfacePair>& pairs, MeshData::Viewer mesh1, MeshData::Viewer mesh2, Factory make_pair_function )
 {
+  using PairFunction = detail::FactoryPairFunction<Factory>;
   PairValueBuffer<PairFunction::size_values> all_pair_values( pairs.size(), pairs.getAllocatorID() );
   const auto all_pair_values_view = all_pair_values.view();
   const auto pairs_view = pairs.view();
@@ -54,6 +57,7 @@ PairValueBuffer<PairFunction::size_values> evaluatePairValues( const ArrayT<Inte
     const auto pair = pairs_view[pair_index];
     const auto coords1 = mesh1.getFaceCoords<typename PairFunction::Coords1>( pair.element_id1_ );
     const auto coords2 = mesh2.getFaceCoords<typename PairFunction::Coords2>( pair.element_id2_ );
+    const auto& pair_function = make_pair_function( pair_index );
     const auto pair_values_struct = pair_function.evaluate( coords1.view(), coords2.view() );
     all_pair_values_view.quadrature_metadata[pair_index] = pair_values_struct.quadrature_metadata;
     const bool active = pair_values_struct.quadrature_metadata.status == QuadratureStatus::Success &&
@@ -64,6 +68,26 @@ PairValueBuffer<PairFunction::size_values> evaluatePairValues( const ArrayT<Inte
     }
   } );
   return all_pair_values;
+}
+
+/**
+ * @brief Evaluate the same pair function on every pair.
+ * @tparam Exec Concrete execution mode for pair evaluation.
+ * @tparam PairFunction Function evaluating two rank-two node-by-spatial-dimension coordinate views.
+ * @param pairs Supplied element pairs in execution-accessible memory.
+ * @param mesh1 Current first mesh.
+ * @param mesh2 Current second mesh.
+ * @param pair_function Fixed pair function.
+ * @return Owned values and quadrature results in pair order.
+ */
+template <ExecutionMode Exec, PairFunctionType PairFunction>
+  requires( PairFunction::Coords1::rank() == 2 && PairFunction::Coords2::rank() == 2 )
+PairValueBuffer<PairFunction::size_values> evaluatePairValues( const ArrayT<InterfacePair>& pairs,
+                                                               MeshData::Viewer mesh1, MeshData::Viewer mesh2,
+                                                               PairFunction pair_function )
+{
+  return evaluatePairValues<Exec>( pairs, mesh1, mesh2,
+                                   detail::FixedPairFunctionFactory{ std::move( pair_function ) } );
 }
 
 #ifdef TRIBOL_USE_ENZYME
@@ -85,21 +109,26 @@ PairValueBuffer<PairFunction::size_values> evaluatePairValues( const ArrayT<Inte
  * After the check succeeds, the caller could assemble the values into a residual and the Jacobians into df_dx.
  * This kernel stores each pair's contribution separately, including when pairs share nodes.
  *
- * @tparam PairFunction Pair function whose evaluate() result supplies the fixed-size vector f(x) and quadrature state.
  * @tparam Exec Concrete execution mode for pair evaluation.
+ * @tparam Factory Supplies a pair function whose evaluate() result provides the fixed-size vector f(x) and quadrature
+ * state.
  * @param pairs Current pair list in execution-accessible memory.
  * @param mesh1 Current first mesh.
  * @param mesh2 Current second mesh.
- * @param pair_function Fixed pair-function configuration.
+ * @param make_pair_function Device-callable factory supplying a function before coordinate differentiation.
  * @return Owned values, Jacobians, and quadrature results in pairs.getAllocatorID(). Empty input
  * returns zero slots. Evaluation finishes before returning; the arrays remain valid after pairs and the input meshes
  * are destroyed. Quadrature failures are recorded for the caller to check.
  */
-template <ExecutionMode Exec, PairFunctionType PairFunction>
-  requires( PairFunction::Coords1::rank() == 2 && PairFunction::Coords2::rank() == 2 )
-PairValueJacobianBuffer<PairFunction::size_values, PairFunction::size_coords> evaluatePairValuesAndJacobians(
-    const ArrayT<InterfacePair>& pairs, MeshData::Viewer mesh1, MeshData::Viewer mesh2, PairFunction pair_function )
+template <ExecutionMode Exec, PairFunctionFactory Factory>
+  requires( detail::FactoryPairFunction<Factory>::Coords1::rank() == 2 &&
+            detail::FactoryPairFunction<Factory>::Coords2::rank() == 2 )
+PairValueJacobianBuffer<detail::FactoryPairFunction<Factory>::size_values,
+                        detail::FactoryPairFunction<Factory>::size_coords>
+evaluatePairValuesAndJacobians( const ArrayT<InterfacePair>& pairs, MeshData::Viewer mesh1, MeshData::Viewer mesh2,
+                                Factory make_pair_function )
 {
+  using PairFunction = detail::FactoryPairFunction<Factory>;
   PairValueJacobianBuffer<PairFunction::size_values, PairFunction::size_coords> all_pair_values(
       pairs.size(), pairs.getAllocatorID() );
   const auto all_pair_values_view = all_pair_values.view();
@@ -108,6 +137,7 @@ PairValueJacobianBuffer<PairFunction::size_values, PairFunction::size_coords> ev
     const auto pair = pairs_view[pair_index];
     const auto coords1 = mesh1.getFaceCoords<typename PairFunction::Coords1>( pair.element_id1_ );
     const auto coords2 = mesh2.getFaceCoords<typename PairFunction::Coords2>( pair.element_id2_ );
+    const auto& pair_function = make_pair_function( pair_index );
     const auto pair_values_struct =
         EnzymePairDerivative<PairFunction>::valuesAndJacobian( coords1.view(), coords2.view(), pair_function );
     all_pair_values_view.quadrature_metadata[pair_index] = pair_values_struct.pair_value.quadrature_metadata;
@@ -121,6 +151,25 @@ PairValueJacobianBuffer<PairFunction::size_values, PairFunction::size_coords> ev
     }
   } );
   return all_pair_values;
+}
+
+/**
+ * @brief Evaluate values and coordinate Jacobians using the same function for every pair.
+ * @tparam Exec Concrete execution mode for pair evaluation.
+ * @tparam PairFunction Function evaluating two rank-two node-by-spatial-dimension coordinate views.
+ * @param pairs Supplied element pairs in execution-accessible memory.
+ * @param mesh1 Current first mesh.
+ * @param mesh2 Current second mesh.
+ * @param pair_function Fixed pair function.
+ * @return Owned values, Jacobians, and quadrature results in pair order.
+ */
+template <ExecutionMode Exec, PairFunctionType PairFunction>
+  requires( PairFunction::Coords1::rank() == 2 && PairFunction::Coords2::rank() == 2 )
+PairValueJacobianBuffer<PairFunction::size_values, PairFunction::size_coords> evaluatePairValuesAndJacobians(
+    const ArrayT<InterfacePair>& pairs, MeshData::Viewer mesh1, MeshData::Viewer mesh2, PairFunction pair_function )
+{
+  return evaluatePairValuesAndJacobians<Exec>( pairs, mesh1, mesh2,
+                                               detail::FixedPairFunctionFactory{ std::move( pair_function ) } );
 }
 
 /**

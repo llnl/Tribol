@@ -19,11 +19,11 @@
 #include "tribol/geom/SmoothedProjectedEdgeMapping.hpp"
 
 #include <utility>
-#include <cmath>
 #include "axom/slic/interface/slic.hpp"
 #include "axom/slic/interface/slic_macros.hpp"
 #include "tribol/geom/OffsetGap.hpp"
 #include "tribol/physics/CommonPlaneFormulation.hpp"
+#include "tribol/enforcement/PairPenalty.hpp"
 #include "tribol/enforcement/PenaltyStiffness.hpp"
 
 namespace tribol {
@@ -82,15 +82,15 @@ bool validateCommonPlaneFormulation( CouplingScheme& cs, bool compute_jacobian )
 #endif
 #ifdef BUILD_REDECOMP
   const auto& options = cs.getEnforcementOptions().penalty_options;
+  const bool element_penalty = options.kinematic_calc_set && options.kinematic_calculation == KINEMATIC_ELEMENT;
   if ( cs.getContactMethod() != COMMON_PLANE || !cs.hasMfemData() || cs.getContactModel() != FRICTIONLESS ||
        cs.getEnforcementMethod() != PENALTY ||
        cs.getParameters().enforcement_location != EnforcementLocation::QuadraturePoint ||
        cs.getContactCase() == TIED_NORMAL || cs.getContactCase() == TIED_FULL || !options.kinematic_calc_set ||
-       options.kinematic_calculation != KINEMATIC_CONSTANT || !options.constraint_type_set ||
+       ( options.kinematic_calculation != KINEMATIC_CONSTANT && !element_penalty ) || !options.constraint_type_set ||
        options.constraint_type != KINEMATIC ||
        ( options.rate_calc_set && options.rate_calculation != NO_RATE_PENALTY ) ) {
-    SLIC_ERROR_ROOT(
-        "Common Plane requires MFEM frictionless common-plane constant-penalty quadrature-point contact." );
+    SLIC_ERROR_ROOT( "Common Plane requires MFEM frictionless common-plane kinematic penalty at quadrature points." );
     return false;
   }
   const auto& data = *cs.getMfemMeshData();
@@ -104,15 +104,32 @@ bool validateCommonPlaneFormulation( CouplingScheme& cs, bool compute_jacobian )
         "coordinates." );
     return false;
   }
-  const auto* penalty1 = data.GetMesh1KinematicConstantPenalty();
-  const auto* penalty2 = data.GetMesh2KinematicConstantPenalty();
-  if ( !penalty1 || !penalty2 || !std::isfinite( *penalty1 ) || !std::isfinite( *penalty2 ) || *penalty1 <= 0.0 ||
-       *penalty2 <= 0.0 || cs.getParameters().residual_gap != 0.0 ||
+  if ( element_penalty ) {
+    if ( !data.HasReferenceCoords() ) {
+      SLIC_ERROR_ROOT( "Common Plane element penalty requires registerMfemReferenceCoords()." );
+      return false;
+    }
+    if ( !data.HasElemThickness() || !data.HasMaterialModulus() ) {
+      SLIC_ERROR_ROOT(
+          "Common Plane element penalty requires thickness and material modulus on the active mesh. "
+          "Call setMfemKinematicElementPenalty() to initialize them or updateMfemMaterialModulus() "
+          "after changing the LOR refinement factor." );
+      return false;
+    }
+  } else {
+    const auto* penalty1 = data.GetMesh1KinematicConstantPenalty();
+    const auto* penalty2 = data.GetMesh2KinematicConstantPenalty();
+    if ( !penalty1 || !penalty2 || !isValidPenaltyStiffness( *penalty1 ) || !isValidPenaltyStiffness( *penalty2 ) ) {
+      SLIC_ERROR_ROOT( "Common Plane requires positive finite mesh penalties." );
+      return false;
+    }
+  }
+  if ( cs.getParameters().residual_gap != 0.0 ||
        cs.getParameters().quadrature_order < minimum_supported_quadrature_order ||
        cs.getParameters().quadrature_order > maximum_supported_quadrature_order ||
        cs.getParameters().num_quadrature_subdivisions < min_num_quadrature_subdivisions ||
        cs.getParameters().num_quadrature_subdivisions > max_num_quadrature_subdivisions ) {
-    SLIC_ERROR_ROOT( "Common Plane requires positive finite mesh penalties, zero residual gap, quadrature order "
+    SLIC_ERROR_ROOT( "Common Plane requires zero residual gap, quadrature order "
                      << minimum_supported_quadrature_order << "-" << maximum_supported_quadrature_order
                      << ", and num_quadrature_subdivisions " << min_num_quadrature_subdivisions << "-"
                      << max_num_quadrature_subdivisions << "." );
@@ -146,14 +163,16 @@ PairListBuilder makePairListBuilder( CouplingScheme& cs )
  * @tparam Exec Concrete execution mode for search, evaluation, and assembly.
  * @tparam ResidualBasis Basis used to distribute traction to both element residuals.
  * @tparam PairRuleGenerator Configured quadrature generator for the selected geometry.
+ * @tparam PenaltyCalculation Configured calculation supplying pair stiffnesses.
  * @param cs Validated scheme owning MFEM transfer data and search settings.
  * @param rule_generator Quadrature generator retained by the formulation.
- * @param penalty Effective constant penalty stiffness.
+ * @param penalty Configured penalty calculation retained by the formulation.
  * @return Formulation configured for residual-only or residual-and-Jacobian output.
  */
-template <ExecutionMode Exec, typename ResidualBasis, typename PairRuleGenerator>
+template <ExecutionMode Exec, typename ResidualBasis, typename PairRuleGenerator, typename PenaltyCalculation>
 std::unique_ptr<ContactFormulation> createCommonPlaneForRuleGenerator( CouplingScheme* cs,
-                                                                       PairRuleGenerator rule_generator, RealT penalty )
+                                                                       PairRuleGenerator rule_generator,
+                                                                       PenaltyCalculation penalty )
 {
   auto pair_builder = makePairListBuilder<Exec>( *cs );
   std::optional<TimestepSettings> timestep_settings;
@@ -167,9 +186,9 @@ std::unique_ptr<ContactFormulation> createCommonPlaneForRuleGenerator( CouplingS
   }
   if ( cs->getParameters().common_plane_compute_jacobian ) {
 #ifdef TRIBOL_USE_ENZYME
-    return std::make_unique<
-        CommonPlaneFormulation<Exec, PairRuleGenerator, CommonPlaneGap, ResidualAndJacobian, ResidualBasis>>(
-        std::move( rule_generator ), penalty, CommonPlaneGap{},
+    return std::make_unique<CommonPlaneFormulation<Exec, PairRuleGenerator, CommonPlaneGap, ResidualAndJacobian,
+                                                   ResidualBasis, PenaltyCalculation>>(
+        std::move( rule_generator ), std::move( penalty ), CommonPlaneGap{},
         ResidualAndJacobian{ *cs->getMfemMeshData(), *cs->getMfemJacobianData() }, std::move( pair_builder ),
         timestep_settings, parent_cfl_data );
 #else
@@ -177,8 +196,9 @@ std::unique_ptr<ContactFormulation> createCommonPlaneForRuleGenerator( CouplingS
     return nullptr;
 #endif
   }
-  return std::make_unique<CommonPlaneFormulation<Exec, PairRuleGenerator, CommonPlaneGap, ResidualOnly, ResidualBasis>>(
-      std::move( rule_generator ), penalty, CommonPlaneGap{}, ResidualOnly{ *cs->getMfemMeshData() },
+  return std::make_unique<
+      CommonPlaneFormulation<Exec, PairRuleGenerator, CommonPlaneGap, ResidualOnly, ResidualBasis, PenaltyCalculation>>(
+      std::move( rule_generator ), std::move( penalty ), CommonPlaneGap{}, ResidualOnly{ *cs->getMfemMeshData() },
       std::move( pair_builder ), timestep_settings, parent_cfl_data );
 }
 
@@ -196,34 +216,38 @@ std::unique_ptr<ContactFormulation> createCommonPlane( CouplingScheme* cs )
     return nullptr;
   }
   const auto& data = *cs->getMfemMeshData();
+  const auto& parent_space = *data.GetParentCoords().ParFESpace();
+  const int coordinate_order = parent_space.FEColl()->GetOrder();
+  const bool uses_quadratic_subdivision = coordinate_order == 2 && cs->getParameters().use_quadrature_subdivision;
+  const auto make_formulation = [&]( auto penalty ) {
+    return createWithQuadratureRuleGenerator(
+        cs->getParameters().quadrature_order, CommonPlaneEdgeMapping{},
+        [&]( auto linear_rule_generator ) -> std::unique_ptr<ContactFormulation> {
+          if ( !uses_quadratic_subdivision ) {
+            return createCommonPlaneForRuleGenerator<Exec, BasisFunction<EDGE, LINEAR_LAGRANGE>>(
+                cs, std::move( linear_rule_generator ), penalty );
+          }
+          // Pair points on the quadratic edges themselves so each pair is separated along its stored common-plane
+          // normal; the traction along that normal then conserves angular momentum.
+          using SubdividedRuleGenerator =
+              SubdividedPairQuadratureRuleGenerator<QuadraticEdgeGeometry, decltype( linear_rule_generator ),
+                                                    max_num_quadrature_subdivisions,
+                                                    CommonPlaneQuadraticEdgeProjection>;
+          return createCommonPlaneForRuleGenerator<Exec, BasisFunction<EDGE, QUADRATIC_LAGRANGE>>(
+              cs,
+              SubdividedRuleGenerator{ cs->getParameters().num_quadrature_subdivisions,
+                                       std::move( linear_rule_generator ) },
+              penalty );
+        } );
+  };
+  if ( cs->getEnforcementOptions().penalty_options.kinematic_calculation == KINEMATIC_ELEMENT ) {
+    return make_formulation( SeriesElementPairPenalty{ parent_space.GetComm() } );
+  }
   const auto* scale1 = data.GetMesh1KinematicPenaltyScale();
   const auto* scale2 = data.GetMesh2KinematicPenaltyScale();
-  const RealT penalty1 =
-      detail::checkedPenaltyStiffness( *data.GetMesh1KinematicConstantPenalty() * ( scale1 ? *scale1 : 1.0 ) );
-  const RealT penalty2 =
-      detail::checkedPenaltyStiffness( *data.GetMesh2KinematicConstantPenalty() * ( scale2 ? *scale2 : 1.0 ) );
-  const RealT penalty =
-      detail::checkedPenaltyStiffness( SeriesPenaltyStiffness{}.computeEffectiveStiffness( penalty1, penalty2 ) );
-  const int coordinate_order = data.GetParentCoords().ParFESpace()->FEColl()->GetOrder();
-  const bool uses_quadratic_subdivision = coordinate_order == 2 && cs->getParameters().use_quadrature_subdivision;
-  return createWithQuadratureRuleGenerator(
-      cs->getParameters().quadrature_order, CommonPlaneEdgeMapping{},
-      [&]( auto linear_rule_generator ) -> std::unique_ptr<ContactFormulation> {
-        if ( !uses_quadratic_subdivision ) {
-          return createCommonPlaneForRuleGenerator<Exec, BasisFunction<EDGE, LINEAR_LAGRANGE>>(
-              cs, std::move( linear_rule_generator ), penalty );
-        }
-        // Pair points on the quadratic edges themselves so each pair is separated along its stored common-plane
-        // normal; the traction along that normal then conserves angular momentum.
-        using SubdividedRuleGenerator =
-            SubdividedPairQuadratureRuleGenerator<QuadraticEdgeGeometry, decltype( linear_rule_generator ),
-                                                  max_num_quadrature_subdivisions, CommonPlaneQuadraticEdgeProjection>;
-        return createCommonPlaneForRuleGenerator<Exec, BasisFunction<EDGE, QUADRATIC_LAGRANGE>>(
-            cs,
-            SubdividedRuleGenerator{ cs->getParameters().num_quadrature_subdivisions,
-                                     std::move( linear_rule_generator ) },
-            penalty );
-      } );
+  return make_formulation( ConstantPairPenalty::fromMeshStiffnesses(
+      *data.GetMesh1KinematicConstantPenalty(), *data.GetMesh2KinematicConstantPenalty(), SeriesPenaltyStiffness{},
+      scale1 ? *scale1 : 1.0, scale2 ? *scale2 : 1.0 ) );
 }
 
 #ifdef TRIBOL_USE_ENZYME

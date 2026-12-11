@@ -8,6 +8,7 @@
 
 #include "Physics.hpp"
 #include "tribol/common/MdArray.hpp"
+#include "tribol/enforcement/PairPenalty.hpp"
 #include "tribol/geom/CompGeom.hpp"
 #include "tribol/integ/Integration.hpp"
 #include "tribol/mesh/MeshData.hpp"
@@ -125,41 +126,29 @@ TRIBOL_HOST_DEVICE inline CommonPlanePairBasis computeCommonPlaneVelocityBasis( 
 }
 
 /**
- * @brief Compute the effective series kinematic penalty stiffness per unit area for one Common Plane face pair.
+ * @brief Compute the series kinematic penalty stiffness for one legacy Common Plane pair.
  * @param mesh1 First surface mesh view.
  * @param mesh2 Second surface mesh view.
  * @param pen_options Penalty enforcement options selecting KINEMATIC_CONSTANT or KINEMATIC_ELEMENT.
  * @param index1 Element index on mesh1.
  * @param index2 Element index on mesh2.
- * @param[out] penalty_stiff_per_area Computed series penalty stiffness per unit area.
- * @return True if thicknesses are valid; false if negative element thickness was encountered.
+ * @return The stiffness per unit overlap measure, or an invalid result with zero stiffness for invalid element data.
  */
-TRIBOL_HOST_DEVICE inline bool computeCommonPlanePenaltyStiffnessPerArea( const MeshData::Viewer& mesh1,
-                                                                          const MeshData::Viewer& mesh2,
-                                                                          const PenaltyEnforcementOptions& pen_options,
-                                                                          IndexT index1, IndexT index2,
-                                                                          RealT& penalty_stiff_per_area )
+TRIBOL_HOST_DEVICE inline PairPenaltyStiffness computeCommonPlanePenaltyStiffnessPerArea(
+    const MeshData::Viewer& mesh1, const MeshData::Viewer& mesh2, const PenaltyEnforcementOptions& pen_options,
+    IndexT index1, IndexT index2 )
 {
-  penalty_stiff_per_area = 0.0;
-  const RealT pen_scale1 = mesh1.getElementData().m_penalty_scale;
-  const RealT pen_scale2 = mesh2.getElementData().m_penalty_scale;
+  const auto& data1 = mesh1.getElementData();
+  const auto& data2 = mesh2.getElementData();
   switch ( pen_options.kinematic_calculation ) {
-    case KINEMATIC_CONSTANT: {
-      const RealT stiffness1 = pen_scale1 * mesh1.getElementData().m_penalty_stiffness;
-      const RealT stiffness2 = pen_scale2 * mesh2.getElementData().m_penalty_stiffness;
-      penalty_stiff_per_area = ComputePenaltyStiffnessPerArea( stiffness1, stiffness2 );
-      return true;
-    }
-    case KINEMATIC_ELEMENT: {
-      const RealT t1 = mesh1.getElementData().m_thickness[index1] + pen_options.tiny_length;
-      const RealT t2 = mesh2.getElementData().m_thickness[index2] + pen_options.tiny_length;
-      const RealT stiffness1 = pen_scale1 * mesh1.getElementData().m_mat_mod[index1] / t1;
-      const RealT stiffness2 = pen_scale2 * mesh2.getElementData().m_mat_mod[index2] / t2;
-      penalty_stiff_per_area = ComputePenaltyStiffnessPerArea( stiffness1, stiffness2 );
-      return !( t1 < 0.0 || t2 < 0.0 );
-    }
+    case KINEMATIC_CONSTANT:
+      return { ComputePenaltyStiffnessPerArea( data1.m_penalty_scale * data1.m_penalty_stiffness,
+                                               data2.m_penalty_scale * data2.m_penalty_stiffness ),
+               true };
+    case KINEMATIC_ELEMENT:
+      return SeriesElementPairPenalty::computeStiffness( data1, data2, index1, index2 );
     default:
-      return true;
+      return { 0.0, true };
   }
 }
 

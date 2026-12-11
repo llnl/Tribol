@@ -17,6 +17,7 @@
 #include <string>
 
 #include "axom/slic/interface/slic_macros.hpp"
+#include "tribol/assembly/PairFunctionData.hpp"
 #include "tribol/common/ArrayTypes.hpp"
 #include "tribol/common/Atomics.hpp"
 #include "tribol/common/BasicTypes.hpp"
@@ -335,30 +336,31 @@ class TimestepCalculator {
   /**
    * @brief Compute the allowable timestep for a normal kinematic penalty formulation built on PairTractionIntegral.
    *
-   * Evaluates each pair's quadrature points via pair_integral, queries
+   * Evaluates the quadrature rule from each pair's integral, queries
    * TractionFunction::computeTimestepDataAtQuadraturePoint() for local normals, contact activation, and penalty
    * stiffness, and runs all active criteria in TimestepSettings.
    *
    * @tparam Exec Concrete execution mode for pair evaluation and parent matrix packing.
-   * @tparam RuleGenerator Pair quadrature rule generator.
-   * @tparam TractionFunction Point traction function providing computePairGeometryData() and
+   * @tparam Factory Supplies a pair traction integral with a traction function that provides
    * computeTimestepDataAtQuadraturePoint().
-   * @tparam Basis1 Residual basis on geometry1.
-   * @tparam Basis2 Residual basis on geometry2.
    * @param pairs Refined candidate pairs in execution-accessible memory.
    * @param mesh1 First surface mesh view.
    * @param mesh2 Second surface mesh view.
-   * @param pair_integral Configured pair traction integral supplying the rule generator and traction function.
+   * @param make_pair_integral Device-callable factory supplying a complete integral for each pair index.
    * @param current_dt Optional incoming simulation timestep used by velocity-projection voting.
    * @param parent_cfl_data MFEM transfer and parent mass data required when nodal_penalty_cfl is enabled.
    * @return Global allowable timestep, or std::nullopt if no criterion votes or an error was reported.
    */
-  template <ExecutionMode Exec, PairRuleGenerator RuleGenerator, PairTractionFunction<RuleGenerator> TractionFunction,
-            FiniteElementBasis Basis1, FiniteElementBasis Basis2>
+  template <ExecutionMode Exec, PairFunctionFactory Factory>
+    requires requires( const detail::FactoryPairFunction<Factory>& integral ) {
+      typename detail::FactoryPairFunction<Factory>::Geometry1Basis;
+      typename detail::FactoryPairFunction<Factory>::Geometry2Basis;
+      integral.ruleGenerator();
+      integral.tractionFunction();
+    }
   std::optional<RealT> compute(
       const ArrayT<InterfacePair>& pairs, const MeshData::Viewer& mesh1, const MeshData::Viewer& mesh2,
-      const PairTractionIntegral<RuleGenerator, TractionFunction, Basis1, Basis2>& pair_integral,
-      std::optional<RealT> current_dt = std::nullopt,
+      Factory make_pair_integral, std::optional<RealT> current_dt = std::nullopt,
       [[maybe_unused]] const detail::MfemParentPenaltyCflData* parent_cfl_data = nullptr ) const
   {
     if ( !settings_.active_criteria.anyEnabled() ) {
@@ -373,8 +375,11 @@ class TimestepCalculator {
       return {};
     }
 
-    using Geometry1 = typename RuleGenerator::Geometry1;
-    using Geometry2 = typename RuleGenerator::Geometry2;
+    using PairIntegral = detail::FactoryPairFunction<Factory>;
+    using Geometry1 = typename PairIntegral::Geometry1;
+    using Geometry2 = typename PairIntegral::Geometry2;
+    using Basis1 = typename PairIntegral::Geometry1Basis;
+    using Basis2 = typename PairIntegral::Geometry2Basis;
     using Coords1 = typename Geometry1::Coords;
     using Coords2 = typename Geometry2::Coords;
     constexpr int spatial_dim = Geometry1::spatial_dim;
@@ -405,8 +410,6 @@ class TimestepCalculator {
     ReduceMin<Exec, RealT> min_dt( no_timestep_vote );
 
     const auto pairs_view = pairs.view();
-    const auto rule_generator = pair_integral.ruleGenerator();
-    const auto traction_function = pair_integral.tractionFunction();
     const TimestepCalculator calculator( settings_ );
     const TimestepCriteria criteria = settings_.active_criteria;
 
@@ -420,7 +423,8 @@ class TimestepCalculator {
       const Geometry1 geometry1( coords1.view() );
       const Geometry2 geometry2( coords2.view() );
 
-      const auto rule = rule_generator.generate( geometry1, geometry2 );
+      const auto& integral = make_pair_integral( pair_index );
+      const auto rule = integral.ruleGenerator().generate( geometry1, geometry2 );
 #ifdef BUILD_REDECOMP
       if ( use_parent_penalty_cfl ) {
         pair_penalty_matrix_view[pair_index] = PairPenaltyMatrix{};
@@ -430,6 +434,7 @@ class TimestepCalculator {
         return;
       }
 
+      const auto& traction_function = integral.tractionFunction();
       const auto pair_geometry_data = traction_function.computePairGeometryData( geometry1, geometry2 );
 
       MdArray<RealT, size_basis1, spatial_dim> nodal_velocity1{};
@@ -585,6 +590,33 @@ class TimestepCalculator {
       return std::nullopt;
     }
     return global_dt;
+  }
+
+  /**
+   * @brief Compute a timestep vote using the same traction integral for every pair.
+   * @tparam Exec Concrete execution mode for pair evaluation and parent matrix packing.
+   * @tparam RuleGenerator Pair quadrature rule generator.
+   * @tparam TractionFunction Point traction function providing timestep data.
+   * @tparam Basis1 Residual basis on geometry1.
+   * @tparam Basis2 Residual basis on geometry2.
+   * @param pairs Refined candidate pairs in execution-accessible memory.
+   * @param mesh1 First surface mesh view.
+   * @param mesh2 Second surface mesh view.
+   * @param pair_integral Fixed traction integral.
+   * @param current_dt Optional incoming simulation timestep used by velocity-projection voting.
+   * @param parent_cfl_data MFEM transfer and parent mass data required when nodal_penalty_cfl is enabled.
+   * @return Global allowable timestep, or std::nullopt if no criterion votes or an error was reported.
+   */
+  template <ExecutionMode Exec, PairRuleGenerator RuleGenerator, PairTractionFunction<RuleGenerator> TractionFunction,
+            FiniteElementBasis Basis1, FiniteElementBasis Basis2>
+  std::optional<RealT> compute(
+      const ArrayT<InterfacePair>& pairs, const MeshData::Viewer& mesh1, const MeshData::Viewer& mesh2,
+      const PairTractionIntegral<RuleGenerator, TractionFunction, Basis1, Basis2>& pair_integral,
+      std::optional<RealT> current_dt = std::nullopt,
+      const detail::MfemParentPenaltyCflData* parent_cfl_data = nullptr ) const
+  {
+    return compute<Exec>( pairs, mesh1, mesh2, detail::FixedPairFunctionFactory{ pair_integral }, current_dt,
+                          parent_cfl_data );
   }
 
  private:

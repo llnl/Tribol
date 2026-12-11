@@ -1257,7 +1257,10 @@ class MfemMeshData {
    * @return true: Material moduli have been set
    * @return false: Material moduli have not been set
    */
-  bool HasMaterialModulus() const { return material_modulus_ != nullptr; }
+  bool HasMaterialModulus() const
+  {
+    return GetLORMesh() ? lor_material_modulus_ != nullptr : submesh_material_modulus_ != nullptr;
+  }
 
   /**
    * @brief Compute material modulus field at each element
@@ -1287,6 +1290,19 @@ class MfemMeshData {
   void SetRedecompTriggerDisplacement( RealT val ) { redecomp_trigger_displacement_ = val; }
 
  private:
+  /**
+   * @brief Create the linear refinement of the boundary submesh.
+   * @param lor_factor Number of uniform subdivisions per parametric direction.
+   * @return Refined mesh with a nodal coordinate field.
+   */
+  std::unique_ptr<mfem::ParMesh> makeLORMesh( int lor_factor );
+
+  /** @brief Build transfers for the active LOR mesh and restore a saved Jacobian transfer for the same factor. */
+  void buildLORTransfer();
+
+  /** @brief Assemble the active LOR Jacobian transfer on a freshly refined copy of the submesh. */
+  void assembleLORJacobianTransferOnRefinedMesh();
+
   /** @brief Owns one scalar per surface element in each registered mesh. */
   struct ElementFields {
     ArrayT<RealT> mesh1;  ///< Values in mesh1 element order.
@@ -1503,12 +1519,14 @@ class MfemMeshData {
    * otherwise
    */
   std::unique_ptr<mfem::ParMesh> lor_mesh_;
+  std::unique_ptr<mfem::ParMesh> inactive_lor_mesh_;  ///< Keeps the LOR modulus space alive during quadratic contact.
 
   /**
    * @brief Contains LOR mesh to submesh transfer operators if LOR is being
    * used; nullptr otherwise
    */
   std::unique_ptr<SubmeshLORTransfer> submesh_lor_xfer_;
+  std::unique_ptr<SubmeshLORTransfer> inactive_submesh_lor_xfer_;  ///< Transfer for the retained LOR mesh, if built.
 
   /**
    * @brief Contains velocity grid function and transfer operators if set;
@@ -1581,11 +1599,8 @@ class MfemMeshData {
   std::optional<ElementFields> redecomp_thickness_;  ///< Thickness in registered mesh order.
   bool thickness_changed_{ false };                  ///< Whether the submesh field needs to be transferred again.
 
-  /**
-   * @brief Stores material moduli for element-based penalty calculations on
-   * the submesh or the LOR mesh (if it exists); nullptr otherwise
-   */
-  std::unique_ptr<mfem::QuadratureFunction> material_modulus_;
+  std::unique_ptr<mfem::QuadratureFunction> submesh_material_modulus_;  ///< Modulus sampled on the boundary submesh.
+  std::unique_ptr<mfem::QuadratureFunction> lor_material_modulus_;      ///< Modulus sampled on the configured LOR mesh.
 
   std::optional<ElementFields> redecomp_modulus_;  ///< Modulus in registered mesh order.
   bool modulus_changed_{ false };                  ///< Whether the modulus field needs to be transferred again.
