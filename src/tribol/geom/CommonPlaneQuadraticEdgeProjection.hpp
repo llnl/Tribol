@@ -3,7 +3,10 @@
 //
 // SPDX-License-Identifier: (MIT)
 
-/** @file @brief Closed-form projection of common-plane subelement points onto quadratic edges. */
+/**
+ * @file
+ * @brief Closed-form projection of common-plane subelement points onto quadratic edges.
+ */
 #ifndef SRC_TRIBOL_GEOM_COMMONPLANEQUADRATICEDGEPROJECTION_HPP_
 #define SRC_TRIBOL_GEOM_COMMONPLANEQUADRATICEDGEPROJECTION_HPP_
 

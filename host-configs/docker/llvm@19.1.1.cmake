@@ -91,10 +91,16 @@ set(UMPIRE_DIR "${TPL_ROOT}/umpire-2025.12.0-2ose6tgl7w5siy3jtjtyg4vmktno6foa" C
 # Devtools
 #------------------------------------------------------------------------------
 
-# Code checks disabled due to disabled devtools
+set(DEVTOOLS_ROOT "/usr" CACHE PATH "")
 
-set(ENABLE_CLANGFORMAT OFF CACHE BOOL "")
+set(TRIBOL_ENABLE_DOCS ON CACHE BOOL "")
 
-set(ENABLE_CLANGTIDY OFF CACHE BOOL "")
+set(TRIBOL_ENABLE_CODE_CHECKS ON CACHE BOOL "")
 
-set(TRIBOL_ENABLE_DOCS OFF CACHE BOOL "")
+set(ENABLE_CLANGFORMAT ON CACHE BOOL "")
+
+set(SPHINX_EXECUTABLE "${DEVTOOLS_ROOT}/bin/sphinx-build" CACHE PATH "")
+
+set(DOXYGEN_EXECUTABLE "${DEVTOOLS_ROOT}/local/bin/doxygen" CACHE PATH "")
+
+set(CLANGFORMAT_EXECUTABLE "${DEVTOOLS_ROOT}/lib/llvm-19/bin/clang-format" CACHE PATH "")

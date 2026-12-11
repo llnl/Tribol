@@ -23,6 +23,7 @@ namespace redecomp {
 template <typename T, typename ArrayType = mfem::Array<T>>
 class MPIArray : public std::vector<ArrayType> {
  public:
+  /// Array type stored for each MPI rank.
   typedef ArrayType ArrayT;
   /**
    * @brief Construct a new MPIArray object

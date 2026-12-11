@@ -58,7 +58,7 @@ enum class ExecutionMode
  */
 template <MemorySpace MSPACE>
 struct toAxomMemorySpace {
-  static constexpr axom::MemorySpace value = axom::MemorySpace::Dynamic;
+  static constexpr axom::MemorySpace value = axom::MemorySpace::Dynamic;  ///< Axom dynamic memory space.
 };
 
 #ifdef TRIBOL_USE_UMPIRE

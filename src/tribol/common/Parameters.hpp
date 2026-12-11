@@ -34,11 +34,11 @@ inline constexpr int default_num_quadrature_subdivisions = 2;  ///< Default for 
  */
 enum class LoggingLevel
 {
-  Undefined,  ///! Undefined
-  Debug,      ///! Debug and higher
-  Info,       ///! Info and higher
-  Warning,    ///! Warning and higher
-  Error,      ///! Errors only
+  Undefined,  ///< Undefined
+  Debug,      ///< Debug and higher
+  Info,       ///< Info and higher
+  Warning,    ///< Warning and higher
+  Error,      ///< Errors only
   NumLoggingLevels = Error
 };
 
@@ -47,12 +47,12 @@ enum class LoggingLevel
  */
 enum InterfaceElementType
 {
-  UNDEFINED_ELEMENT,  ///! Undefined
-  EDGE,               ///! 1D edge
-  TRIANGLE,           ///! 2D triangle
-  QUAD,               ///! 2D quadrilateral
-  TET,                ///! 3D tetrahedron (volume methods and test mesh class)
-  HEX,                ///! 3D hexahedron (volume methods and test mesh class)
+  UNDEFINED_ELEMENT,  ///< Undefined
+  EDGE,               ///< 1D edge
+  TRIANGLE,           ///< 2D triangle
+  QUAD,               ///< 2D quadrilateral
+  TET,                ///< 3D tetrahedron (volume methods and test mesh class)
+  HEX,                ///< 3D hexahedron (volume methods and test mesh class)
   NUM_CONTACT_ELEMENTS = HEX
 };
 
@@ -61,14 +61,14 @@ enum InterfaceElementType
  */
 enum VisType
 {
-  UNDEFINED_VIS,                ///! Undefined
-  VIS_NONE,                     ///! No visualization output
-  VIS_MESH,                     ///! Print registered mesh(es)
-  VIS_FACES,                    ///! Print active interface-faces (method specific)
-  VIS_OVERLAPS,                 ///! Print interface face-face overlaps
-  VIS_MESH_AND_OVERLAPS,        ///! Print registered mesh(es) and interface overlaps
-  VIS_FACES_AND_OVERLAPS,       ///! Print active interface-faces and face-face overlaps
-  VIS_MESH_FACES_AND_OVERLAPS,  ///! Print registered mesh(es), active faces, and overlaps
+  UNDEFINED_VIS,                ///< Undefined
+  VIS_NONE,                     ///< No visualization output
+  VIS_MESH,                     ///< Print registered mesh(es)
+  VIS_FACES,                    ///< Print active interface-faces (method specific)
+  VIS_OVERLAPS,                 ///< Print interface face-face overlaps
+  VIS_MESH_AND_OVERLAPS,        ///< Print registered mesh(es) and interface overlaps
+  VIS_FACES_AND_OVERLAPS,       ///< Print active interface-faces and face-face overlaps
+  VIS_MESH_FACES_AND_OVERLAPS,  ///< Print registered mesh(es), active faces, and overlaps
   NUM_VIS_TYPES = VIS_MESH_FACES_AND_OVERLAPS
 };
 
@@ -82,10 +82,10 @@ enum VisType
  */
 enum ContactMode
 {
-  SURFACE_TO_SURFACE,             ///! surface-to-surface interaction
-  SURFACE_TO_SURFACE_CONFORMING,  ///! conforming surface-to-surface interaction
-  SURFACE_TO_VOLUME,              ///! surface-to-volume interaction
-  VOLUME_TO_VOLUME,               ///! volume-to-volume interaction
+  SURFACE_TO_SURFACE,             ///< surface-to-surface interaction
+  SURFACE_TO_SURFACE_CONFORMING,  ///< conforming surface-to-surface interaction
+  SURFACE_TO_VOLUME,              ///< surface-to-volume interaction
+  VOLUME_TO_VOLUME,               ///< volume-to-volume interaction
   NUM_CONTACT_MODES
 };
 
@@ -102,11 +102,11 @@ enum ContactMode
  */
 enum ContactCase
 {
-  NO_CASE,      ///! No case specified for chosen mode and/or method
-  AUTO,         ///! Auto contact
-  TIED_NORMAL,  ///! Tied in the surface normal direction
-  TIED_FULL,    ///! Tied in the surface normal and tangential directions
-  NO_SLIDING,   ///! User may specify no sliding, simplifying search update
+  NO_CASE,      ///< No case specified for chosen mode and/or method
+  AUTO,         ///< Auto contact
+  TIED_NORMAL,  ///< Tied in the surface normal direction
+  TIED_FULL,    ///< Tied in the surface normal and tangential directions
+  NO_SLIDING,   ///< User may specify no sliding, simplifying search update
   NUM_CONTACT_CASES
 };
 
@@ -118,11 +118,11 @@ enum ContactCase
  */
 enum ContactMethod  // all mortar methods go first
 {
-  SINGLE_MORTAR,   ///! Single mortar per Puso 2003
-  ALIGNED_MORTAR,  ///! Aligned mortar to be used with ContactCase = NO_SLIDING
-  MORTAR_WEIGHTS,  ///! Method that only returns mortar weights per single mortar method
-  ENERGY_MORTAR,   ///! Energy-based mortar method
-  COMMON_PLANE,    ///! Common plane method, currently with single integration point
+  SINGLE_MORTAR,   ///< Single mortar per Puso 2003
+  ALIGNED_MORTAR,  ///< Aligned mortar to be used with ContactCase = NO_SLIDING
+  MORTAR_WEIGHTS,  ///< Method that only returns mortar weights per single mortar method
+  ENERGY_MORTAR,   ///< Energy-based mortar method
+  COMMON_PLANE,    ///< Common plane method, currently with single integration point
   NUM_CONTACT_METHODS
 };
 
@@ -135,13 +135,13 @@ enum ContactMethod  // all mortar methods go first
  */
 enum ContactModel
 {
-  NO_CONTACT,                      ///! No contact
-  FRICTIONLESS,                    ///! Frictionless, normal contact only
-  VISCOUS_TANGENTIAL,              ///! Velocity based tangential damping (viscous) term added to contact force
-  FRICTION_COULOMB,                ///! Coulomb friction model, not supported
-  ADHESION_SEPARATION_SCALAR_LAW,  ///! Scalar pressure law for the separation of adhered surfaces (Used with tied
+  NO_CONTACT,                      ///< No contact
+  FRICTIONLESS,                    ///< Frictionless, normal contact only
+  VISCOUS_TANGENTIAL,              ///< Velocity based tangential damping (viscous) term added to contact force
+  FRICTION_COULOMB,                ///< Coulomb friction model, not supported
+  ADHESION_SEPARATION_SCALAR_LAW,  ///< Scalar pressure law for the separation of adhered surfaces (Used with tied
                                    /// contact)
-  NULL_MODEL,                      ///! Null model, for use with ContactMethod = MORTAR_WEIGHTS
+  NULL_MODEL,                      ///< Null model, for use with ContactMethod = MORTAR_WEIGHTS
   NUM_CONTACT_MODELS
 };
 
@@ -153,9 +153,9 @@ enum ContactModel
  */
 enum EnforcementMethod
 {
-  PENALTY,              ///! Penalty enforcement method for gap only
-  LAGRANGE_MULTIPLIER,  ///! Lagrange multiplier with system output
-  NULL_ENFORCEMENT,     ///! Null enforcement, for use with ContactMethod = MORTAR_WEIGHTS
+  PENALTY,              ///< Penalty enforcement method for gap only
+  LAGRANGE_MULTIPLIER,  ///< Lagrange multiplier with system output
+  NULL_ENFORCEMENT,     ///< Null enforcement, for use with ContactMethod = MORTAR_WEIGHTS
   NUM_ENFORCEMENT_METHODS
 };
 
@@ -164,8 +164,8 @@ enum EnforcementMethod
  */
 enum class EnforcementLocation
 {
-  Nodal,           ///! Enforce contact using assembled nodal gaps
-  QuadraturePoint  ///! Enforce contact independently at quadrature points
+  Nodal,           ///< Enforce contact using assembled nodal gaps
+  QuadraturePoint  ///< Enforce contact independently at quadrature points
 };
 
 /*!
@@ -173,9 +173,9 @@ enum class EnforcementLocation
  */
 enum BinningMethod
 {
-  BINNING_GRID,               ///! Uses a spatial index to compute the pairs
-  BINNING_CARTESIAN_PRODUCT,  ///! Generates all element pairs between the meshes
-  BINNING_BVH,                ///! Uses a bounding volume hierarchy tree to compute the pairs
+  BINNING_GRID,               ///< Uses a spatial index to compute the pairs
+  BINNING_CARTESIAN_PRODUCT,  ///< Generates all element pairs between the meshes
+  BINNING_BVH,                ///< Uses a bounding volume hierarchy tree to compute the pairs
   NUM_BINNING_METHODS,
   DEFAULT_BINNING_METHOD = BINNING_GRID
 };
@@ -195,8 +195,8 @@ enum PenaltyConstraintType
  */
 enum KinematicPenaltyCalculation
 {
-  KINEMATIC_CONSTANT,  ///! Constant penalty stiffness applied to all contacting face-pairs
-  KINEMATIC_ELEMENT,   ///! Element-wise penalty stiffness calculation
+  KINEMATIC_CONSTANT,  ///< Constant penalty stiffness applied to all contacting face-pairs
+  KINEMATIC_ELEMENT,   ///< Element-wise penalty stiffness calculation
   NUM_KINEMATIC_PENALTY_CALCULATION
 };
 
@@ -206,8 +206,8 @@ enum KinematicPenaltyCalculation
 enum RatePenaltyCalculation
 {
   NO_RATE_PENALTY,
-  RATE_CONSTANT,  ///! Constant rate penalty stiffness
-  RATE_PERCENT,   ///! Rate penalty stiffness as a percentage of the kinematic penalty stiffness
+  RATE_CONSTANT,  ///< Constant rate penalty stiffness
+  RATE_PERCENT,   ///< Rate penalty stiffness as a percentage of the kinematic penalty stiffness
   NUM_RATE_PENALTY_CALCULATION
 };
 
@@ -217,13 +217,13 @@ enum RatePenaltyCalculation
 enum RealElementFields
 {
   UNDEFINED_REAL_ELEMENT_FIELD,
-  KINEMATIC_CONSTANT_STIFFNESS,  ///! Constant kinematic penalty stiffness
-  RATE_CONSTANT_STIFFNESS,       ///! Constant rate penalty stiffness
-  RATE_PERCENT_STIFFNESS,        ///! Percent rate penalty stiffness
-  BULK_MODULUS,                  ///! Element bulk modulus
-  YOUNGS_MODULUS,                ///! Element Young's modulus
-  VISCOUS_DAMPING_COEFF,         ///! Element/material viscous damping coefficient for tangential damping
-  ELEMENT_THICKNESS,             ///! Element thickness in contact normal direction
+  KINEMATIC_CONSTANT_STIFFNESS,  ///< Constant kinematic penalty stiffness
+  RATE_CONSTANT_STIFFNESS,       ///< Constant rate penalty stiffness
+  RATE_PERCENT_STIFFNESS,        ///< Percent rate penalty stiffness
+  BULK_MODULUS,                  ///< Element bulk modulus
+  YOUNGS_MODULUS,                ///< Element Young's modulus
+  VISCOUS_DAMPING_COEFF,         ///< Element/material viscous damping coefficient for tangential damping
+  ELEMENT_THICKNESS,             ///< Element thickness in contact normal direction
   NUM_REAL_ELEMENT_FIELDS = ELEMENT_THICKNESS
 };
 
@@ -248,8 +248,8 @@ enum IntNodalFields
  */
 enum PolyInteg
 {
-  SINGLE_POINT,     ///! Single point integration at centroid of polygon
-  FULL_TRI_DECOMP,  ///! Full integration using triangular decomposition
+  SINGLE_POINT,     ///< Single point integration at centroid of polygon
+  FULL_TRI_DECOMP,  ///< Full integration using triangular decomposition
   NUM_INTEG_RULES
 };
 
@@ -258,9 +258,9 @@ enum PolyInteg
  */
 enum IntegMethod
 {
-  TWB,             ///! Taylor-Wingate-Bos integration on low order triangles
-  TRIBOL_INV_ISO,  ///! Inverse isoparametric mapping of integration points to parent space
-  MFEM,            ///! MFEM integration rule and integration methods
+  TWB,             ///< Taylor-Wingate-Bos integration on low order triangles
+  TRIBOL_INV_ISO,  ///< Inverse isoparametric mapping of integration points to parent space
+  MFEM,            ///< MFEM integration rule and integration methods
   NUM_INTEG_METHODS
 };
 
@@ -269,9 +269,9 @@ enum IntegMethod
  */
 enum class BlockSpace
 {
-  MORTAR,               ///! The coordinate space on the mortar contact surface
-  NONMORTAR,            ///! The coordinate space on the nonmortar contact surface
-  LAGRANGE_MULTIPLIER,  ///! The Lagrange multiplier space
+  MORTAR,               ///< The coordinate space on the mortar contact surface
+  NONMORTAR,            ///< The coordinate space on the nonmortar contact surface
+  LAGRANGE_MULTIPLIER,  ///< The Lagrange multiplier space
   NUM_BLOCK_SPACES
 };
 
@@ -280,11 +280,11 @@ enum class BlockSpace
  */
 enum class ImplicitEvalMode
 {
-  MORTAR_JACOBIAN,           ///! Contact Jacobian evaluation only
-  MORTAR_RESIDUAL,           ///! Contact residual evaluation only
-  MORTAR_RESIDUAL_JACOBIAN,  ///! Contact residual AND Jacobian evaluation
-  MORTAR_GAP,                ///! Contact gap evaluation only
-  MORTAR_WEIGHTS_EVAL        ///! Mortar weight evaluation only
+  MORTAR_JACOBIAN,           ///< Contact Jacobian evaluation only
+  MORTAR_RESIDUAL,           ///< Contact residual evaluation only
+  MORTAR_RESIDUAL_JACOBIAN,  ///< Contact residual AND Jacobian evaluation
+  MORTAR_GAP,                ///< Contact gap evaluation only
+  MORTAR_WEIGHTS_EVAL        ///< Mortar weight evaluation only
 };
 
 /*!
@@ -292,9 +292,9 @@ enum class ImplicitEvalMode
  */
 enum class SparseMode
 {
-  MFEM_INDEX_SET,     ///! initialize mfem sparse matrix with I, J, and data
-  MFEM_LINKED_LIST,   ///! initialize mfem sparse matrix with flexible, linked list option
-  MFEM_ELEMENT_DENSE  ///! Stores element Jacobian contributions in an ArrayT of mfem::DenseMatrixs
+  MFEM_INDEX_SET,     ///< initialize mfem sparse matrix with I, J, and data
+  MFEM_LINKED_LIST,   ///< initialize mfem sparse matrix with flexible, linked list option
+  MFEM_ELEMENT_DENSE  ///< Stores element Jacobian contributions in an ArrayT of mfem::DenseMatrixs
 };
 
 /*!
@@ -302,10 +302,10 @@ enum class SparseMode
  */
 enum FaceOrderType
 {
-  LINEAR_LAGRANGE,        ///! Linear Lagrange (default)
-  QUADRATIC_LAGRANGE,     ///! Quadratic 3-node edge or 9-node quadrilateral
-  QUADRATIC_SERENDIPITY,  ///! Quadratic 8-node serendipity face
-  CUBIC_LAGRANGE,         ///! Cubic Lagrange face
+  LINEAR_LAGRANGE,        ///< Linear Lagrange (default)
+  QUADRATIC_LAGRANGE,     ///< Quadratic 3-node edge or 9-node quadrilateral
+  QUADRATIC_SERENDIPITY,  ///< Quadratic 8-node serendipity face
+  CUBIC_LAGRANGE,         ///< Cubic Lagrange face
   NUM_ORDERS_TYPES,
   UNDEFINED_ORDER_TYPE = NUM_ORDERS_TYPES
 };
@@ -316,8 +316,8 @@ enum FaceOrderType
 enum BasisEvalType
 {
   UNDEFINED_BASIS_EVAL_TYPE,
-  PARENT,    ///! Evaluate basis in parent space
-  PHYSICAL,  ///! Evaluate basis in physical space
+  PARENT,    ///< Evaluate basis in parent space
+  PHYSICAL,  ///< Evaluate basis in physical space
   NUM_BASIS_EVAL_TYPES = PHYSICAL
 };
 
@@ -326,13 +326,13 @@ enum BasisEvalType
  */
 enum FaceGeomException
 {
-  NO_FACE_GEOM_EXCEPTION,             ///! No face geometry error indicating an overlap intersection
-  NO_OVERLAP,                         ///! Indicates that no actual overlap exists, but does not indicate an error
-  FACE_ORIENTATION,                   ///! Face vertices not ordered consistent with outward unit normal
-  INVALID_FACE_INPUT,                 ///! Invalid input
-  DEGENERATE_OVERLAP,                 ///! Issues with overlap calculation resulting in degenerate overlap
-  EXCEEDS_AUTO_CONTACT_LENGTH_SCALE,  ///! Gap exceeds auto contact length scale
-  FACE_VERTEX_INDEX_EXCEEDS_OVERLAP_VERTICES,  ///! Very specific debug indexing error where face vertex count exceeds
+  NO_FACE_GEOM_EXCEPTION,             ///< No face geometry error indicating an overlap intersection
+  NO_OVERLAP,                         ///< Indicates that no actual overlap exists, but does not indicate an error
+  FACE_ORIENTATION,                   ///< Face vertices not ordered consistent with outward unit normal
+  INVALID_FACE_INPUT,                 ///< Invalid input
+  DEGENERATE_OVERLAP,                 ///< Issues with overlap calculation resulting in degenerate overlap
+  EXCEEDS_AUTO_CONTACT_LENGTH_SCALE,  ///< Gap exceeds auto contact length scale
+  FACE_VERTEX_INDEX_EXCEEDS_OVERLAP_VERTICES,  ///< Very specific debug indexing error where face vertex count exceeds
                                                ///  overlap vertex count in cg routine
   NUM_FACE_GEOM_EXCEPTIONS
 };
@@ -443,10 +443,10 @@ enum EnforcementInfo
  */
 struct LagrangeMultiplierImplicitOptions {
  public:
-  bool enforcement_option_set{ false };
+  bool enforcement_option_set{ false };  ///< True if the enforcement option was explicitly set.
 
-  ImplicitEvalMode eval_mode;  ///! Implicit evaluation mode for residual, jacobian and gaps
-  SparseMode sparse_mode;      ///! Mode for assembling sparse matrix contributions
+  ImplicitEvalMode eval_mode;  ///< Implicit evaluation mode for residual, Jacobian, and gaps.
+  SparseMode sparse_mode;      ///< Mode for assembling sparse matrix contributions.
 };
 
 /*!
@@ -454,16 +454,16 @@ struct LagrangeMultiplierImplicitOptions {
  */
 struct PenaltyEnforcementOptions {
  public:
-  PenaltyConstraintType constraint_type;
-  KinematicPenaltyCalculation kinematic_calculation;
-  RatePenaltyCalculation rate_calculation;
+  PenaltyConstraintType constraint_type;              ///< Penalty constraint type.
+  KinematicPenaltyCalculation kinematic_calculation;  ///< Kinematic penalty calculation mode.
+  RatePenaltyCalculation rate_calculation;            ///< Rate penalty calculation mode.
 
-  bool constraint_type_set{ false };
-  bool kinematic_calc_set{ false };
-  bool rate_calc_set{ false };
+  bool constraint_type_set{ false };  ///< True if constraint_type was explicitly set.
+  bool kinematic_calc_set{ false };   ///< True if kinematic_calculation was explicitly set.
+  bool rate_calc_set{ false };        ///< True if rate_calculation was explicitly set.
 
-  RealT tiny_length{ 1.e-12 };   ///! Small length to avoid division by zero
-  RealT tiny_penalty{ 1.e-12 };  ///! Small penalty to avoid division by zero
+  RealT tiny_length{ 1.e-12 };   ///< Small length to avoid division by zero.
+  RealT tiny_penalty{ 1.e-12 };  ///< Small penalty to avoid division by zero.
 };
 
 /*!
@@ -471,8 +471,8 @@ struct PenaltyEnforcementOptions {
  */
 struct EnforcementOptions {
  public:
-  PenaltyEnforcementOptions penalty_options;
-  LagrangeMultiplierImplicitOptions lm_implicit_options;
+  PenaltyEnforcementOptions penalty_options;              ///< Penalty enforcement options.
+  LagrangeMultiplierImplicitOptions lm_implicit_options;  ///< Lagrange multiplier implicit options.
 };
 
 /*!
@@ -480,26 +480,26 @@ struct EnforcementOptions {
  */
 struct Parameters {
   RealT binning_proximity_scale =
-      4.0;                           ///! Element length multiplier for coarse binning and proximity detection inclusion
-  RealT overlap_area_frac = 1.0e-8;  ///! Ratio of overlap area to largest face area for contact inclusion
-  RealT gap_tol_ratio = 1.0e-12;     ///! Ratio for determining tolerance for active contact gaps
-  // RealT gap_tied_tol = 0.1;          ///! Ratio for determining max separation tied contact can support
-  RealT len_collapse_ratio = 1.0e-8;  ///! Ratio of face length providing topology collapse length tolerance
-  RealT projection_ratio = 1.0e-10;   ///! Ratio for defining nonzero projections
+      4.0;  ///< Element length multiplier for coarse binning and proximity detection inclusion.
+  RealT overlap_area_frac = 1.0e-8;  ///< Ratio of overlap area to largest face area for contact inclusion.
+  RealT gap_tol_ratio = 1.0e-12;     ///< Ratio for determining tolerance for active contact gaps.
+  // RealT gap_tied_tol = 0.1;          ///< Ratio for determining max separation tied contact can support
+  RealT len_collapse_ratio = 1.0e-8;  ///< Ratio of face length providing topology collapse length tolerance.
+  RealT projection_ratio = 1.0e-10;   ///< Ratio for defining nonzero projections.
   RealT auto_contact_pen_frac =
-      0.95;  ///! Max allowable interpenetration as percent of element thickness for contact candidacy
+      0.95;  ///< Max allowable interpenetration as percent of element thickness for contact candidacy.
   RealT timestep_pen_frac =
-      3.0e-1;  ///! Max allowable interpenetration as percent of element thickness prior to triggering timestep vote
+      3.0e-1;  ///< Max allowable interpenetration as percent of element thickness prior to triggering timestep vote
   RealT timestep_scale =
-      1.0;  ///! Scale factor (>0) applied to the timestep vote giving users some control over the vote
+      1.0;  ///< Scale factor (>0) applied to the timestep vote giving users some control over the vote
 
-  int vis_cycle_incr = 100;           ///! Frequency for visualizations dumps
-  VisType vis_type = VIS_NONE;        ///! Type of interface physics visualization output
-  bool enable_timestep_vote = false;  ///! True if host-code desires the timestep vote to be calculated and returned
+  int vis_cycle_incr = 100;           ///< Frequency for visualizations dumps
+  VisType vis_type = VIS_NONE;        ///< Type of interface physics visualization output
+  bool enable_timestep_vote = false;  ///< True if host-code desires the timestep vote to be calculated and returned
 
-  bool auto_interpen_check = false;  ///! True if the auto-contact interpenetration check is used for full-overlap pairs
+  bool auto_interpen_check = false;  ///< True if the auto-contact interpenetration check is used for full-overlap pairs
 
-  RealT auto_contact_len_scale_factor;  ///! Scale factor applied to element thickness for auto contact length scale
+  RealT auto_contact_len_scale_factor;  ///< Scale factor applied to element thickness for auto contact length scale
 
   // Interpenetration check for auto-contact. If true, this will check a full-overlap
   // face-pair configuration in the computational geoemtry routines to preclude
@@ -507,19 +507,19 @@ struct Parameters {
   // interpenetration kinematic gap is more than the smallest thickness of the
   // constituent face elements, then we don't consider the face-pair a contact candidate.
   // Note, auto-contact will require registration of element thicknesses.
-  bool auto_contact_check = false;  ///! True if auto-contact checks should be enabled
+  bool auto_contact_check = false;  ///< True if auto-contact checks should be enabled
 
   EnforcementLocation enforcement_location =
-      EnforcementLocation::QuadraturePoint;   ///! Defaults to quadrature-point enforcement
+      EnforcementLocation::QuadraturePoint;   ///< Defaults to quadrature-point enforcement
   bool use_common_plane_formulation = false;  ///< Opt in to composed MFEM Common Plane assembly.
   bool common_plane_compute_jacobian = true;  ///< Whether the Common Plane formulation calculates df_dx.
-  ///! Requested polynomial degree to integrate exactly.
-  ///! The default (5) corresponds to a three-point Gauss-Legendre rule in 1D.
+  /// Requested polynomial degree to integrate exactly.
+  /// The default (5) corresponds to a three-point Gauss-Legendre rule in 1D.
   int quadrature_order = 5;
   bool use_quadrature_subdivision =
       false;  ///< Use pair-local quadrature subdivision instead of LOR on quadratic edges.
   int num_quadrature_subdivisions = default_num_quadrature_subdivisions;  ///< Uniform subelements per quadratic edge.
-  RealT residual_gap = 0.0;  ///! Nonnegative gap constraint; positive values enforce separation
+  RealT residual_gap = 0.0;  ///< Nonnegative gap constraint; positive values enforce separation.
 };
 
 }  // namespace tribol
