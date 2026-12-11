@@ -8,16 +8,19 @@
  * @brief Verify Common Plane pair quadrature, residuals, and automatic derivatives independently of MFEM assembly.
  *
  * Direct backend tests cover overlap mapping, physical integration weights, prescribed pressure, gap activation,
- * quadrature failures, and result ownership. Host finite differences check the complete pair residual Jacobian.
+ * quadrature failures, element penalty stiffness, and result ownership. Host finite differences check the complete
+ * pair residual Jacobian.
  */
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include "gtest/gtest.h"
 #include "SlicErrorTest.hpp"
 #include "axom/slic/core/SimpleLogger.hpp"
 #include "ExecutionTest.hpp"
 #include "tribol/common/BasicTypes.hpp"
 #include "tribol/common/LoopExec.hpp"
+#include "tribol/enforcement/PairPenalty.hpp"
 #include "tribol/physics/CommonPlane.hpp"
 #include "tribol/physics/CommonPlaneFormulation.hpp"
 #include "tribol/geom/CommonPlaneQuadraticEdgeProjection.hpp"
@@ -149,6 +152,32 @@ TRIBOL_HOST_DEVICE MdArray<RealT, 2 * NumNodes * LinearEdgeGeometry::spatial_dim
 class CommonPlaneTest : public tribol::detail::ExecutionTest {
  public:
   // NVCC requires functions containing extended device lambdas to have public access.
+  /** @brief Check series stiffness for a thin element and failure for invalid thickness on the selected backend. */
+  void checkElementPenalty()
+  {
+    constexpr RealT thin = 1.0e-14;
+    const MdArray<RealT, 4> thicknesses{ thin, 0.0, -thin, std::numeric_limits<RealT>::quiet_NaN() };
+    ArrayT<PairPenaltyStiffness> results( thicknesses.size(), thicknesses.size(), allocatorId() );
+    const auto result_view = results.view();
+    forAllExec( GetParam(), results.size(), [=] TRIBOL_HOST_DEVICE( IndexT test_case ) {
+      const RealT modulus = 4.0;
+      MeshElemData data1{};
+      data1.m_mat_mod = { &modulus, 1 };
+      data1.m_thickness = { &thicknesses[test_case], 1 };
+      MeshElemData data2 = data1;
+      data2.m_thickness = { &thicknesses[0], 1 };
+      result_view[test_case] = SeriesElementPairPenalty::computeStiffness( data1, data2, 0, 0 );
+    } );
+    const ArrayT<PairPenaltyStiffness, 1, MemorySpace::Host> host_results( results );
+    ASSERT_TRUE( host_results[0].valid );
+    // Equal moduli and equal thickness give half the individual spring stiffness, even below the old offset.
+    EXPECT_DOUBLE_EQ( host_results[0].stiffness, 2.0 / thin );
+    for ( IndexT test_case = 1; test_case < host_results.size(); ++test_case ) {
+      EXPECT_FALSE( host_results[test_case].valid );
+      EXPECT_EQ( host_results[test_case].stiffness, 0.0 );
+    }
+  }
+
   /** @brief Check exact parallel-edge loads and activation. @tparam NumPoints Gauss point count. */
   template <int NumPoints>
   void checkParallelResiduals()
@@ -341,6 +370,9 @@ class CommonPlaneTest : public tribol::detail::ExecutionTest {
     }
   }
 };
+
+// Positive thickness below 1.0e-12 enters the calculation directly. Zero, negative, and NaN thickness fail.
+TEST_P( CommonPlaneTest, calculates_element_penalty_without_a_length_offset ) { checkElementPenalty(); }
 
 // Each supported rule must integrate the physical overlap without multiplying by either edge Jacobian again.
 TEST_P( CommonPlaneTest, maps_partial_overlap_and_physical_weights )

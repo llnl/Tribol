@@ -1065,6 +1065,11 @@ int CouplingScheme::apply( int cycle, RealT t, RealT& dt )
     inputs.multiplier = m_contact_multiplier.get();
 #endif
     m_formulation_result = m_formulation->computeNodalResiduals( getMesh1().getView(), getMesh2().getView(), inputs );
+#ifdef BUILD_REDECOMP
+    if ( m_contactMethod == COMMON_PLANE && !m_formulation_result.residual ) {
+      return 1;
+    }
+#endif
     if ( m_parameters.enable_timestep_vote ) {
       dt = m_formulation_result.time_step.value_or( std::numeric_limits<RealT>::infinity() );
     }
@@ -1640,10 +1645,14 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
     }
 
     if ( plane.m_inContact && criteria.requiresInverseMass() && plane.m_area > 0.0 ) {
-      RealT penalty_stiffness = 0.0;
       const auto& pen_options = cs_view.getEnforcementOptions().penalty_options;
-      detail::computeCommonPlanePenaltyStiffnessPerArea( mesh1, mesh2, pen_options, element1, element2,
-                                                         penalty_stiffness );
+      const auto penalty =
+          detail::computeCommonPlanePenaltyStiffnessPerArea( mesh1, mesh2, pen_options, element1, element2 );
+      if ( !penalty.valid ) {
+        tribol::atomicMax( &invalid_coefficients[0], 1 );
+        return;
+      }
+      const RealT penalty_stiffness = penalty.stiffness;
 
       if ( criteria.pair_spring_mass_cfl ) {
         bool local_invalid_mass = false;

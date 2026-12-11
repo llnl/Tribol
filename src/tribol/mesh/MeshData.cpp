@@ -17,6 +17,7 @@
 #include "tribol/common/ExecModel.hpp"
 #include "tribol/common/LoopExec.hpp"
 #include "tribol/common/Atomics.hpp"
+#include "tribol/enforcement/PenaltyStiffness.hpp"
 // Required by the explicit computeFaceData instantiations.
 #include "tribol/geom/ElementNormal.hpp"  // IWYU pragma: keep
 #include "tribol/integ/BasisFunction.hpp"
@@ -76,10 +77,10 @@ bool MeshElemData::isValidKinematicPenalty( PenaltyEnforcementOptions& pen_optio
       // However, it is not currently implemented because forAllExec would need
       // to know the execution mode at compile time to instantiate the correct reducer.
       forAllExec( exec_mode, this->m_num_cells, [mod, thickness, mod_ok, thickness_ok] TRIBOL_HOST_DEVICE( IndexT i ) {
-        if ( mod[i] <= 0. ) {
+        if ( !detail::isValidPenaltyStiffness( mod[i] ) ) {
           tribol::atomicMin( mod_ok.data(), static_cast<IndexT>( false ) );
         }
-        if ( thickness[i] <= 0. ) {
+        if ( !detail::isValidPenaltyStiffness( thickness[i] ) ) {
           tribol::atomicMin( thickness_ok.data(), static_cast<IndexT>( false ) );
         }
       } );  // end element loop
@@ -88,12 +89,12 @@ bool MeshElemData::isValidKinematicPenalty( PenaltyEnforcementOptions& pen_optio
       SLIC_WARNING_IF(
           !mod_ok_data_host[0],
           axom::fmt::format(
-              "MeshElemData::isValidKinematicPenalty(): invalid nonpositive element material modulus encountered." ) );
+              "MeshElemData::isValidKinematicPenalty(): element material modulus must be positive and finite." ) );
       ArrayT<IndexT, 1, MemorySpace::Host> thickness_ok_data_host( thickness_ok_data );
       SLIC_WARNING_IF(
           !thickness_ok_data_host[0],
           axom::fmt::format(
-              "MeshElemData::isValidKinematicPenalty(): invalid nonpositive element thickness encountered." ) );
+              "MeshElemData::isValidKinematicPenalty(): element thickness must be positive and finite." ) );
 
       if ( !mod_ok_data_host[0] || !thickness_ok_data_host[0] ) {
         return false;
