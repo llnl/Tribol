@@ -18,6 +18,24 @@
 
 namespace tribol {
 
+namespace detail {
+/** @brief Supply the same configured function for every pair. @tparam PairFunction Stored pair function type. */
+template <typename PairFunction>
+struct FixedPairFunctionFactory {
+  PairFunction pair_function;  ///< Owned pair function shared by all evaluations.
+
+  /**
+   * @brief Return the stored function.
+   * @param pair_index Unused index in the pair list.
+   * @return Reference to the stored function.
+   */
+  TRIBOL_HOST_DEVICE const PairFunction& operator()( IndexT TRIBOL_UNUSED_PARAM( pair_index ) ) const
+  {
+    return pair_function;
+  }
+};
+}  // namespace detail
+
 /** @brief Pair energy, quadrature status, and compressive-point activation. */
 struct PairEnergyValue {
   static constexpr IndexT size_values = 1;  ///< Scalar pair energy.
@@ -250,6 +268,22 @@ concept DifferentiablePairFunctionType =
       requires( PairFunctionValue<PairFunction>::size_values == PairFunction::size_values );
       { pair_value.data() } -> std::same_as<RealT*>;
     };
+
+namespace detail {
+/** @brief Pair function supplied by a factory. @tparam Factory Callable accepting an index in the pair list. */
+template <typename Factory>
+using FactoryPairFunction = std::remove_cvref_t<decltype( std::declval<const Factory&>()( std::declval<IndexT>() ) )>;
+}  // namespace detail
+
+/**
+ * @brief A callable that supplies a configured pair function for an index in the pair list.
+ *
+ * The return type determines coordinate and output sizes, including when the pair list is empty. Evaluators call the
+ * factory on their execution backend and hold the returned function's configuration fixed during differentiation.
+ * @tparam Factory Callable that can be invoked on the execution backend.
+ */
+template <typename Factory>
+concept PairFunctionFactory = requires { requires PairFunctionType<detail::FactoryPairFunction<Factory>>; };
 
 }  // namespace tribol
 
