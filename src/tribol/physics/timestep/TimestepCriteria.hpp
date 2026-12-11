@@ -144,14 +144,17 @@ TRIBOL_HOST_DEVICE inline RealT computeSurfaceElementNormalInverseMass(
 }
 
 /**
- * @brief Limit timestep when current interpenetration exceeds penetration_fraction * min(thickness1, thickness2).
+ * @brief Vote when current penetration exceeds penetration_fraction * min(thickness1, thickness2).
+ *
+ * The vote limits additional relative normal closing motion during one timestep to the allowed penetration. It does
+ * not subtract the penetration already present or require the next gap to be within the threshold.
  */
 struct CurrentGapTimestepCriterion {
   /**
    * @brief Evaluate the current-gap penetration criterion at one point using relative velocity along contact_normal.
    * @param point Geometric and kinematic state at the evaluation point.
    * @param settings Timestep settings supplying penetration_fraction.
-   * @return Allowable timestep, or +infinity if this criterion does not vote.
+   * @return Timestep allowing up to the permitted relative normal closing motion, or +infinity if there is no vote.
    */
   TRIBOL_HOST_DEVICE static RealT evaluate( const TimestepPointData& point, const TimestepSettings& settings )
   {
@@ -178,16 +181,19 @@ struct CurrentGapTimestepCriterion {
 };
 
 /**
- * @brief Limit timestep when velocity-projected gap over current_dt exceeds penetration_fraction * min(thickness1,
- * thickness2).
+ * @brief Vote when the incoming timestep projects the actual gap beyond the permitted penetration.
+ *
+ * The incoming timestep selects whether to vote. The vote limits relative normal closing motion during one timestep
+ * to penetration_fraction * min(thickness1, thickness2); it does not subtract the current gap or cap the vote at the
+ * incoming timestep. The returned vote therefore does not necessarily keep the projected gap within the threshold.
  */
 struct VelocityProjectionTimestepCriterion {
   /**
    * @brief Evaluate the velocity-projection criterion at one point using relative velocity along contact_normal.
    * @param point Geometric and kinematic state at the evaluation point.
    * @param settings Timestep settings supplying penetration_fraction.
-   * @param current_dt Incoming simulation timestep for velocity projection (<= 0 disables this criterion).
-   * @return Allowable timestep, or +infinity if this criterion does not vote.
+   * @param current_dt Incoming simulation timestep used to test the projected gap (<= 0 disables this criterion).
+   * @return Timestep allowing up to the permitted relative normal closing motion, or +infinity if there is no vote.
    */
   TRIBOL_HOST_DEVICE static RealT evaluate( const TimestepPointData& point, const TimestepSettings& settings,
                                             RealT current_dt )

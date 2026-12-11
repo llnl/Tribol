@@ -479,8 +479,10 @@ struct EnforcementOptions {
  * @brief Selects which allowable-timestep criteria are active during timestep voting.
  */
 struct TimestepCriteria {
-  bool current_gap = true;            ///< Limit timestep when current interpenetration exceeds pen_frac * thickness.
-  bool velocity_projection = true;    ///< Limit timestep when velocity-projected gap exceeds pen_frac * thickness.
+  /** @brief Vote when current penetration exceeds the limit; bound additional relative normal motion per timestep. */
+  bool current_gap = true;
+  /** @brief Test the actual gap projected over the incoming timestep; vote to bound relative normal motion per step. */
+  bool velocity_projection = true;
   bool nodal_penalty_cfl = true;      ///< Limit the timestep using the assembled penalty and damping matrices.
   bool pair_spring_mass_cfl = false;  ///< Pair-local spring-mass CFL from surface-element inverse masses and overlap.
   bool estimate_nodal_penalty_cfl = false;  ///< Use Lanczos also with a diagonal inverse mass on MFEM parent true DOFs.
