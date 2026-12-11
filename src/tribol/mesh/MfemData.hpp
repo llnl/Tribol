@@ -1211,6 +1211,12 @@ class MfemMeshData {
   MemorySpace GetMemorySpace() const { return mem_space_; }
 
   /**
+   * @brief Get the execution mode used by Tribol field assembly.
+   * @return Concrete or dynamic execution mode configured for this mesh data.
+   */
+  ExecutionMode GetExecutionMode() const { return exec_mode_; }
+
+  /**
    * @brief Sets the displacement threshold for triggering a new parallel decomposition
    *
    * @param val Threshold value
@@ -1403,6 +1409,10 @@ class MfemMeshData {
 
   /** @brief Whether new LOR transfer objects also retain an assembled Jacobian matrix. */
   bool retains_lor_jacobian_transfer_;
+
+  /// Retained while quadrature subdivision temporarily bypasses an otherwise unchanged LOR transfer.
+  std::unique_ptr<shared::ParSparseMat> cached_lor_transfer_mat_;
+  int cached_lor_factor_{ 0 };  ///< Refinement factor associated with cached_lor_transfer_mat_.
 
   /**
    * @brief Refinement factor for refined mesh
@@ -1903,8 +1913,9 @@ class SubmeshParentTransferMat {
 
   /**
    * @brief Assemble the submesh->parent DOF injection matrix
+   * @param memory_space Destination memory space for the assembled matrix.
    */
-  shared::ParSparseMat Assemble() const;
+  shared::ParSparseMat Assemble( shared::MemorySpace memory_space ) const;
 
  private:
   /// Boundary submesh finite element space
@@ -2015,9 +2026,10 @@ class RedecompJacobianAssembler {
    *
    * @param transfer Redecomp transfer route for the given row/col surface FE spaces
    * @param contributions Packed element Jacobian contributions for one row/col FE-space pairing
+   * @param memory_space Destination memory space for the assembled surface matrix.
    */
   RedecompJacobianAssembler( const redecomp::MatrixTransfer& transfer,
-                             std::vector<PackedPairJacobianContribs> contributions );
+                             std::vector<PackedPairJacobianContribs> contributions, shared::MemorySpace memory_space );
 
   /**
    * @brief Assemble the redecomp-stage matrix from flattened element contributions
@@ -2029,6 +2041,8 @@ class RedecompJacobianAssembler {
   const redecomp::MatrixTransfer& transfer_;
   /// Packed element Jacobian contributions (possibly aggregated from multiple sources)
   std::vector<PackedPairJacobianContribs> contributions_;
+  /// Destination memory space for the assembled surface matrix.
+  shared::MemorySpace memory_space_;
 };
 
 /**
@@ -2046,9 +2060,12 @@ class JacobianAssembler {
  public:
   /**
    * @brief Construct a composition utility with explicit row/col transfer chains
+   * @param row_transfer_ops Operators mapping solver row true DOFs to surface DOFs.
+   * @param col_transfer_ops Operators mapping solver column true DOFs to surface DOFs.
+   * @param memory_space Common memory space for all operators and intermediate matrices.
    */
   JacobianAssembler( std::vector<shared::ParSparseMatView> row_transfer_ops,
-                     std::vector<shared::ParSparseMatView> col_transfer_ops );
+                     std::vector<shared::ParSparseMatView> col_transfer_ops, shared::MemorySpace memory_space );
 
   /**
    * @brief Assemble the solver-visible Jacobian by composing the provided lor/submesh Jacobian
@@ -2062,6 +2079,8 @@ class JacobianAssembler {
   std::vector<shared::ParSparseMatView> row_transfer_ops_;
   /// Transfer operators mapping solver col true DOFs into the Jacobian's col DOF space
   std::vector<shared::ParSparseMatView> col_transfer_ops_;
+  /// Common memory space required by the input matrix and every retained transfer operator.
+  shared::MemorySpace memory_space_;
 };
 
 /**
@@ -2078,8 +2097,18 @@ class JacobianAssembler {
  * @note Performance: this struct currently stores the factorized chain. If profiling shows the repeated sparse
  * matrix multiplications in JacobianAssembler are a bottleneck, consider precomputing and caching the combined
  * pathway operator `M = ops[0] * ops[1] * ...` in UpdateJacobianXfer() and storing just `M`.
+ * @note Retained MFEM operators are deep-copied into owned matrices, so rebuilding an MFEM cache cannot invalidate a
+ * path.
  */
 struct MfemJacobianPath {
+  /**
+   * @brief Create an empty transfer path for one common algebra memory space.
+   * @param memory_space Memory space required for every retained operator in this path.
+   */
+  explicit MfemJacobianPath( shared::MemorySpace memory_space ) : memory_space( memory_space ) {}
+
+  /// Common memory space for retained operators and Jacobian algebra.
+  shared::MemorySpace memory_space;
   /// Solver-visible final FE space (defines the input true dofs)
   const mfem::ParFiniteElementSpace* final_fes{ nullptr };
   /// Surface FE space that the intermediate redecomp-to-surface Jacobian is assembled on
@@ -2133,6 +2162,9 @@ class MfemJacobianData {
    */
   MfemJacobianData( const MfemMeshData& parent_data, const MfemSubmeshData& submesh_data );
 
+  /** @return Common memory space used for retained operators and assembled Jacobians. */
+  shared::MemorySpace memorySpace() const { return memory_space_; }
+
   /**
    * @brief Builds new transfer data after a new redecomp mesh has been built
    */
@@ -2183,9 +2215,10 @@ class MfemJacobianData {
      * @param parent_data MFEM data associated with displacement and velocity
      * @param submesh_data Optional pressure/gap data; null builds only the displacement path.
      * @param submesh2parent_vdof_list Global parent vdof for each local submesh vdof
+     * @param memory_space Common memory space for retained transfer operators.
      */
     UpdateData( const MfemMeshData& parent_data, const MfemSubmeshData* submesh_data,
-                const mfem::Array<HYPRE_BigInt>& submesh2parent_vdof_list );
+                const mfem::Array<HYPRE_BigInt>& submesh2parent_vdof_list, shared::MemorySpace memory_space );
 
     /**
      * @brief Transfer pathway for parent-final Jacobians
@@ -2216,6 +2249,9 @@ class MfemJacobianData {
    * @brief MFEM and transfer data associated with displacement and velocity
    */
   const MfemMeshData& parent_data_;
+
+  /** @brief Common memory space for retained transfer operators and assembled Jacobians. */
+  shared::MemorySpace memory_space_;
 
   /**
    * @brief Pointer to pressure/gap transfer data; null for displacement-only formulations.

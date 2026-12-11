@@ -41,7 +41,7 @@ MfemVectorAssembler::MfemVectorAssembler( MfemVectorSpace space, std::vector<Mfe
 shared::ParVector MfemVectorAssembler::assemble( ExecutionMode execution_mode ) const
 {
   const bool use_device = isOnDevice( execution_mode );
-  const auto memory_space = use_device ? shared::ParVectorMemory::Device : shared::ParVectorMemory::Host;
+  const auto memory_space = shared::hypreMemorySpaceForExecution( execution_mode );
   auto* final_fes = const_cast<mfem::ParFiniteElementSpace*>( &space_.final_fes );
   shared::ParVector result( memory_space, final_fes );
   result.fill( 0.0 );
@@ -50,16 +50,15 @@ shared::ParVector MfemVectorAssembler::assemble( ExecutionMode execution_mode ) 
   local.SetSize( final_fes->GetVSize() );
   local = 0.0;
   space_.transfer( redecomp_values_, local );
-  if ( use_device ) {
-    shared::detail::HypreMemoryLocationGuard memory_guard( shared::ParVectorMemory::Device );
-    final_fes->GetProlongationMatrix()->MultTranspose( local, result.get() );
+  auto* mfem_prolongation = final_fes->Dof_TrueDof_Matrix();
+  const auto source_memory_space = shared::ParSparseMatView::memorySpaceOf( *mfem_prolongation );
+  if ( source_memory_space == memory_space ) {
+    shared::ParSparseMatView source( *mfem_prolongation );
+    source.multTranspose( local, result.get() );
   } else {
-    // A GPU-enabled MFEM build still selects its device conforming operator for a sequential Tribol formulation. Use
-    // the concrete HYPRE matrix so host execution updates the host-backed result.
-    shared::detail::HypreMemoryLocationGuard memory_guard( shared::ParVectorMemory::Host );
-    auto* prolongation = final_fes->Dof_TrueDof_Matrix();
-    prolongation->HostRead();
-    prolongation->MultTranspose( local, result.get() );
+    shared::ParSparseMatView source( *mfem_prolongation );
+    auto owned_prolongation = source.cloneTo( memory_space );
+    owned_prolongation.multTranspose( local, result.get() );
   }
   return result;
 }

@@ -142,6 +142,23 @@ inline bool isOnDevice( ExecutionMode exec )
   }
 }
 
+/**
+ * @brief Return the concrete memory space used by one execution mode.
+ * @param execution_mode Concrete host or device execution mode.
+ * @return Host for Sequential/OpenMP or Device for CUDA/HIP.
+ */
+inline MemorySpace memorySpaceForExecution( ExecutionMode execution_mode )
+{
+  if ( isOnDevice( execution_mode ) ) {
+#ifdef TRIBOL_USE_UMPIRE
+    return MemorySpace::Device;
+#else
+    SLIC_ERROR_ROOT( "Device execution requires device memory support." );
+#endif
+  }
+  return MemorySpace::Host;
+}
+
 }  // namespace shared
 
 #endif /* SRC_SHARED_COMMON_EXECMODEL_HPP_ */

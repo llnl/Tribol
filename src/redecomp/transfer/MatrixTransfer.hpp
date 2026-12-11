@@ -58,6 +58,7 @@ class MatrixTransfer {
    * @param test_elem_idx List of element IDs on the redecomp test space
    * @param trial_elem_idx List of element IDs on the redecomp trial space
    * @param src_elem_mat List of element-level dense matrices from the redecomp mesh
+   * @param destination_memory_space Memory space required for the returned matrix
    * @param parallel_assemble Performs parallel assembly (transforms to tdofs)
    * on the HypreParMatrix if true, returns ldofs otherwise
    * @return Owned pointer to mfem::HypreParMatrix on the parent mesh
@@ -69,6 +70,7 @@ class MatrixTransfer {
   shared::ParSparseMat TransferToParallel( const axom::Array<int>& test_elem_idx,
                                            const axom::Array<int>& trial_elem_idx,
                                            const axom::Array<mfem::DenseMatrix>& src_elem_mat,
+                                           shared::MemorySpace destination_memory_space,
                                            bool parallel_assemble = true ) const;
 
   /**
@@ -94,6 +96,7 @@ class MatrixTransfer {
    * @param trial_elem_idx List of element IDs on the redecomp trial space
    * @param src_elem_mat_data Flattened array of element-level dense matrix data from the redecomp mesh
    * @param src_elem_mat_offsets Offsets into src_elem_mat_data for each element
+   * @param destination_memory_space Memory space required for the returned matrix
    * @param parallel_assemble Performs parallel assembly (transforms to tdofs)
    * on the HypreParMatrix if true, returns ldofs otherwise
    * @return mfem::HypreParMatrix on the parent mesh (ldofs on the rows, global
@@ -105,12 +108,14 @@ class MatrixTransfer {
                                            const axom::Array<int>& trial_elem_idx,
                                            const axom::Array<RealT>& src_elem_mat_data,
                                            const axom::Array<int>& src_elem_mat_offsets,
+                                           shared::MemorySpace destination_memory_space,
                                            bool parallel_assemble = true ) const;
 
   /**
    * @brief Converts SparseMatrix from TransferToParallelSparse to HypreParMatrix
    *
    * @param sparse Finalized mfem::SparseMatrix returned from TransferToParallel
+   * @param destination_memory_space Memory space required for the returned matrix
    * @param parallel_assemble Performs parallel assembly (transforms to tdofs)
    * on the HypreParMatrix if true, returns ldofs otherwise
    * @return Owned pointer to mfem::HypreParMatrix on the parent mesh
@@ -119,7 +124,8 @@ class MatrixTransfer {
    * HypreParMatrix returned to transform it to the t-dofs if parallel_assemble
    * is false.
    */
-  shared::ParSparseMat ConvertToParSparseMat( mfem::SparseMatrix&& sparse, bool parallel_assemble = true ) const;
+  shared::ParSparseMat ConvertToParSparseMat( mfem::SparseMatrix&& sparse, shared::MemorySpace destination_memory_space,
+                                              bool parallel_assemble = true ) const;
 
  private:
   /**

@@ -1189,7 +1189,7 @@ void CouplingScheme::updateContactMultiplier()
   }
   auto* fes = const_cast<mfem::ParFiniteElementSpace*>( &getMfemSubmeshData()->GetSubmeshFESpace() );
   if ( !m_contact_multiplier || m_contact_multiplier->Size() != fes->GetTrueVSize() ) {
-    shared::ParVector multiplier( fes );
+    shared::ParVector multiplier( shared::hypreMemorySpaceForExecution( m_exec_mode ), fes );
     multiplier.fill( 0.0 );
     m_contact_multiplier.reset( multiplier.release() );
   }

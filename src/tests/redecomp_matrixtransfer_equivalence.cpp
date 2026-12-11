@@ -47,10 +47,9 @@ shared::RealT MaxAbsEntry( mfem::HypreParMatrix& mat )
 
 shared::RealT MaxAbsDiff( const shared::ParSparseMat& A, const shared::ParSparseMat& B )
 {
-  auto* A_nc = const_cast<mfem::HypreParMatrix*>( &A.get() );
-  auto* B_nc = const_cast<mfem::HypreParMatrix*>( &B.get() );
-  auto diff = shared::ParSparseMatView( A_nc ) - shared::ParSparseMatView( B_nc );
-  return MaxAbsEntry( diff.get() );
+  auto diff = shared::ConstParSparseMatView( A.get() ) - shared::ConstParSparseMatView( B.get() );
+  auto host_diff = diff.cloneTo( shared::MemorySpace::Host );
+  return MaxAbsEntry( host_diff.get() );
 }
 
 }  // namespace
@@ -102,11 +101,19 @@ TEST( MatrixTransfer, dense_and_flat_overloads_match )
   }
 
   redecomp::MatrixTransfer xfer( par_test_fes, par_trial_fes, redecomp_test_fes, redecomp_trial_fes );
+  std::vector<shared::MemorySpace> memory_spaces{ shared::MemorySpace::Host };
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+  memory_spaces.emplace_back( shared::MemorySpace::Device );
+#endif
 
-  for ( bool parallel_assemble : { false, true } ) {
-    auto A = xfer.TransferToParallel( elem_idx, elem_idx, elem_mats, parallel_assemble );
-    auto B = xfer.TransferToParallel( elem_idx, elem_idx, flat_data, flat_offsets, parallel_assemble );
-    EXPECT_LT( MaxAbsDiff( A, B ), 1.0e-13 );
+  for ( const auto memory_space : memory_spaces ) {
+    for ( bool parallel_assemble : { false, true } ) {
+      auto A = xfer.TransferToParallel( elem_idx, elem_idx, elem_mats, memory_space, parallel_assemble );
+      auto B = xfer.TransferToParallel( elem_idx, elem_idx, flat_data, flat_offsets, memory_space, parallel_assemble );
+      EXPECT_EQ( A.memorySpace(), memory_space );
+      EXPECT_EQ( B.memorySpace(), memory_space );
+      EXPECT_LT( MaxAbsDiff( A, B ), 1.0e-13 );
+    }
   }
 }
 
