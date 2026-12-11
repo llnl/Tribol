@@ -65,7 +65,7 @@ struct TimestepPairSpringMassData {
 };
 
 /**
- * @brief Point-level inputs for accumulating assembled nodal penalty CFL row sums.
+ * @brief Point-level inputs for accumulating native nodal penalty CFL row sums and point traces.
  */
 struct TimestepNodalPenaltyPointData {
   static constexpr int max_spatial_dim = 3;  ///< Maximum supported spatial dimension.
@@ -251,22 +251,25 @@ struct PairSpringMassCflTimestepCriterion {
 };
 
 /**
- * @brief Assembled nodal penalty CFL criterion.
+ * @brief Nodal penalty CFL criterion on native meshes and MFEM parent true DOFs.
  *
  * accumulatePoint() sums absolute row contributions of the mass-scaled penalty and damping matrices on non-MFEM
- * surface meshes. The largest row sums bound the largest eigenvalues. The timestep formula also accepts eigenvalue
- * bounds or estimates from the assembled matrices on MFEM parent true DOFs.
+ * surface meshes. It also accumulates each integration point's penalty trace on the DOFs that point loads. The smaller
+ * of the maximum row sum and maximum accumulated trace bounds the largest penalty eigenvalue. The timestep formula
+ * also accepts eigenvalue bounds or estimates from the assembled matrices on MFEM parent true DOFs.
  */
 struct NodalPenaltyCflTimestepCriterion {
   /**
-   * @brief Accumulate one active integration point's mass-normalized row-sum contributions into DOF buffers.
+   * @brief Accumulate one active integration point's mass-normalized penalty bounds into DOF buffers.
    * @param point Integration point weights, penalties, normal, basis values, inverse masses, and DOF indices.
    * @param penalty_row_sums Per-DOF normal-penalty row-sum accumulator (length >= max touched DOF + 1).
+   * @param penalty_trace_sums Per-DOF sum of penalty traces from points loading that DOF.
    * @param damping_row_sums Optional per-DOF damping row-sum accumulator (may be empty if undamped).
    * @param invalid_mass Single-element flag set to 1 if an invalid inverse mass or out-of-range DOF index is seen.
    */
   TRIBOL_HOST_DEVICE static void accumulatePoint( const TimestepNodalPenaltyPointData& point,
                                                   ArrayViewT<RealT> penalty_row_sums,
+                                                  ArrayViewT<RealT> penalty_trace_sums,
                                                   ArrayViewT<RealT> damping_row_sums, ArrayViewT<int> invalid_mass )
   {
     if ( point.integration_weight <= 0.0 ) {
@@ -280,6 +283,7 @@ struct NodalPenaltyCflTimestepCriterion {
     RealT sqrt_inv_mass[2][TimestepNodalPenaltyPointData::max_size_basis]
                        [TimestepNodalPenaltyPointData::max_spatial_dim]{};
     RealT normal_abs_sum = 0.0;
+    RealT normal_squared_sum = 0.0;
     RealT tangential_abs_sums[TimestepNodalPenaltyPointData::max_spatial_dim]{ 0.0, 0.0, 0.0 };
 
     for ( int surface = 0; surface < 2; ++surface ) {
@@ -293,7 +297,9 @@ struct NodalPenaltyCflTimestepCriterion {
           }
           const RealT sqrt_inv_m = std::sqrt( inv_m );
           sqrt_inv_mass[surface][basis_index][d] = sqrt_inv_m;
-          normal_abs_sum += abs_basis * std::abs( point.contact_normal[d] ) * sqrt_inv_m;
+          const RealT abs_normal_coeff = abs_basis * std::abs( point.contact_normal[d] ) * sqrt_inv_m;
+          normal_abs_sum += abs_normal_coeff;
+          normal_squared_sum += abs_normal_coeff * abs_normal_coeff;
 
           if ( include_tangential ) {
             for ( int row_d = 0; row_d < point.spatial_dim; ++row_d ) {
@@ -319,12 +325,15 @@ struct NodalPenaltyCflTimestepCriterion {
             continue;
           }
           const IndexT dof = point.dof_indices[surface][basis_index][d];
-          if ( dof < 0 || dof >= row_sums_size ) {
+          if ( dof < 0 || dof >= row_sums_size || dof >= penalty_trace_sums.size() ) {
             tribol::atomicMax( &invalid_mass[0], 1 );
             return;
           }
           const RealT abs_normal_coeff = abs_basis * std::abs( point.contact_normal[d] ) * sqrt_inv_m;
           tribol::atomicAdd( &penalty_row_sums[dof], weighted_penalty * abs_normal_coeff * normal_abs_sum );
+          if ( abs_normal_coeff > 0.0 ) {
+            tribol::atomicAdd( &penalty_trace_sums[dof], weighted_penalty * normal_squared_sum );
+          }
           if ( accumulate_damping ) {
             const RealT damping_contrib =
                 normal_damping_scale * abs_normal_coeff * normal_abs_sum +

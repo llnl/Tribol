@@ -142,21 +142,24 @@ class TimestepCalculator {
   }
 
   /**
-   * @brief Accumulate one integration point into nodal penalty CFL row sums when nodal_penalty_cfl is enabled.
+   * @brief Accumulate one integration point into native nodal penalty CFL bounds when nodal_penalty_cfl is enabled.
    * @param point Integration point data.
    * @param penalty_row_sums Per-DOF normal-penalty row-sum accumulator.
+   * @param penalty_trace_sums Per-DOF penalty trace accumulator.
    * @param damping_row_sums Optional per-DOF damping row-sum accumulator.
    * @param invalid_mass Single-element error flag.
    */
   TRIBOL_HOST_DEVICE void accumulateNodalPenaltyPoint( const TimestepNodalPenaltyPointData& point,
                                                        ArrayViewT<RealT> penalty_row_sums,
+                                                       ArrayViewT<RealT> penalty_trace_sums,
                                                        ArrayViewT<RealT> damping_row_sums,
                                                        ArrayViewT<int> invalid_mass ) const
   {
     if ( !settings_.active_criteria.nodal_penalty_cfl ) {
       return;
     }
-    NodalPenaltyCflTimestepCriterion::accumulatePoint( point, penalty_row_sums, damping_row_sums, invalid_mass );
+    NodalPenaltyCflTimestepCriterion::accumulatePoint( point, penalty_row_sums, penalty_trace_sums, damping_row_sums,
+                                                       invalid_mass );
   }
 
   /**

@@ -1593,10 +1593,13 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
       ( compute_local_surface_row_sums && include_damping ) ? size_penalty_row_sums : 0;
 
   ArrayT<RealT> penalty_row_sums_data( size_penalty_row_sums, size_penalty_row_sums, allocator_id );
+  ArrayT<RealT> penalty_trace_sums_data( size_penalty_row_sums, size_penalty_row_sums, allocator_id );
   ArrayT<RealT> damping_row_sums_data( size_damping_row_sums, size_damping_row_sums, allocator_id );
   penalty_row_sums_data.fill( 0.0 );
+  penalty_trace_sums_data.fill( 0.0 );
   damping_row_sums_data.fill( 0.0 );
   ArrayViewT<RealT> penalty_row_sums = penalty_row_sums_data.view();
+  ArrayViewT<RealT> penalty_trace_sums = penalty_trace_sums_data.view();
   ArrayViewT<RealT> damping_row_sums = damping_row_sums_data.view();
   ArrayT<int> invalid_cfl_data( { 0, 0, 0 }, allocator_id );
   auto invalid_surface_nodal_data = invalid_cfl_data.view().subspan( 0, 1 );
@@ -1737,30 +1740,35 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
             cfl_point.dof_indices[1][b][d] = mesh2_dof_offset + node_id * spatial_dim + d;
           }
         }
-        calculator.accumulateNodalPenaltyPoint( cfl_point, penalty_row_sums, damping_row_sums,
+        calculator.accumulateNodalPenaltyPoint( cfl_point, penalty_row_sums, penalty_trace_sums, damping_row_sums,
                                                 invalid_surface_nodal_data );
       }
     }
   } );
 
   RealT local_penalty_bound = 0.0;
+  RealT local_penalty_trace_bound = 0.0;
   RealT local_damping_bound = 0.0;
   if ( compute_local_surface_row_sums ) {
     ReduceMax<Exec, RealT> max_penalty( 0.0 );
+    ReduceMax<Exec, RealT> max_penalty_trace( 0.0 );
     ReduceMax<Exec, RealT> max_damping( 0.0 );
     const bool has_damping_sums = size_damping_row_sums > 0;
     forAllExec<Exec>( size_penalty_row_sums, [=] TRIBOL_HOST_DEVICE( IndexT dof ) {
       max_penalty.max( penalty_row_sums[dof] );
+      max_penalty_trace.max( penalty_trace_sums[dof] );
       if ( has_damping_sums ) {
         max_damping.max( damping_row_sums[dof] );
       }
     } );
     local_penalty_bound = max_penalty.get();
+    local_penalty_trace_bound = max_penalty_trace.get();
     local_damping_bound = max_damping.get();
   }
 
   ArrayT<int, 1, MemorySpace::Host> invalid_cfl_host( invalid_cfl_data );
   RealT global_penalty_bound = local_penalty_bound;
+  RealT global_penalty_trace_bound = local_penalty_trace_bound;
   RealT global_damping_bound = local_damping_bound;
   RealT global_dt = min_dt.get();
 
@@ -1769,11 +1777,12 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
     MPI_Allreduce( MPI_IN_PLACE, invalid_cfl_host.data(), invalid_cfl_host.size(), MPI_INT, MPI_MAX,
                    settings.communicator );
     if ( use_surface_penalty_cfl ) {
-      // Native mesh DOF indices are rank-local. Summing local maxima bounds any row assembled across ranks.
-      RealT bounds[2]{ global_penalty_bound, global_damping_bound };
-      MPI_Allreduce( MPI_IN_PLACE, bounds, 2, MPI_DOUBLE, MPI_SUM, settings.communicator );
+      // When native DOF indices differ between ranks, summing local maxima bounds both assembled row sums and traces.
+      RealT bounds[3]{ global_penalty_bound, global_penalty_trace_bound, global_damping_bound };
+      MPI_Allreduce( MPI_IN_PLACE, bounds, 3, MPI_DOUBLE, MPI_SUM, settings.communicator );
       global_penalty_bound = bounds[0];
-      global_damping_bound = bounds[1];
+      global_penalty_trace_bound = bounds[1];
+      global_damping_bound = bounds[2];
     }
     MPI_Allreduce( MPI_IN_PLACE, &global_dt, 1, MPI_DOUBLE, MPI_MIN, settings.communicator );
   }
@@ -1826,6 +1835,9 @@ RealT computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view, const Timestep
 #endif
 
   if ( criteria.nodal_penalty_cfl ) {
+    if ( use_surface_penalty_cfl ) {
+      global_penalty_bound = std::min( global_penalty_bound, global_penalty_trace_bound );
+    }
     const RealT nodal_penalty_dt = calculator.finalizeNodalPenaltyCfl( global_penalty_bound, global_damping_bound );
     if ( std::isfinite( nodal_penalty_dt ) && nodal_penalty_dt > 0.0 ) {
       global_dt = std::min( global_dt, nodal_penalty_dt );

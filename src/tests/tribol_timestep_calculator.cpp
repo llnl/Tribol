@@ -8,7 +8,7 @@
  * @brief Check individual timestep criteria, criterion selection, and diagnostics for missing fields.
  *
  * Portable tests check pair quadrature, minimum timestep reduction, and the accumulation of penalty and damping
- * row sums on every enabled execution backend.
+ * row sums and penalty traces on every enabled execution backend.
  */
 
 #include <algorithm>
@@ -158,15 +158,18 @@ namespace test_detail {
  * @tparam Exec Execution mode with access to every view.
  * @param points Input points.
  * @param penalty_sums Per-DOF penalty row sums initialized to zero.
+ * @param penalty_trace_sums Per-DOF penalty trace bounds initialized to zero.
  * @param damping_sums Per-DOF damping row sums initialized to zero.
  * @param invalid_data Single error flag initialized to zero.
  */
 template <ExecutionMode Exec>
 void accumulateCflPoints( ArrayViewT<const TimestepNodalPenaltyPointData> points, ArrayViewT<RealT> penalty_sums,
-                          ArrayViewT<RealT> damping_sums, ArrayViewT<int> invalid_data )
+                          ArrayViewT<RealT> penalty_trace_sums, ArrayViewT<RealT> damping_sums,
+                          ArrayViewT<int> invalid_data )
 {
   tribol::forAllExec<Exec>( points.size(), [=] TRIBOL_HOST_DEVICE( IndexT point_index ) {
-    NodalPenaltyCflTimestepCriterion::accumulatePoint( points[point_index], penalty_sums, damping_sums, invalid_data );
+    NodalPenaltyCflTimestepCriterion::accumulatePoint( points[point_index], penalty_sums, penalty_trace_sums,
+                                                       damping_sums, invalid_data );
   } );
 }
 
@@ -218,20 +221,24 @@ TEST_P( TimestepCalculatorExecutionTest, accumulates_penalty_and_damping_at_shar
   constexpr IndexT size_flag = 1;
   const auto points = copyToExecutionSpace<TimestepNodalPenaltyPointData>( { pt, pt } );
   ArrayT<RealT> device_penalty_sums( size_dofs, size_dofs, allocatorId() );
+  ArrayT<RealT> device_penalty_trace_sums( size_dofs, size_dofs, allocatorId() );
   ArrayT<RealT> device_damping_sums( size_dofs, size_dofs, allocatorId() );
   ArrayT<int> device_invalid_data( size_flag, size_flag, allocatorId() );
   device_penalty_sums.fill( 0.0 );
+  device_penalty_trace_sums.fill( 0.0 );
   device_damping_sums.fill( 0.0 );
   device_invalid_data.fill( 0 );
   tribol::dispatchExecutionMode( GetParam(), [&]<ExecutionMode Exec>() {
-    test_detail::accumulateCflPoints<Exec>( points.view(), device_penalty_sums.view(), device_damping_sums.view(),
-                                            device_invalid_data.view() );
+    test_detail::accumulateCflPoints<Exec>( points.view(), device_penalty_sums.view(), device_penalty_trace_sums.view(),
+                                            device_damping_sums.view(), device_invalid_data.view() );
   } );
   const ArrayT<RealT, 1, MemorySpace::Host> penalty_sums( device_penalty_sums );
+  const ArrayT<RealT, 1, MemorySpace::Host> penalty_trace_sums( device_penalty_trace_sums );
   const ArrayT<RealT, 1, MemorySpace::Host> damping_sums( device_damping_sums );
   const ArrayT<int, 1, MemorySpace::Host> invalid_data( device_invalid_data );
   EXPECT_EQ( invalid_data[0], 0 );
   EXPECT_EQ( penalty_sums[3], 0.0 );  // Constrained y displacement on the second node of geometry1.
+  EXPECT_EQ( penalty_trace_sums[3], 0.0 );
 
   // normal_abs_sum = |0.75|*1*2 + |-0.25|*1*0 + |0.5|*1*1 + |0.5|*1*1 = 1.5 + 0 + 0.5 + 0.5 = 2.5.
   // The first node of geometry1 has the largest mass-scaled basis value. Its penalty row is 37.5.
@@ -239,14 +246,95 @@ TEST_P( TimestepCalculatorExecutionTest, accumulates_penalty_and_damping_at_shar
   EXPECT_NEAR( damping_sums[1], 7.5, 1.0e-12 );
   EXPECT_NEAR( damping_sums[0], 2.0 * 2.0 * 1.5 * 2.5, 1.0e-12 );
   const RealT penalty_bound = *std::max_element( penalty_sums.begin(), penalty_sums.end() );
+  const RealT penalty_trace_bound = *std::max_element( penalty_trace_sums.begin(), penalty_trace_sums.end() );
   const RealT damping_bound = *std::max_element( damping_sums.begin(), damping_sums.end() );
   EXPECT_NEAR( penalty_bound, 37.5, 1.0e-12 );
+  EXPECT_NEAR( penalty_trace_bound, 27.5, 1.0e-12 );
   EXPECT_NEAR( damping_bound, 15.0, 1.0e-12 );
 
-  const RealT dt_cfl =
-      NodalPenaltyCflTimestepCriterion::timestepFromEigenvalues( penalty_bound, damping_bound, settings );
-  const RealT expected_omega = std::sqrt( 37.5 + 0.25 * 15.0 * 15.0 ) + 0.5 * 15.0;
+  const RealT dt_cfl = NodalPenaltyCflTimestepCriterion::timestepFromEigenvalues(
+      std::min( penalty_bound, penalty_trace_bound ), damping_bound, settings );
+  const RealT expected_omega = std::sqrt( 27.5 + 0.25 * 15.0 * 15.0 ) + 0.5 * 15.0;
   EXPECT_NEAR( dt_cfl, 1.8 / expected_omega, 1.0e-12 );
+}
+
+TEST_P( TimestepCalculatorExecutionTest, pair_trace_is_exact_for_partial_overlap_with_rotated_normal )
+{
+  TimestepNodalPenaltyPointData point;
+  point.integration_weight = 0.01;
+  point.penalty_stiffness = 100.0;
+  point.contact_normal[0] = 0.6;
+  point.contact_normal[1] = 0.8;
+  point.spatial_dim = 2;
+  point.size_basis[0] = 2;
+  point.size_basis[1] = 1;
+  point.basis_values[0][0] = 0.75;
+  point.basis_values[0][1] = 0.25;
+  point.basis_values[1][0] = 1.0;
+  for ( int basis_index = 0; basis_index < 2; ++basis_index ) {
+    for ( int component = 0; component < 2; ++component ) {
+      point.inverse_mass[0][basis_index][component] = 1.0;
+      point.dof_indices[0][basis_index][component] = 2 * basis_index + component;
+    }
+  }
+  point.dof_indices[1][0][0] = 4;
+  point.dof_indices[1][0][1] = 5;
+
+  const auto points = copyToExecutionSpace<TimestepNodalPenaltyPointData>( { point } );
+  ArrayT<RealT> device_penalty_sums( 6, 6, allocatorId() );
+  ArrayT<RealT> device_penalty_trace_sums( 6, 6, allocatorId() );
+  ArrayT<int> device_invalid_data( { 0 }, allocatorId() );
+  device_penalty_sums.fill( 0.0 );
+  device_penalty_trace_sums.fill( 0.0 );
+  tribol::dispatchExecutionMode( GetParam(), [&]<ExecutionMode Exec>() {
+    test_detail::accumulateCflPoints<Exec>( points.view(), device_penalty_sums.view(), device_penalty_trace_sums.view(),
+                                            {}, device_invalid_data.view() );
+  } );
+  const ArrayT<RealT, 1, MemorySpace::Host> penalty_sums( device_penalty_sums );
+  const ArrayT<RealT, 1, MemorySpace::Host> penalty_trace_sums( device_penalty_trace_sums );
+  const ArrayT<int, 1, MemorySpace::Host> invalid_data( device_invalid_data );
+  EXPECT_EQ( invalid_data[0], 0 );
+  EXPECT_NEAR( *std::max_element( penalty_trace_sums.begin(), penalty_trace_sums.end() ), 0.625, 1.0e-12 );
+  EXPECT_NEAR( *std::max_element( penalty_sums.begin(), penalty_sums.end() ), 0.84, 1.0e-12 );
+}
+
+TEST_P( TimestepCalculatorExecutionTest, row_sum_can_be_tighter_when_pairs_share_one_dof )
+{
+  TimestepNodalPenaltyPointData point;
+  point.integration_weight = 1.0;
+  point.penalty_stiffness = 1.0;
+  point.contact_normal[0] = 1.0;
+  point.spatial_dim = 2;
+  point.size_basis[0] = 2;
+  point.size_basis[1] = 1;
+  point.basis_values[0][0] = 0.75;
+  point.basis_values[0][1] = 0.25;
+  point.basis_values[1][0] = 1.0;
+  point.inverse_mass[0][0][0] = 1.0;
+  point.inverse_mass[0][1][0] = 1.0;
+  point.dof_indices[0][0][0] = 0;
+  point.dof_indices[0][1][0] = 1;
+  auto other_point = point;
+  other_point.dof_indices[0][0][0] = 2;
+
+  const auto points = copyToExecutionSpace<TimestepNodalPenaltyPointData>( { point, other_point } );
+  ArrayT<RealT> device_penalty_sums( 3, 3, allocatorId() );
+  ArrayT<RealT> device_penalty_trace_sums( 3, 3, allocatorId() );
+  ArrayT<int> device_invalid_data( { 0 }, allocatorId() );
+  device_penalty_sums.fill( 0.0 );
+  device_penalty_trace_sums.fill( 0.0 );
+  tribol::dispatchExecutionMode( GetParam(), [&]<ExecutionMode Exec>() {
+    test_detail::accumulateCflPoints<Exec>( points.view(), device_penalty_sums.view(), device_penalty_trace_sums.view(),
+                                            {}, device_invalid_data.view() );
+  } );
+  const ArrayT<RealT, 1, MemorySpace::Host> penalty_sums( device_penalty_sums );
+  const ArrayT<RealT, 1, MemorySpace::Host> penalty_trace_sums( device_penalty_trace_sums );
+  const ArrayT<int, 1, MemorySpace::Host> invalid_data( device_invalid_data );
+  EXPECT_EQ( invalid_data[0], 0 );
+  EXPECT_NEAR( *std::max_element( penalty_sums.begin(), penalty_sums.end() ), 0.75, 1.0e-12 );
+  EXPECT_NEAR( *std::max_element( penalty_trace_sums.begin(), penalty_trace_sums.end() ), 1.25, 1.0e-12 );
+  const RealT largest_eigenvalue = 0.6875;
+  EXPECT_GE( *std::max_element( penalty_sums.begin(), penalty_sums.end() ), largest_eigenvalue );
 }
 
 // TimestepCalculator respects runtime TimestepCriteria boolean toggles independently.

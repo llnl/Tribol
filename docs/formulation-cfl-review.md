@@ -1,9 +1,9 @@
 # Formulation CFL review notes
 
 Review of `feature/ebchin/formulation-cfl` against `bugfix/ebchin/par-sparse-mat-policy`. Work through the numbered
-items in order; none of the proposed code changes below has been made. The existing timestep-vote, sparse-matrix, and
-one- and two-rank MFEM formulation tests passed after rebuilding on this branch. Those tests do not establish the
-edge-case behavior discussed here.
+items in order; the native trace improvement in item 2 is implemented, but its MFEM and default-selection work remains.
+The existing timestep-vote, sparse-matrix, and one- and two-rank MFEM formulation tests passed after rebuilding on this
+branch. Those tests do not establish the edge-case behavior discussed here.
 
 ## 1. Clarify what the penetration timestep votes represent (resolved)
 
@@ -89,7 +89,7 @@ Compare against the largest eigenvalue of a small explicitly assembled reference
 overlap-growth policy separately.
 
 - [ ] Define the default guarantee: current frozen geometry or possible contact changes during the host timestep.
-- [ ] Add the pair-local trace bound alongside native row sums; compare both with exact small-system eigenvalues.
+- [x] Add the pair-local trace bound alongside native row sums; compare both with exact small-system eigenvalues.
 - [ ] Prove a guarded vector-only MFEM row-sum bound, then compare its cost and tightness with assembly.
 - [ ] Implement the chosen basis-aware bound and combine contributions at shared DOFs.
 - [ ] Decide how damping, MFEM LOR, and operator-only inverse mass are handled without an unsafe silent vote.

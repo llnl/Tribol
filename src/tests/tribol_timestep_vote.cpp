@@ -901,6 +901,44 @@ TEST_F( CommonPlaneTest, cfl_nodal_penalty_only_without_velocity )
   tribol::finalize();
 }
 
+TEST_F( CommonPlaneTest, cfl_nodal_penalty_uses_pair_trace_for_partially_constrained_face )
+{
+  this->m_mesh.mortarMeshId = 0;
+  this->m_mesh.nonmortarMeshId = 1;
+  this->m_mesh.setupContactMeshHex( 1, 1, 1, 0., 0., 0., 1., 1., 1.01, 1, 1, 1, 0., 0., 0.99, 1., 1., 2.0, 0., 0. );
+
+  this->m_mesh.allocateAndSetNodalInverseMass( m_mesh.mortarMeshId, 0.0, 0.0, 0.0 );
+  this->m_mesh.allocateAndSetNodalInverseMass( m_mesh.nonmortarMeshId, 0.0, 0.0, 0.0 );
+  const auto first_free_node = m_mesh.faceConn1[0];
+  const auto second_free_node = m_mesh.faceConn1[1];
+  ASSERT_LT( first_free_node, m_mesh.inv_mz1.size() );
+  ASSERT_LT( second_free_node, m_mesh.inv_mz1.size() );
+  const RealT first_free_inverse_mass = 1.0;
+  const RealT second_free_inverse_mass = 0.25;
+  m_mesh.inv_mz1[first_free_node] = first_free_inverse_mass;
+  m_mesh.inv_mz1[second_free_node] = second_free_inverse_mass;
+
+  tribol::TestControlParameters parameters;
+  parameters.penalty_ratio = false;
+  parameters.const_penalty = 8.0;
+  parameters.dt = 0.5;
+  parameters.enable_timestep_vote = true;
+  parameters.timestep_criteria = nodal_penalty_cfl_only_criteria;
+  parameters.explicit_integrator_stability_factor = 2.0;
+
+  const int test_mesh_update_err = this->m_mesh.tribolSetupAndUpdate(
+      tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS, tribol::NO_CASE, false, parameters );
+
+  EXPECT_EQ( test_mesh_update_err, 0 );
+  const RealT centroid_basis = 0.25;
+  const RealT penalty_stiffness = 4.0;
+  const RealT exact_eigenvalue =
+      penalty_stiffness * centroid_basis * centroid_basis * ( first_free_inverse_mass + second_free_inverse_mass );
+  EXPECT_NEAR( parameters.dt, 2.0 / std::sqrt( exact_eigenvalue ), 1.0e-10 );
+
+  tribol::finalize();
+}
+
 TEST_F( CommonPlaneTest, cfl_pair_spring_mass_asymmetric_and_rigid )
 {
   // Enabling only pair_spring_mass_cfl must match C_stab / sqrt(k_pen * A * (inv_m1 + inv_m2)).
