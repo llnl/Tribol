@@ -432,6 +432,17 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id,
                                                                   shared::MemorySpace destination_memory_space );
 
 /**
+ * @brief Return the derivative of nodal penalty pressure with respect to current parent-mesh coordinates.
+ *
+ * Open and zero-area pressure rows are zero. Returns null when the formulation did not compute nodal penalty pressure.
+ * The returned matrix is an independent copy; the coupling scheme retains its result.
+ *
+ * @param cs_id Coupling scheme id with a registered MFEM mesh.
+ * @return Caller-owned pressure-coordinate Jacobian, or null if unavailable.
+ */
+std::unique_ptr<mfem::HypreParMatrix> getMfemContactPressureJacobian( IndexT cs_id );
+
+/**
  * @brief Returns a legacy-method gap vector to a given mfem::Vector
  *
  * @note Reports a SLIC error if the scheme uses ContactFormulation; use getMfemContactGap() instead.

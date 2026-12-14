@@ -317,6 +317,7 @@ TEST_P( MfemEnergyMortarFormulationTest, returns_owned_outputs_for_each_calculat
     ASSERT_NE( retained_gap_result.weighted_gap_jacobian, nullptr );
     EXPECT_EQ( retained_gap_result.residual, nullptr );
     EXPECT_EQ( retained_gap_result.pressure, nullptr );
+    EXPECT_EQ( retained_gap_result.pressure_jacobian, nullptr );
     EXPECT_EQ( retained_gap_result.df_dx, nullptr );
     EXPECT_EQ( retained_gap_result.df_dp, nullptr );
     EXPECT_FALSE( retained_gap_result.energy.has_value() );
@@ -337,6 +338,7 @@ TEST_P( MfemEnergyMortarFormulationTest, returns_owned_outputs_for_each_calculat
   EXPECT_FALSE( retained_residual_result.time_step.has_value() );
   EXPECT_EQ( retained_residual_result.df_dp, nullptr );
   const bool nodal = std::get<0>( GetParam() ) == tribol::EnforcementLocation::Nodal;
+  EXPECT_EQ( retained_residual_result.pressure_jacobian != nullptr, nodal );
   EXPECT_EQ( retained_residual_result.gap != nullptr, nodal );
   EXPECT_EQ( retained_residual_result.pressure != nullptr, nodal );
   EXPECT_EQ( retained_residual_result.weighted_gap_jacobian != nullptr, nodal );
@@ -388,10 +390,16 @@ TEST_P( MfemEnergyMortarFormulationTest, result_getters_copy_to_explicit_memory_
     const auto host_gap = getMfemContactGap( coupling_scheme_id, shared::MemorySpace::Host );
     const auto host_pressure = getMfemContactPressure( coupling_scheme_id, shared::MemorySpace::Host );
     const auto host_gap_jacobian = getMfemWeightedGapJacobian( coupling_scheme_id, shared::MemorySpace::Host );
+    const auto pressure_jacobian = getMfemContactPressureJacobian( coupling_scheme_id );
     EXPECT_EQ( shared::ParVectorView::memorySpaceOf( host_gap ), shared::MemorySpace::Host );
     EXPECT_EQ( shared::ParVectorView::memorySpaceOf( host_pressure ), shared::MemorySpace::Host );
     ASSERT_NE( host_gap_jacobian, nullptr );
+    ASSERT_NE( pressure_jacobian, nullptr );
+    EXPECT_EQ( pressure_jacobian->Height(), host_pressure.Size() );
+    EXPECT_EQ( pressure_jacobian->Width(), coordinate_space_->GetTrueVSize() );
     EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( *host_gap_jacobian ), shared::MemorySpace::Host );
+  } else {
+    EXPECT_EQ( getMfemContactPressureJacobian( coupling_scheme_id ), nullptr );
   }
 
   EXPECT_EQ( getMfemDfDp( coupling_scheme_id, shared::MemorySpace::Host ), nullptr );
@@ -958,6 +966,21 @@ TEST_P( MfemEnergyMortarFormulationTest, assembled_residual_and_jacobian_match_d
   const tribol::RealT jacobian_error =
       std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, jacobian_action, jacobian_action ) );
   EXPECT_LT( jacobian_error, 2.0e-4 );
+
+  if ( std::get<0>( GetParam() ) == tribol::EnforcementLocation::Nodal ) {
+    ASSERT_NE( base_result.pressure, nullptr );
+    ASSERT_NE( base_result.pressure_jacobian, nullptr );
+    EXPECT_GT( mfem::InnerProduct( MPI_COMM_WORLD, *base_result.pressure, *base_result.pressure ), 0.0 );
+    mfem::Vector pressure_change( base_result.pressure->Size() );
+    shared::ConstParSparseMatView( *base_result.pressure_jacobian ).mult( coordinate_true_direction, pressure_change );
+    mfem::Vector finite_difference_pressure( *forward_result.pressure );
+    finite_difference_pressure -= *backward_result.pressure;
+    finite_difference_pressure *= 1.0 / ( 2.0 * step );
+    pressure_change -= finite_difference_pressure;
+    const tribol::RealT pressure_error =
+        std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, pressure_change, pressure_change ) );
+    EXPECT_LT( pressure_error, 2.0e-4 );
+  }
 }
 
 /** @brief Host edges used to register an unsupported contact method. */

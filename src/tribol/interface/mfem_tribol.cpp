@@ -958,6 +958,17 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id )
   return nullptr;
 }
 
+std::unique_ptr<mfem::HypreParMatrix> getMfemContactPressureJacobian( IndexT cs_id )
+{
+  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
+  SLIC_ERROR_ROOT_IF( !cs, "getMfemContactPressureJacobian(): coupling scheme does not exist." );
+  if ( cs->hasContactFormulation() ) {
+    return copyResultMatrix( cs->getContactFormulationResult().pressure_jacobian );
+  }
+  SLIC_ERROR_ROOT( "getMfemContactPressureJacobian() requires a contact formulation." );
+  return nullptr;
+}
+
 std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id,
                                                                   shared::MemorySpace destination_memory_space )
 {
