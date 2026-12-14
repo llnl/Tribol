@@ -384,8 +384,8 @@ class ParSparseMat : public ParSparseMatView {
    * @param row_starts Global row partitioning.
    * @param col_starts Global column partitioning.
    */
-  ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_Int local_num_rows, HYPRE_BigInt global_num_rows,
-                HYPRE_BigInt global_num_cols, HYPRE_Int* row_offsets, HYPRE_BigInt* column_indices, RealT* values,
+  ParSparseMat( MemorySpace memory_space, MPI_Comm comm, int local_num_rows, HYPRE_BigInt global_num_rows,
+                HYPRE_BigInt global_num_cols, int* row_offsets, HYPRE_BigInt* column_indices, RealT* values,
                 HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts );
 
   /**

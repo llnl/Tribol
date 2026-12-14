@@ -814,6 +814,8 @@ TEST_P( MfemCommonPlaneTest, matches_legacy_element_penalty_and_refreshes_refere
   setMfemUseCommonPlaneFormulation( coupling_scheme_id, false );
   redecomposeAndUpdate();
   mfem::Vector local_force( coordinate_space_->GetVSize() );
+  // The legacy response adds to the supplied vector; start at zero before comparing with the formulation.
+  local_force = 0.0;
   getMfemResponse( coupling_scheme_id, local_force );
   mfem::Vector true_force( coordinate_space_->GetTrueVSize() );
   coordinate_space_->GetProlongationMatrix()->MultTranspose( local_force, true_force );
