@@ -165,9 +165,9 @@ configuration and references to transfer data, but do not retain mesh views or p
 
 An **incoming timestep** is the simulation timestep supplied for velocity projection. A **timestep vote** is the
 limit a contact criterion supplies for the current configuration. The coupling schemes return the minimum available
-vote. A formulation represents the absence of a vote with an empty `time_step`.
+vote. A successful vote of positive infinity means no criterion limited the step. An empty formulation
+`time_step` means voting was skipped or failed. Check `time_step_failed` to distinguish these cases.
 
-The **penalty matrix** used for a Common Plane CFL vote describes the linear penalty response with the overlap
-geometry held fixed. The **residual Jacobian** includes the coordinate derivatives of the full residual. A
-**damping matrix** relates changes in velocity to changes in the damping response. Use **eigenvalue bound** for a
-conservative upper bound and **eigenvalue estimate** for an approximation from an iterative eigensolver.
+A **trace coefficient** bounds the squared surface displacement integral relative to the volume mass quadratic
+form. The [contact CFL estimate](contact-cfl.md) uses these coefficients to combine normal penalty stiffness
+with the adjacent bulk frequencies at each active pair, holding the overlap geometry fixed.

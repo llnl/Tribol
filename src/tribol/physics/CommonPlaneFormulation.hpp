@@ -155,17 +155,14 @@ class CommonPlaneFormulation final : public ContactFormulation {
    * @param residual_outputs Configured residual output mode (ResidualOnly or ResidualAndJacobian), retained by value.
    * @param pair_builder Owned pair search composition.
    * @param timestep_settings Optional timestep voting settings (std::nullopt disables timestep voting).
-   * @param parent_cfl_data MFEM transfer and mass data required for nodal penalty CFL.
    */
   CommonPlaneFormulation( PairRuleGenerator rule_generator, RealT penalty, GapDefinition gap,
                           ResidualOutputs residual_outputs, PairListBuilder pair_builder,
-                          std::optional<TimestepSettings> timestep_settings = std::nullopt,
-                          std::optional<detail::MfemParentPenaltyCflData> parent_cfl_data = std::nullopt )
+                          std::optional<TimestepSettings> timestep_settings = std::nullopt )
       : pair_integral_( std::move( rule_generator ), { penalty, std::move( gap ) } ),
         residual_outputs_( std::move( residual_outputs ) ),
         pair_builder_( std::move( pair_builder ) ),
-        timestep_settings_( timestep_settings ),
-        parent_cfl_data_( parent_cfl_data )
+        timestep_settings_( timestep_settings )
   {
   }
 
@@ -191,8 +188,7 @@ class CommonPlaneFormulation final : public ContactFormulation {
         result.time_step_failed = true;
       } else {
         result.time_step = TimestepCalculator( *timestep_settings_ )
-                               .template compute<Exec>( pairs, mesh1, mesh2, pair_integral_, inputs.dt,
-                                                        parent_cfl_data_ ? &*parent_cfl_data_ : nullptr );
+                               .template compute<Exec>( pairs, mesh1, mesh2, pair_integral_, inputs.dt );
         result.time_step_failed = !result.time_step.has_value();
       }
     }
@@ -205,7 +201,6 @@ class CommonPlaneFormulation final : public ContactFormulation {
   const ResidualOutputs residual_outputs_;  ///< Owns the selected assembly behavior -- residual or residual + jacobian
   PairListBuilder pair_builder_;            ///< Owned search composition.
   std::optional<TimestepSettings> timestep_settings_;  ///< Present when allowable timestep voting is enabled.
-  std::optional<detail::MfemParentPenaltyCflData> parent_cfl_data_;  ///< Required when nodal penalty CFL is enabled.
 };
 #endif
 

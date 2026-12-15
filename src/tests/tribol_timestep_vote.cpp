@@ -3,6 +3,7 @@
 //
 // SPDX-License-Identifier: (MIT)
 
+/** @file @brief Verify independent penetration and surface CFL votes on native Common Plane meshes. */
 // Tribol includes
 #include "tribol/interface/tribol.hpp"
 #include "tribol/utils/TestUtils.hpp"
@@ -38,12 +39,7 @@ using RealT = tribol::RealT;
 
 namespace {
 
-constexpr tribol::TimestepCriteria penetration_only_criteria{
-    .current_gap = true, .velocity_projection = true, .nodal_penalty_cfl = false, .pair_spring_mass_cfl = false };
-constexpr tribol::TimestepCriteria nodal_penalty_cfl_only_criteria{
-    .current_gap = false, .velocity_projection = false, .nodal_penalty_cfl = true, .pair_spring_mass_cfl = false };
-constexpr tribol::TimestepCriteria pair_spring_mass_cfl_only_criteria{
-    .current_gap = false, .velocity_projection = false, .nodal_penalty_cfl = false, .pair_spring_mass_cfl = true };
+constexpr tribol::TimestepCriteria penetration_only_criteria{ .contact_cfl = false };
 
 }  // namespace
 
@@ -846,231 +842,35 @@ TEST_F( CommonPlaneTest, large_velocity_small_separation )
 
   tribol::finalize();
 }
-
-TEST_F( CommonPlaneTest, cfl_nodal_penalty_only_without_velocity )
+// Nonmatching quadrilateral patches should give the same limit as a single full face at uniform stiffness.
+TEST_F( CommonPlaneTest, native_contact_cfl )
 {
-  // Enabling only nodal_penalty_cfl must compute the analytical CFL timestep without registering velocities or
-  // element thicknesses.
-  this->m_mesh.mortarMeshId = 0;
-  this->m_mesh.nonmortarMeshId = 1;
-
-  // Single conforming 1x1x1 hex on each block with overlap area = 1.0 and small interpenetration.
-  this->m_mesh.setupContactMeshHex( 1, 1, 1, 0., 0., 0., 1., 1., 1.01, 1, 1, 1, 0., 0., 0.99, 1., 1., 2.0, 0., 0. );
-
-  // Uniform inverse mass = 0.25 on both meshes (sqrt(inv_m) = 0.5).
-  this->m_mesh.allocateAndSetNodalInverseMass( m_mesh.mortarMeshId, 0.25, 0.25, 0.25 );
-  this->m_mesh.allocateAndSetNodalInverseMass( m_mesh.nonmortarMeshId, 0.25, 0.25, 0.25 );
-
-  tribol::TestControlParameters parameters;
-  parameters.penalty_ratio = false;
-  parameters.const_penalty = 8.0;  // Series penalty = 8 * 8 / (8 + 8) = 4.0.
-  parameters.dt = 0.5;             // Smaller than dt_cfl to verify dt_vote is returned unclamped.
-  parameters.enable_timestep_vote = true;
-  parameters.timestep_criteria = nodal_penalty_cfl_only_criteria;
-  parameters.explicit_integrator_stability_factor = 2.0;
-
-  int test_mesh_update_err = this->m_mesh.tribolSetupAndUpdate(
-      tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS, tribol::NO_CASE, false, parameters );
-
-  EXPECT_EQ( test_mesh_update_err, 0 );
-  // Single-point centroid on a 4-node quad has phi_a = 0.25 on each of the 4 nodes of both faces.
-  // normal_abs_sum = 8 * (0.25 * 0.5) = 1.0.
-  // Each z-DOF row sum = (area=1.0 * k_pen=4.0) * (0.25 * 0.5) * 1.0 = 0.5.
-  // dt_cfl = 2.0 / sqrt(0.5) = 2 * sqrt(2).
-  EXPECT_NEAR( parameters.dt, 2.0 / std::sqrt( 0.5 ), 1.0e-10 );
-
-  // An empty mortar scheme executes without a timestep criterion. Its input timestep must not cap the
-  // Common Plane limit, which is greater than the input.
-  constexpr tribol::IndexT no_vote_scheme = 1;
-  constexpr tribol::IndexT empty_mesh1 = 2;
-  constexpr tribol::IndexT empty_mesh2 = 3;
-  for ( const auto mesh_id : { empty_mesh1, empty_mesh2 } ) {
-    tribol::registerMesh( mesh_id, 0, 0, nullptr, tribol::QUAD, tribol::LINEAR_LAGRANGE, nullptr, nullptr, nullptr );
-  }
-  tribol::registerCouplingScheme( no_vote_scheme, empty_mesh1, empty_mesh2, tribol::SURFACE_TO_SURFACE, tribol::NO_CASE,
-                                  tribol::MORTAR_WEIGHTS, tribol::FRICTIONLESS, tribol::NULL_ENFORCEMENT,
-                                  tribol::BINNING_GRID, tribol::ExecutionMode::Sequential );
-  tribol::setLagrangeMultiplierOptions( no_vote_scheme, tribol::ImplicitEvalMode::MORTAR_WEIGHTS_EVAL,
-                                        tribol::SparseMode::MFEM_LINKED_LIST );
-  tribol::enableTimestepVote( no_vote_scheme, true );
-  ASSERT_TRUE( tribol::CouplingSchemeManager::getInstance().at( no_vote_scheme ).isValidCouplingScheme() );
-  RealT mixed_scheme_dt = 0.5;
-  EXPECT_EQ( tribol::update( 2, 0.0, mixed_scheme_dt ), 0 );
-  EXPECT_NEAR( mixed_scheme_dt, 2.0 / std::sqrt( 0.5 ), 1.0e-10 );
-
-  tribol::finalize();
-}
-
-TEST_F( CommonPlaneTest, cfl_nodal_penalty_uses_pair_trace_for_partially_constrained_face )
-{
-  this->m_mesh.mortarMeshId = 0;
-  this->m_mesh.nonmortarMeshId = 1;
-  this->m_mesh.setupContactMeshHex( 1, 1, 1, 0., 0., 0., 1., 1., 1.01, 1, 1, 1, 0., 0., 0.99, 1., 1., 2.0, 0., 0. );
-
-  this->m_mesh.allocateAndSetNodalInverseMass( m_mesh.mortarMeshId, 0.0, 0.0, 0.0 );
-  this->m_mesh.allocateAndSetNodalInverseMass( m_mesh.nonmortarMeshId, 0.0, 0.0, 0.0 );
-  const auto first_free_node = m_mesh.faceConn1[0];
-  const auto second_free_node = m_mesh.faceConn1[1];
-  ASSERT_LT( first_free_node, m_mesh.inv_mz1.size() );
-  ASSERT_LT( second_free_node, m_mesh.inv_mz1.size() );
-  const RealT first_free_inverse_mass = 1.0;
-  const RealT second_free_inverse_mass = 0.25;
-  m_mesh.inv_mz1[first_free_node] = first_free_inverse_mass;
-  m_mesh.inv_mz1[second_free_node] = second_free_inverse_mass;
-
-  tribol::TestControlParameters parameters;
-  parameters.penalty_ratio = false;
+  using namespace tribol;
+  m_mesh.mortarMeshId = 0;
+  m_mesh.nonmortarMeshId = 1;
+  m_mesh.setupContactMeshHex( 2, 2, 1, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 3, 3, 1, 0.0, 0.0, 0.99, 1.0, 1.0, 2.0, 0.0, 0.0 );
+  TestControlParameters parameters;
   parameters.const_penalty = 8.0;
-  parameters.dt = 0.5;
-  parameters.enable_timestep_vote = true;
-  parameters.timestep_criteria = nodal_penalty_cfl_only_criteria;
-  parameters.explicit_integrator_stability_factor = 2.0;
-
-  const int test_mesh_update_err = this->m_mesh.tribolSetupAndUpdate(
-      tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS, tribol::NO_CASE, false, parameters );
-
-  EXPECT_EQ( test_mesh_update_err, 0 );
-  const RealT centroid_basis = 0.25;
-  const RealT penalty_stiffness = 4.0;
-  const RealT exact_eigenvalue =
-      penalty_stiffness * centroid_basis * centroid_basis * ( first_free_inverse_mass + second_free_inverse_mass );
-  EXPECT_NEAR( parameters.dt, 2.0 / std::sqrt( exact_eigenvalue ), 1.0e-10 );
-
-  tribol::finalize();
-}
-
-TEST_F( CommonPlaneTest, cfl_pair_spring_mass_asymmetric_and_rigid )
-{
-  // Enabling only pair_spring_mass_cfl must match C_stab / sqrt(k_pen * A * (inv_m1 + inv_m2)).
-  this->m_mesh.mortarMeshId = 0;
-  this->m_mesh.nonmortarMeshId = 1;
-
-  this->m_mesh.setupContactMeshHex( 1, 1, 1, 0., 0., 0., 1., 1., 1.01, 1, 1, 1, 0., 0., 0.99, 1., 1., 2.0, 0., 0. );
-
-  // 4 nodes per face: mesh1 has inv_m = 1.0 per node -> face mass = 4.0 -> face inv_m1 = 0.25.
-  // mesh2 is rigid (inv_m = 0.0 -> face inv_m2 = 0.0).
-  this->m_mesh.allocateAndSetNodalInverseMass( m_mesh.mortarMeshId, 1.0, 1.0, 1.0 );
-  this->m_mesh.allocateAndSetNodalInverseMass( m_mesh.nonmortarMeshId, 0.0, 0.0, 0.0 );
-
-  tribol::TestControlParameters parameters;
   parameters.penalty_ratio = false;
-  parameters.const_penalty = 8.0;  // Series penalty = 4.0.
-  parameters.dt = 10.0;
-  parameters.enable_timestep_vote = true;
-  parameters.timestep_criteria = pair_spring_mass_cfl_only_criteria;
-  parameters.explicit_integrator_stability_factor = 2.0;
-
-  int test_mesh_update_err = this->m_mesh.tribolSetupAndUpdate(
-      tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS, tribol::NO_CASE, false, parameters );
-
-  EXPECT_EQ( test_mesh_update_err, 0 );
-  // stiffness_bound = 4.0 * 1.0 * (0.25 + 0.0) = 1.0 -> dt = 2.0 / sqrt(1.0) = 2.0.
-  EXPECT_NEAR( parameters.dt, 2.0, 1.0e-10 );
-
-  tribol::finalize();
-}
-
-TEST_F( CommonPlaneTest, missing_inverse_mass_reports_slic_error )
-{
-  // Each surface CFL criterion must report a SLIC error when the inverse masses it requires are missing.
-  this->m_mesh.mortarMeshId = 0;
-  this->m_mesh.nonmortarMeshId = 1;
-
-  this->m_mesh.setupContactMeshHex( 1, 1, 1, 0., 0., 0., 1., 1., 1.01, 1, 1, 1, 0., 0., 0.99, 1., 1., 2.0, 0., 0. );
-
-  tribol::TestControlParameters parameters;
-  parameters.penalty_ratio = false;
-  parameters.const_penalty = 8.0;
   parameters.dt = 1.0;
-  parameters.enable_timestep_vote = true;
-  for ( const auto criteria : { nodal_penalty_cfl_only_criteria, pair_spring_mass_cfl_only_criteria } ) {
-    parameters.timestep_criteria = criteria;
-    EXPECT_SLIC_ERROR( this->m_mesh.tribolSetupAndUpdate( tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS,
-                                                          tribol::NO_CASE, false, parameters ) );
-    tribol::finalize();
-  }
-}
-
-TEST_F( CommonPlaneTest, missing_inverse_mass_fails_update_with_nonfatal_errors )
-{
-  this->m_mesh.mortarMeshId = 0;
-  this->m_mesh.nonmortarMeshId = 1;
-  this->m_mesh.setupContactMeshHex( 1, 1, 1, 0., 0., 0., 1., 1., 1.01, 1, 1, 1, 0., 0., 0.99, 1., 1., 2.0, 0., 0. );
-
-  tribol::TestControlParameters parameters;
-  parameters.penalty_ratio = false;
-  parameters.const_penalty = 8.0;
-  parameters.dt = 1.0;
-  parameters.enable_timestep_vote = true;
-  parameters.timestep_criteria = nodal_penalty_cfl_only_criteria;
-
-  const bool abort_on_error = axom::slic::isAbortOnErrorsEnabled();
+  ASSERT_EQ( m_mesh.tribolSetupAndUpdate( COMMON_PLANE, PENALTY, FRICTIONLESS, NO_CASE, false, parameters ), 0 );
+  ArrayT<ContactCflElement> lower( m_mesh.numMortarFaces );
+  ArrayT<ContactCflElement> upper( m_mesh.numNonmortarFaces );
+  lower.fill( { 4.0, 9.0 } );
+  upper.fill( { 2.0 } );
+  registerContactCfl( 0, lower.view() );
+  registerContactCfl( 1, upper.view() );
+  setTimestepCriteria( 0, { .current_gap = false, .velocity_projection = false } );
+  enableTimestepVote( 0, true );
+  RealT dt = 0.1;
+  EXPECT_EQ( update( 2, 0.0, dt ), 0 );
+  EXPECT_NEAR( dt, 2.0 / std::sqrt( 4.0 * 6.0 + 9.0 ), 1.0e-12 );
+  lower.fill( { -1.0 } );
+  const bool abort = axom::slic::isAbortOnErrorsEnabled();
   axom::slic::disableAbortOnError();
-  const int status = this->m_mesh.tribolSetupAndUpdate( tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS,
-                                                        tribol::NO_CASE, false, parameters );
-  axom::slic::setAbortOnError( abort_on_error );
-  EXPECT_NE( status, 0 );
-  tribol::finalize();
-}
-
-TEST_F( CommonPlaneTest, native_rank_sharing_bounds_disjoint_and_shared_contact )
-{
-  this->m_mesh.mortarMeshId = 0;
-  this->m_mesh.nonmortarMeshId = 1;
-  this->m_mesh.setupContactMeshHex( 1, 1, 1, 0., 0., 0., 1., 1., 1.01, 1, 1, 1, 0., 0., 0.99, 1., 1., 2.0, 0., 0. );
-  this->m_mesh.allocateAndSetNodalInverseMass( m_mesh.mortarMeshId, 0.25, 0.25, 0.25 );
-  this->m_mesh.allocateAndSetNodalInverseMass( m_mesh.nonmortarMeshId, 0.25, 0.25, 0.25 );
-
-  tribol::TestControlParameters parameters;
-  parameters.penalty_ratio = false;
-  parameters.const_penalty = 8.0;
-  parameters.dt = 1.0;
-  parameters.enable_timestep_vote = true;
-  parameters.timestep_criteria = nodal_penalty_cfl_only_criteria;
-  ASSERT_EQ( this->m_mesh.tribolSetupAndUpdate( tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS,
-                                                tribol::NO_CASE, false, parameters ),
-             0 );
-
-  int rank_count = 1;
-#ifdef TRIBOL_USE_MPI
-  MPI_Comm_size( MPI_COMM_WORLD, &rank_count );
-#endif
-  const RealT default_dt = parameters.dt;
-  tribol::setNativeCflMaxRankSharing( 0, 1 );
-  RealT disjoint_dt = 1.0;
-  EXPECT_EQ( tribol::update( 2, 0.0, disjoint_dt ), 0 );
-  EXPECT_NEAR( disjoint_dt, default_dt * std::sqrt( rank_count ), 1.0e-10 );
-
-  tribol::setNativeCflMaxRankSharing( 0, rank_count );
-  RealT shared_dt = 1.0;
-  EXPECT_EQ( tribol::update( 3, 0.0, shared_dt ), 0 );
-  EXPECT_NEAR( shared_dt, default_dt, 1.0e-10 );
-
-  tribol::setNativeCflMaxRankSharing( 0, rank_count + 1 );
-  const bool abort_on_error = axom::slic::isAbortOnErrorsEnabled();
-  axom::slic::disableAbortOnError();
-  RealT invalid_count_dt = 1.0;
-  EXPECT_NE( tribol::update( 4, 0.0, invalid_count_dt ), 0 );
-  axom::slic::setAbortOnError( abort_on_error );
-
-#ifdef TRIBOL_USE_MPI
-  if ( rank_count > 1 ) {
-    int rank = 0;
-    MPI_Comm_rank( MPI_COMM_WORLD, &rank );
-    tribol::setNativeCflMaxRankSharing( 0, rank == 0 ? 1 : rank_count );
-    axom::slic::disableAbortOnError();
-    RealT invalid_dt = 1.0;
-    EXPECT_NE( tribol::update( 5, 0.0, invalid_dt ), 0 );
-    axom::slic::setAbortOnError( abort_on_error );
-  }
-#endif
-  tribol::setNativeCflMaxRankSharing( 0, 1 );
-  m_mesh.inv_mz1[m_mesh.faceConn1[0]] = -1.0;
-  axom::slic::disableAbortOnError();
-  RealT invalid_mass_dt = 1.0;
-  EXPECT_NE( tribol::update( 6, 0.0, invalid_mass_dt ), 0 );
-  axom::slic::setAbortOnError( abort_on_error );
-  tribol::finalize();
+  EXPECT_NE( update( 3, 0.0, dt ), 0 );
+  axom::slic::setAbortOnError( abort );
+  finalize();
 }
 
 int main( int argc, char* argv[] )

@@ -11,15 +11,7 @@
  * scalar fields, matrix block layouts and orientations, combined assembly views, host execution backends, and one- and
  * two-rank configurations.
  */
-#include <chrono>
 #include <cmath>
-#include <cstdlib>
-#include <iostream>
-#include <memory>
-#include <string>
-#ifdef TRIBOL_USE_CUDA
-#include <cuda_runtime.h>
-#endif
 #include "gtest/gtest.h"
 #include "SlicErrorTest.hpp"
 #include "axom/slic/core/SimpleLogger.hpp"
@@ -31,7 +23,6 @@
 #include "tribol/assembly/MfemVectorAssembler.hpp"
 #include "tribol/assembly/AssemblePairs.hpp"
 #include "tribol/assembly/MfemMatrixAssembler.hpp"
-#include "tribol/physics/timestep/TimestepCalculator.hpp"
 
 namespace {
 using namespace tribol;
@@ -133,76 +124,6 @@ struct JacobianEntryReader {
   }
 };
 
-struct PenaltyMatrixReader {
-  TRIBOL_HOST_DEVICE RealT operator()( IndexT pair, IndexT row, IndexT column ) const
-  {
-    return ( pair + 1.0 ) * coefficient( row ) * coefficient( column );
-  }
-
-  TRIBOL_HOST_DEVICE RealT coefficient( IndexT row ) const
-  {
-    const RealT basis = ( row / spatial_dim ) % nodes_per_edge == 0 ? 0.75 : 0.25;
-    const RealT normal = row % spatial_dim == 0 ? 0.6 : 0.8;
-    return ( row < pair_dofs / 2 ? 1.0 : -1.0 ) * basis * normal;
-  }
-};
-
-struct PenaltyRowSumReader {
-  TRIBOL_HOST_DEVICE RealT operator()( IndexT pair, IndexT row ) const
-  {
-    RealT absolute_row_sum = 0.0;
-    for ( IndexT column = 0; column < pair_dofs; ++column ) {
-      absolute_row_sum += std::abs( PenaltyMatrixReader{}( pair, row, column ) );
-    }
-    return absolute_row_sum;
-  }
-};
-
-struct DampingMatrixReader {
-  TRIBOL_HOST_DEVICE RealT operator()( IndexT pair, IndexT row, IndexT column ) const
-  {
-    const RealT row_basis = ( row / spatial_dim ) % nodes_per_edge == 0 ? 0.75 : 0.25;
-    const RealT column_basis = ( column / spatial_dim ) % nodes_per_edge == 0 ? 0.75 : 0.25;
-    const RealT row_sign = row < pair_dofs / 2 ? 1.0 : -1.0;
-    const RealT column_sign = column < pair_dofs / 2 ? 1.0 : -1.0;
-    const RealT row_normal = row % spatial_dim == 0 ? 0.6 : 0.8;
-    const RealT column_normal = column % spatial_dim == 0 ? 0.6 : 0.8;
-    constexpr RealT normal_rate = 1.25;
-    constexpr RealT tangential_rate = 0.5;
-    const RealT component_match = row % spatial_dim == column % spatial_dim ? 1.0 : 0.0;
-    return ( pair + 1.0 ) * row_sign * column_sign * row_basis * column_basis *
-           ( ( normal_rate - tangential_rate ) * row_normal * column_normal + tangential_rate * component_match );
-  }
-};
-
-/** @brief Select a normal penalty or damping pair matrix for parent-row comparison. */
-struct CflMatrixReader {
-  bool include_damping;  ///< True when the comparison uses rate and tangential damping.
-
-  /** @brief Read one pair matrix entry. @param pair Pair index. @param row Row DOF.
-   * @param column Column DOF. @return Matrix entry before parent assembly. */
-  TRIBOL_HOST_DEVICE RealT operator()( IndexT pair, IndexT row, IndexT column ) const
-  {
-    return include_damping ? DampingMatrixReader{}( pair, row, column ) : PenaltyMatrixReader{}( pair, row, column );
-  }
-};
-
-/** @brief Transfer a pair row's absolute entries before parent-DOF cancellation. */
-struct CflRowSumReader {
-  CflMatrixReader matrix;  ///< Penalty or damping entries selected by the comparison.
-
-  /** @brief Calculate an absolute row sum. @param pair Pair index. @param row Row DOF.
-   * @return Pair row sum before parent transfer. */
-  TRIBOL_HOST_DEVICE RealT operator()( IndexT pair, IndexT row ) const
-  {
-    RealT absolute_row_sum = 0.0;
-    for ( IndexT column = 0; column < pair_dofs; ++column ) {
-      absolute_row_sum += std::abs( matrix( pair, row, column ) );
-    }
-    return absolute_row_sum;
-  }
-};
-
 template <typename ResidualView, typename MatrixView, typename PairsView>
 struct ComposedAssemblyWriter {
   ResidualView residual;
@@ -236,21 +157,16 @@ class MfemResidualAndJacobianAssemblyTest : public testing::Test {
   static constexpr IndexT coupling_scheme_id = 0;
 
   /** @brief Build nonmatching linear surfaces and concentrate their Redecomp elements on rank zero. */
-  void SetUp() override { buildCouplingScheme( 2, 3 ); }
-
-  /** @brief Register the two patches and their parent transfer for a specified interface size.
-   * @param lower_boundary_edge_count Number of lower contact edges.
-   * @param upper_boundary_edge_count Number of upper contact edges.
-   * @param execution_mode Execution backend for the registered contact meshes.
-   */
-  void buildCouplingScheme( int lower_boundary_edge_count, int upper_boundary_edge_count,
-                            ExecutionMode execution_mode = ExecutionMode::Sequential )
+  void SetUp() override
   {
+    constexpr int lower_boundary_edge_count = 2;
+    constexpr int upper_boundary_edge_count = 3;
     constexpr int vertical_element_count = 1;
     constexpr int upper_contact_boundary_attribute = 5;
     constexpr int upper_noncontact_boundary_attribute = 6;
-    // The upper square begins at y=0.99, so its bottom edge overlaps the lower square's top edge by 0.01.
-    // Assembly tests prescribe pair values on these nonmatching surfaces instead of evaluating contact physics.
+    // The lower unit square has two edges across its top boundary. The upper square has three edges across its bottom
+    // boundary and begins at y=0.99, so the nonmatching contact surfaces overlap by 0.01. All assembly tests reuse this
+    // geometry but prescribe their own pair values instead of evaluating contact physics.
     parent_mesh_ = std::make_unique<mfem::ParMesh>( static_cast<const mfem::ParMesh&>( shared::ParMeshBuilder(
         MPI_COMM_WORLD, shared::MeshBuilder::Unify(
                             { shared::MeshBuilder::SquareMesh( lower_boundary_edge_count, vertical_element_count ),
@@ -270,7 +186,7 @@ class MfemResidualAndJacobianAssemblyTest : public testing::Test {
     registerMfemCouplingScheme( coupling_scheme_id, lower_mesh_id, upper_mesh_id, *parent_mesh_, *coordinates_,
                                 { lower_contact_boundary_attribute }, { upper_contact_boundary_attribute },
                                 SURFACE_TO_SURFACE, NO_CASE, COMMON_PLANE, FRICTIONLESS, PENALTY, BINNING_GRID,
-                                execution_mode );
+                                ExecutionMode::Sequential );
     constexpr RealT lower_mesh_penalty = 2.0;
     constexpr RealT upper_mesh_penalty = 6.0;
     setMfemKinematicConstantPenalty( coupling_scheme_id, lower_mesh_penalty, upper_mesh_penalty );
@@ -316,47 +232,6 @@ class MfemResidualAndJacobianAssemblyTest : public testing::Test {
       }
     }
     return element_pairs;
-  }
-
-  /** @brief Keep only pairs whose contact edges overlap in the horizontal direction.
-   * @return Owned list of geometric contact candidates, without contact search or quadrature.
-   */
-  ArrayT<InterfacePair> overlappingPairs()
-  {
-    const auto lower_mesh = scheme().getMesh1().getView();
-    const auto upper_mesh = scheme().getMesh2().getView();
-    ArrayT<InterfacePair> contact_pairs( 0, 0, lower_mesh.getAllocatorId() );
-    const auto all_pairs = pairs();
-    for ( const auto& pair : all_pairs ) {
-      const auto lower_start = lower_mesh.getPosition()[0][lower_mesh.getGlobalNodeId( pair.element_id1_, 0 )];
-      const auto lower_end = lower_mesh.getPosition()[0][lower_mesh.getGlobalNodeId( pair.element_id1_, 1 )];
-      const auto upper_start = upper_mesh.getPosition()[0][upper_mesh.getGlobalNodeId( pair.element_id2_, 0 )];
-      const auto upper_end = upper_mesh.getPosition()[0][upper_mesh.getGlobalNodeId( pair.element_id2_, 1 )];
-      const RealT overlap_end = std::min( std::max( lower_start, lower_end ), std::max( upper_start, upper_end ) );
-      const RealT overlap_start = std::max( std::min( lower_start, lower_end ), std::min( upper_start, upper_end ) );
-      if ( overlap_end > overlap_start ) {
-        contact_pairs.push_back( pair );
-      }
-    }
-    return contact_pairs;
-  }
-
-  /** @brief Select two nearby element IDs per lower edge without reading device-resident coordinates.
-   * @return Execution-accessible synthetic sparse pairs, for comparable host and device assembly runs.
-   */
-  ArrayT<InterfacePair> sparsePairsByIndex()
-  {
-    const auto lower_mesh = scheme().getMesh1().getView();
-    const auto upper_mesh = scheme().getMesh2().getView();
-    ArrayT<InterfacePair, 1, MemorySpace::Host> host_pairs( 0, 0, getResourceAllocatorID( MemorySpace::Host ) );
-    for ( IndexT lower_element = 0; lower_element < lower_mesh.numberOfElements(); ++lower_element ) {
-      const IndexT upper_element = lower_element * upper_mesh.numberOfElements() / lower_mesh.numberOfElements();
-      host_pairs.push_back( { lower_element, upper_element } );
-      if ( upper_element + 1 < upper_mesh.numberOfElements() ) {
-        host_pairs.push_back( { lower_element, upper_element + 1 } );
-      }
-    }
-    return ArrayT<InterfacePair>( host_pairs, lower_mesh.getAllocatorId() );
   }
 
   std::unique_ptr<mfem::ParMesh> parent_mesh_;                     ///< Parent patch mesh.
@@ -614,220 +489,6 @@ TEST_F( MfemResidualAndJacobianAssemblyTest, scalar_values_need_no_jacobian_data
 class MfemMatrixAssemblyTest : public MfemResidualAndJacobianAssemblyTest,
                                public testing::WithParamInterface<ExecutionMode> {};
 
-TEST_F( MfemResidualAndJacobianAssemblyTest, transferred_pair_row_sums_bound_assembled_parent_rows )
-{
-  auto& coupling_scheme = scheme();
-  const auto& mesh_data = *coupling_scheme.getMfemMeshData();
-  const auto& jacobian_data = *coupling_scheme.getMfemJacobianData();
-  const auto lower_mesh = coupling_scheme.getMesh1().getView();
-  const auto upper_mesh = coupling_scheme.getMesh2().getView();
-  const auto pair_list = pairs();
-  constexpr IndexT face_dofs = pair_dofs / 2;
-  for ( bool include_damping : { false, true } ) {
-    auto vector_assembler = tribol::detail::makeResidualVectorAssembler( mesh_data, lower_mesh, upper_mesh );
-    auto matrix_assembler = tribol::detail::makeResidualJacobianAssembler(
-        mesh_data, jacobian_data, lower_mesh, upper_mesh, pair_list.size(), pair_list.getAllocatorID() );
-    vector_assembler.addPairs<ExecutionMode::Sequential, pair_dofs, 2>(
-        pair_list, CflRowSumReader{ CflMatrixReader{ include_damping } } );
-    matrix_assembler.addPairs<ExecutionMode::Sequential, face_dofs, face_dofs, 4>( pair_list,
-                                                                                   CflMatrixReader{ include_damping } );
-
-    const auto vector_row_sums = vector_assembler.assemble();
-    const auto matrix = matrix_assembler.assemble();
-    mfem::Vector assembled_row_sums;
-    shared::ConstParSparseMatView( matrix.get() ).absRowSums( assembled_row_sums );
-    ASSERT_EQ( vector_row_sums.size(), assembled_row_sums.Size() );
-    RealT largest_assembled_row = assembled_row_sums.Size() > 0 ? assembled_row_sums.Max() : 0.0;
-    MPI_Allreduce( MPI_IN_PLACE, &largest_assembled_row, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD );
-    EXPECT_GT( largest_assembled_row, 0.0 );
-    for ( int row = 0; row < assembled_row_sums.Size(); ++row ) {
-      EXPECT_GE( vector_row_sums[row] + assembly_tolerance, assembled_row_sums[row] );
-    }
-  }
-}
-
-/** @brief Measure synthetic pair-row transfer and matrix assembly on a larger nonmatching interface. */
-class MfemLargeCflAssemblyBenchmark : public MfemResidualAndJacobianAssemblyTest {
- protected:
-  void SetUp() override
-  {
-    constexpr int default_lower_boundary_edge_count = 16;
-    const char* edge_count_setting = std::getenv( "TRIBOL_CFL_BENCHMARK_LOWER_EDGES" );
-    const int lower_boundary_edge_count =
-        edge_count_setting ? std::stoi( edge_count_setting ) : default_lower_boundary_edge_count;
-    ASSERT_GT( lower_boundary_edge_count, 0 );
-#ifdef TRIBOL_USE_CUDA
-    const ExecutionMode benchmark_mode =
-        std::getenv( "TRIBOL_CFL_BENCHMARK_GPU" ) ? ExecutionMode::Cuda : ExecutionMode::Sequential;
-#else
-    constexpr ExecutionMode benchmark_mode = ExecutionMode::Sequential;
-#endif
-    buildCouplingScheme( lower_boundary_edge_count, lower_boundary_edge_count + lower_boundary_edge_count / 2,
-                         benchmark_mode );
-  }
-};
-
-#ifdef TRIBOL_USE_CUDA
-TEST_F( MfemLargeCflAssemblyBenchmark, cuda_vector_bound_covers_parent_matrix_with_nonuniform_mass )
-{
-  if ( !std::getenv( "TRIBOL_CFL_BENCHMARK_GPU" ) ) {
-    GTEST_SKIP() << "Set TRIBOL_CFL_BENCHMARK_GPU=1 to exercise CUDA transfers.";
-  }
-  auto& coupling_scheme = scheme();
-  auto& mesh_data = *coupling_scheme.getMfemMeshData();
-  const auto& jacobian_data = *coupling_scheme.getMfemJacobianData();
-  const auto lower_mesh = coupling_scheme.getMesh1().getView();
-  const auto upper_mesh = coupling_scheme.getMesh2().getView();
-  const auto pair_list = sparsePairsByIndex();
-  constexpr IndexT face_dofs = pair_dofs / 2;
-
-  mfem::ParGridFunction inverse_mass( coordinate_space_.get() );
-  mfem::Vector true_mass( coordinate_space_->GetTrueVSize() );
-  const auto first_global_dof = coordinate_space_->GetMyTDofOffset();
-  for ( int dof = 0; dof < true_mass.Size(); ++dof ) {
-    const auto global_dof = first_global_dof + dof;
-    true_mass[dof] = global_dof % 7 == 0 ? 0.0 : 0.25 + 0.25 * ( global_dof % 3 );
-  }
-  inverse_mass.SetFromTrueDofs( true_mass );
-  mesh_data.SetParentInverseMass( inverse_mass );
-  ASSERT_TRUE( tribol::detail::canUseParentVectorCfl( mesh_data, false, ExecutionMode::Cuda ) );
-
-  auto vector_assembler = tribol::detail::makeResidualVectorAssembler( mesh_data, lower_mesh, upper_mesh );
-  auto matrix_assembler = tribol::detail::makeResidualJacobianAssembler(
-      mesh_data, jacobian_data, lower_mesh, upper_mesh, pair_list.size(), pair_list.getAllocatorID() );
-  vector_assembler.addPairs<ExecutionMode::Cuda, pair_dofs, 2>( pair_list, PenaltyRowSumReader{} );
-  matrix_assembler.addPairs<ExecutionMode::Cuda, face_dofs, face_dofs, 4>( pair_list, PenaltyMatrixReader{} );
-  const auto row_sums = vector_assembler.assemble( ExecutionMode::Cuda );
-  const auto matrix = matrix_assembler.assemble();
-  mfem::Vector assembled_rows;
-  shared::ConstParSparseMatView( matrix.get() ).absRowSums( assembled_rows );
-  const auto host_rows = row_sums.cloneTo( MemorySpace::Host );
-  const auto* vector_values = host_rows.get().HostRead();
-  const auto* matrix_values = assembled_rows.HostRead();
-  ASSERT_EQ( row_sums.size(), assembled_rows.Size() );
-  for ( int row = 0; row < assembled_rows.Size(); ++row ) {
-    EXPECT_GE( vector_values[row] + assembly_tolerance, matrix_values[row] );
-  }
-
-  const auto vector_bound = tribol::detail::computeParentVectorCflBound( row_sums, mesh_data );
-  const auto matrix_bound = tribol::detail::computeParentCflEigenvalue( matrix, mesh_data, false );
-  ASSERT_TRUE( vector_bound.has_value() );
-  ASSERT_TRUE( matrix_bound.has_value() );
-  EXPECT_GE( *vector_bound + assembly_tolerance, *matrix_bound );
-}
-#endif
-
-TEST_F( MfemLargeCflAssemblyBenchmark, DISABLED_benchmark_parent_cfl_vector_and_matrix_assembly )
-{
-  auto& coupling_scheme = scheme();
-  const auto& mesh_data = *coupling_scheme.getMfemMeshData();
-  const auto& jacobian_data = *coupling_scheme.getMfemJacobianData();
-  const auto lower_mesh = coupling_scheme.getMesh1().getView();
-  const auto upper_mesh = coupling_scheme.getMesh2().getView();
-  constexpr int repetitions = 20;
-  constexpr IndexT face_dofs = pair_dofs / 2;
-#ifdef TRIBOL_USE_CUDA
-  const bool benchmark_gpu = std::getenv( "TRIBOL_CFL_BENCHMARK_GPU" ) != nullptr;
-#else
-  constexpr bool benchmark_gpu = false;
-#endif
-  const bool use_index_pairs = benchmark_gpu || std::getenv( "TRIBOL_CFL_BENCHMARK_INDEX_PAIRS" ) != nullptr;
-
-  for ( bool sparse_contact : { true, false } ) {
-    if ( !sparse_contact && ( benchmark_gpu || std::getenv( "TRIBOL_CFL_BENCHMARK_LOWER_EDGES" ) ) ) {
-      continue;
-    }
-    const auto pair_list = sparse_contact ? ( use_index_pairs ? sparsePairsByIndex() : overlappingPairs() ) : pairs();
-    int global_pair_count = pair_list.size();
-    MPI_Allreduce( MPI_IN_PLACE, &global_pair_count, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
-    EXPECT_GT( global_pair_count, 0 );
-    const auto assemble_vector = [&]() {
-      auto assembler = tribol::detail::makeResidualVectorAssembler( mesh_data, lower_mesh, upper_mesh );
-#ifdef TRIBOL_USE_CUDA
-      if ( benchmark_gpu ) {
-        assembler.addPairs<ExecutionMode::Cuda, pair_dofs, 2>( pair_list, PenaltyRowSumReader{} );
-        return assembler.assemble( ExecutionMode::Cuda );
-      }
-#endif
-      assembler.addPairs<ExecutionMode::Sequential, pair_dofs, 2>( pair_list, PenaltyRowSumReader{} );
-      return assembler.assemble();
-    };
-    const auto assemble_matrix = [&]() {
-      auto assembler = tribol::detail::makeResidualJacobianAssembler( mesh_data, jacobian_data, lower_mesh, upper_mesh,
-                                                                      pair_list.size(), pair_list.getAllocatorID() );
-#ifdef TRIBOL_USE_CUDA
-      if ( benchmark_gpu ) {
-        assembler.addPairs<ExecutionMode::Cuda, face_dofs, face_dofs, 4>( pair_list, PenaltyMatrixReader{} );
-      } else
-#endif
-      {
-        assembler.addPairs<ExecutionMode::Sequential, face_dofs, face_dofs, 4>( pair_list, PenaltyMatrixReader{} );
-      }
-      return assembler.assemble();
-    };
-
-    if ( benchmark_gpu ) {
-      auto vector_warmup = assemble_vector();
-      auto matrix_warmup = assemble_matrix();
-      EXPECT_EQ( vector_warmup.size(), matrix_warmup.height() );
-#ifdef TRIBOL_USE_CUDA
-      EXPECT_EQ( vector_warmup.memorySpace(), MemorySpace::Device );
-#endif
-      mfem::Vector assembled_row_sums;
-      shared::ConstParSparseMatView( matrix_warmup.get() ).absRowSums( assembled_row_sums );
-      const auto host_row_sums = vector_warmup.cloneTo( MemorySpace::Host );
-      const auto* assembled_rows = assembled_row_sums.HostRead();
-      const auto* transferred_rows = host_row_sums.get().HostRead();
-      for ( int row = 0; row < assembled_row_sums.Size(); ++row ) {
-        EXPECT_GE( transferred_rows[row] + assembly_tolerance, assembled_rows[row] );
-      }
-    }
-#ifdef TRIBOL_USE_CUDA
-    if ( benchmark_gpu ) {
-      ASSERT_EQ( cudaDeviceSynchronize(), cudaSuccess );
-    }
-#endif
-    MPI_Barrier( MPI_COMM_WORLD );
-    const auto vector_start = std::chrono::steady_clock::now();
-    for ( int repetition = 0; repetition < repetitions; ++repetition ) {
-      auto row_sums = assemble_vector();
-      EXPECT_EQ( row_sums.size(), coordinate_space_->GetTrueVSize() );
-    }
-#ifdef TRIBOL_USE_CUDA
-    if ( benchmark_gpu ) {
-      ASSERT_EQ( cudaDeviceSynchronize(), cudaSuccess );
-    }
-#endif
-    const auto vector_end = std::chrono::steady_clock::now();
-
-    MPI_Barrier( MPI_COMM_WORLD );
-    const auto matrix_start = std::chrono::steady_clock::now();
-    for ( int repetition = 0; repetition < repetitions; ++repetition ) {
-      auto matrix = assemble_matrix();
-      EXPECT_EQ( matrix.height(), coordinate_space_->GetTrueVSize() );
-    }
-#ifdef TRIBOL_USE_CUDA
-    if ( benchmark_gpu ) {
-      ASSERT_EQ( cudaDeviceSynchronize(), cudaSuccess );
-    }
-#endif
-    const auto matrix_end = std::chrono::steady_clock::now();
-
-    const RealT vector_ms = std::chrono::duration<RealT, std::milli>( vector_end - vector_start ).count();
-    const RealT matrix_ms = std::chrono::duration<RealT, std::milli>( matrix_end - matrix_start ).count();
-    RealT max_times[2]{ vector_ms, matrix_ms };
-    MPI_Allreduce( MPI_IN_PLACE, max_times, 2, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD );
-    int rank = 0;
-    MPI_Comm_rank( MPI_COMM_WORLD, &rank );
-    if ( rank == 0 ) {
-      std::cout << "CFL pair-row assembly for " << global_pair_count << " "
-                << ( use_index_pairs ? "index-selected" : ( sparse_contact ? "overlapping" : "all-to-all" ) )
-                << " pairs on " << ( benchmark_gpu ? "CUDA" : "CPU" ) << " over " << repetitions
-                << " repetitions: vector " << max_times[0] << " ms, matrix " << max_times[1] << " ms\n";
-    }
-  }
-}
-
 // Rectangular packing must transfer scalar and coordinate spaces in either orientation, including nonmatching element
 // maps and a rank with no local pairs. Host and execution-space packing must produce the same nonsymmetric entries.
 TEST_P( MfemMatrixAssemblyTest, assembles_rectangular_matrices_in_both_orientations )
@@ -1034,12 +695,6 @@ int main( int argc, char** argv )
   MPI_Init( &argc, &argv );
   testing::InitGoogleTest( &argc, argv );
   axom::slic::SimpleLogger logger;
-#if defined( TRIBOL_USE_CUDA ) && defined( MFEM_USE_CUDA )
-  std::unique_ptr<mfem::Device> device;
-  if ( std::getenv( "TRIBOL_CFL_BENCHMARK_GPU" ) ) {
-    device = std::make_unique<mfem::Device>( "cuda" );
-  }
-#endif
   const int test_status = RUN_ALL_TESTS();
   MPI_Finalize();
   return test_status;

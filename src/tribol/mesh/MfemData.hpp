@@ -326,9 +326,6 @@ class ParentRedecompTransfer {
    */
   void RedecompToParent( const mfem::GridFunction& redecomp_src, mfem::Vector& parent_dst ) const;
 
-  /** @brief Return true when submesh DOFs map to distinct parent DOFs without sign changes. */
-  bool HasNonnegativeInjectiveSubmeshMap() const;
-
   /**
    * @brief Get the parent-linked boundary submesh finite element space
    * associated with this transfer object
@@ -859,51 +856,22 @@ class MfemMeshData {
    */
   std::vector<const RealT*> GetRedecompVelocityPtrs() const { return velocity_->GetRedecompFieldPtrs(); }
 
-  /**
-   * @brief Add/replace the parent component-wise inverse diagonal mass grid function
-   *
-   * @param inverse_mass Component-wise inverse diagonal mass grid function on the parent mesh
-   */
-  void SetParentInverseMass( const mfem::ParGridFunction& inverse_mass );
-
-  /**
-   * @brief Set/replace the parent true-DOF inverse mass operator (e.g., consistent mass solver)
-   *
-   * @param inverse_mass_operator Non-owning reference to an operator applying M^{-1} on parent displacement true DOFs
-   */
-  void SetParentInverseMassOperator( const mfem::Operator& inverse_mass_operator );
-
-  /**
-   * @brief Determine if an inverse diagonal mass grid function has been set
-   *
-   * @return true: Inverse diagonal mass grid function has been set
-   * @return false: Inverse diagonal mass grid function has not been set
-   */
-  bool HasInverseMass() const { return inverse_mass_ != nullptr; }
-
-  /** @brief Return true if a parent true-DOF inverse mass operator has been registered. */
-  bool HasInverseMassOperator() const { return inverse_mass_operator_ != nullptr; }
-
-  /** @brief Return true if either a parent inverse diagonal mass or an inverse mass operator has been registered. */
-  bool HasParentInverseMass() const { return inverse_mass_ != nullptr || inverse_mass_operator_ != nullptr; }
-
-  /** @brief Return the registered parent inverse diagonal mass, or nullptr if it has not been registered. */
-  const mfem::ParGridFunction* GetParentInverseMass() const
+  /** @brief Copy host data indexed by parent boundary element. @param boundary Local parent boundary entries. */
+  void SetContactCfl( std::vector<ContactCflElement> boundary )
   {
-    return inverse_mass_ ? &inverse_mass_->GetParentGridFn() : nullptr;
+    cfl_boundary_ = std::move( boundary );
+    has_cfl_ = true;
+    cfl_changed_ = true;
   }
 
-  /** @brief Return the registered parent inverse mass operator, or nullptr if it has not been registered. */
-  const mfem::Operator* GetParentInverseMassOperator() const { return inverse_mass_operator_; }
-
-  /**
-   * @brief Get pointers to component arrays of the inverse diagonal mass on the RedecompMesh
-   *
-   * @return std::vector<const RealT*> of length 3
-   *
-   * @note The third entry is nullptr in two dimensions
+  /** @brief Transfer parent face data to the current contact decomposition.
+   * @param rebuilt True when the mapping to contact elements changed.
+   * @return Views in mesh1 and mesh2 element order, valid until the next transfer.
    */
-  std::vector<const RealT*> GetRedecompInverseMassPtrs() const { return inverse_mass_->GetRedecompFieldPtrs(); }
+  std::pair<ArrayViewT<const ContactCflElement>, ArrayViewT<const ContactCflElement>> UpdateContactCfl( bool rebuilt );
+
+  /** @brief True when the host has registered boundary CFL data, including on ranks with no faces. */
+  bool HasContactCfl() const { return has_cfl_; }
 
   /**
    * @brief Clears all kinematic and rate penalty data
@@ -1519,12 +1487,11 @@ class MfemMeshData {
    */
   std::unique_ptr<ParentField> velocity_;
 
-  /**
-   * @brief Contains component-wise inverse diagonal mass grid function and transfer operators if set;
-   * nullptr otherwise
-   */
-  std::unique_ptr<ParentField> inverse_mass_;
-  const mfem::Operator* inverse_mass_operator_{ nullptr };
+  bool has_cfl_ = false;                         ///< Set collectively even when the local boundary is empty.
+  std::vector<ContactCflElement> cfl_boundary_;  ///< Host data copied in parent boundary order.
+  bool cfl_changed_ = false;                     ///< Transfer new fields even when the decomposition is reused.
+  ArrayT<ContactCflElement> cfl_mesh1_;          ///< Owned CFL entries on mesh1.
+  ArrayT<ContactCflElement> cfl_mesh2_;          ///< Owned CFL entries on mesh2.
 
   /**
    * @brief Kinematic constant contact penalty for the first Tribol registered mesh
@@ -2231,9 +2198,6 @@ class MfemJacobianData {
    * @brief Builds new transfer data after a new redecomp mesh has been built
    */
   void UpdateJacobianXfer();
-
-  /** @brief Return whether the transfer to parent true DOFs has been initialized. */
-  bool HasParentPath() const { return update_data_ != nullptr; }
 
   /**
    * @brief Assemble a solver-visible Jacobian on caller-provided final FE spaces

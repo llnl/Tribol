@@ -270,31 +270,8 @@ class MeshData {
      */
     TRIBOL_HOST_DEVICE const MultiViewArrayView<const RealT>& getVelocity() const { return m_vel; }
 
-    /**
-     * @brief Is the component-wise inverse diagonal mass vector populated?
-     *
-     * @return true if non-empty; false otherwise
-     */
-    TRIBOL_HOST_DEVICE bool hasInverseMass() const { return !m_inv_mass.empty(); }
-
-    /**
-     * @brief Get the component-wise nodal inverse diagonal mass array views
-     *
-     * @return array view of the nodal inverse mass arrays
-     */
-    TRIBOL_HOST_DEVICE const MultiViewArrayView<const RealT>& getInverseMass() const { return m_inv_mass; }
-
-    /**
-     * @brief Get one component of the inverse diagonal mass for a node
-     *
-     * @param node_id Global node index in this mesh
-     * @param component Spatial component index (0 <= component < spatialDim())
-     * @return Inverse diagonal mass entry
-     */
-    TRIBOL_HOST_DEVICE RealT getInverseMass( IndexT node_id, int component ) const
-    {
-      return m_inv_mass[component][node_id];
-    }
+    /** @brief Trace and local bulk data indexed by surface element, empty if unregistered. */
+    TRIBOL_HOST_DEVICE ArrayViewT<const ContactCflElement> contactCfl() const { return m_contact_cfl; }
 
     /**
      * @brief Is the nodal response vector populated?
@@ -480,8 +457,7 @@ class MeshData {
     /// Array of views of nodal velocity data
     const MultiViewArrayView<const RealT> m_vel;
 
-    /// Array of views of component-wise nodal inverse diagonal mass data
-    const MultiViewArrayView<const RealT> m_inv_mass;
+    const ArrayViewT<const ContactCflElement> m_contact_cfl;  ///< Current surface CFL entries.
 
     /// Array of views of nodal response data
     const MultiViewArrayView<RealT> m_response;
@@ -696,25 +672,8 @@ class MeshData {
    */
   bool hasVelocity() const { return !m_vel.empty(); }
 
-  /**
-   * @brief Set the pointers to the component-wise nodal inverse diagonal mass data
-   *
-   * @param inv_mx array of x-components of the nodal inverse diagonal mass
-   * @param inv_my array of y-components of the nodal inverse diagonal mass
-   * @param inv_mz array of z-components of the nodal inverse diagonal mass (3D only)
-   */
-  void setInverseMass( const RealT* inv_mx, const RealT* inv_my, const RealT* inv_mz );
-
-  /** @brief Drop the views of the registered inverse masses before their storage is released. */
-  void clearInverseMass() { m_inv_mass = {}; }
-
-  /**
-   * @brief Is the component-wise inverse diagonal mass vector populated?
-   *
-   * @return true vector is non-empty
-   * @return false vector is empty
-   */
-  bool hasInverseMass() const { return !m_inv_mass.empty(); }
+  /** @brief Reference the host's surface CFL data. @param field One entry per surface element. */
+  void setContactCfl( ArrayViewT<const ContactCflElement> field ) { m_contact_cfl = field; }
 
   /**
    * @brief Set the pointers to the nodal response data
@@ -780,12 +739,12 @@ class MeshData {
   MeshElemData m_element_data;   ///< method/enforcement specific element data
 
   // Nodal field data
-  MultiArrayView<const RealT> m_position;      ///< Coordinates of nodes in mesh
-  MultiArrayView<const RealT> m_ref_position;  ///< Reference coordinates of nodes in mesh
-  MultiArrayView<const RealT> m_disp;          ///< Nodal displacements
-  MultiArrayView<const RealT> m_vel;           ///< Nodal velocity
-  MultiArrayView<const RealT> m_inv_mass;      ///< Component-wise nodal inverse diagonal mass
-  MultiArrayView<RealT> m_response;            ///< Nodal responses (forces)
+  MultiArrayView<const RealT> m_position;             ///< Coordinates of nodes in mesh
+  MultiArrayView<const RealT> m_ref_position;         ///< Reference coordinates of nodes in mesh
+  MultiArrayView<const RealT> m_disp;                 ///< Nodal displacements
+  MultiArrayView<const RealT> m_vel;                  ///< Nodal velocity
+  ArrayViewT<const ContactCflElement> m_contact_cfl;  ///< Host or MFEM storage in connectivity order.
+  MultiArrayView<RealT> m_response;                   ///< Nodal responses (forces)
 
   ArrayT<RealT, 2> m_node_n;  ///< Outward unit node normals
 

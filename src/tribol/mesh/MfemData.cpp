@@ -645,20 +645,6 @@ void ParentRedecompTransfer::RedecompToParent( const mfem::GridFunction& redecom
   } );
 }
 
-bool ParentRedecompTransfer::HasNonnegativeInjectiveSubmeshMap() const
-{
-  const auto* mapped_dofs = submesh_to_parent_vdof_map_.Read( false );
-  std::vector<unsigned char> seen_parent_dofs( static_cast<std::size_t>( parent_fes_.GetVSize() ), 0 );
-  for ( int index = 0; index < submesh_to_parent_vdof_map_.Size(); ++index ) {
-    const int parent_dof = mapped_dofs[index];
-    if ( parent_dof < 0 || parent_dof >= parent_fes_.GetVSize() || seen_parent_dofs[parent_dof] ) {
-      return false;
-    }
-    seen_parent_dofs[parent_dof] = 1;
-  }
-  return true;
-}
-
 ParentField::ParentField( const mfem::ParGridFunction& parent_gridfn ) : parent_gridfn_{ parent_gridfn } {}
 
 void ParentField::SetParentGridFn( const mfem::ParGridFunction& parent_gridfn )
@@ -913,9 +899,6 @@ bool MfemMeshData::UpdateMfemMeshData( RealT binning_proximity_scale, int n_rank
   if ( velocity_ ) {
     velocity_->UpdateField( update_data_->vector_xfer_, use_device_ );
   }
-  if ( inverse_mass_ ) {
-    inverse_mass_->UpdateField( update_data_->vector_xfer_, use_device_ );
-  }
   TRIBOL_MARK_END( "Copy fields to Redecomp mesh" );
 
   if ( elem_thickness_ && ( rebuilt || thickness_changed_ ) ) {
@@ -1002,20 +985,42 @@ void MfemMeshData::SetParentVelocity( const mfem::ParGridFunction& velocity )
   }
 }
 
-void MfemMeshData::SetParentInverseMass( const mfem::ParGridFunction& inverse_mass )
+std::pair<ArrayViewT<const ContactCflElement>, ArrayViewT<const ContactCflElement>> MfemMeshData::UpdateContactCfl(
+    bool rebuilt )
 {
-  inverse_mass_operator_ = nullptr;
-  if ( inverse_mass_ ) {
-    inverse_mass_->SetParentGridFn( inverse_mass );
-  } else {
-    inverse_mass_ = std::make_unique<ParentField>( inverse_mass );
+  if ( rebuilt || cfl_changed_ ) {
+    auto* lor = GetLORMesh();
+    mfem::QuadratureSpace surface( lor ? lor : &submesh_, 0 );
+    mfem::QuadratureSpace local( &GetRedecompMesh(), 0 );
+    // One point per surface element stores the trace coefficient and local bulk frequency squared.
+    constexpr int components = 2;
+    mfem::QuadratureFunction values( surface, components );
+    mfem::QuadratureFunction transferred( local, components );
+    auto* entries = values.HostWrite();
+    for ( int i = 0; i < surface.GetNE(); ++i ) {
+      const int face = lor ? lor->GetRefinementTransforms().embeddings[i].parent : i;
+      const auto& data = cfl_boundary_[submesh_.GetParentElementIDMap()[face]];
+      entries[components * i] = data.inverse_mass_per_area;
+      entries[components * i + 1] = data.bulk_frequency_squared;
+    }
+    redecomp::RedecompTransfer transfer;
+    transfer.TransferToSerial( values, transferred );
+    const auto* data = transferred.Read( use_device_ );
+    auto gather = [&]( const Array1D<int>& map ) {
+      ArrayT<ContactCflElement> field( map.size(), map.size(), allocator_id_ );
+      const auto elements = map.view();
+      const auto output = field.view();
+      forAllExec( exec_mode_, map.size(), [=] TRIBOL_HOST_DEVICE( int i ) {
+        const int offset = components * elements[i];
+        output[i] = { data[offset], data[offset + 1] };
+      } );
+      return field;
+    };
+    cfl_mesh1_ = gather( GetElemMap1() );
+    cfl_mesh2_ = gather( GetElemMap2() );
+    cfl_changed_ = false;
   }
-}
-
-void MfemMeshData::SetParentInverseMassOperator( const mfem::Operator& inverse_mass_operator )
-{
-  inverse_mass_.reset( nullptr );
-  inverse_mass_operator_ = &inverse_mass_operator;
+  return { cfl_mesh1_.view(), cfl_mesh2_.view() };
 }
 
 void MfemMeshData::ClearAllPenaltyData()
@@ -1093,9 +1098,6 @@ void MfemMeshData::clearRedecompData()
   }
   if ( velocity_ ) {
     velocity_->ClearRedecompField();
-  }
-  if ( inverse_mass_ ) {
-    inverse_mass_->ClearRedecompField();
   }
   redecomp_response_.reset();
   redecomp_thickness_.reset();

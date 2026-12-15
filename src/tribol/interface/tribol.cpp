@@ -306,21 +306,6 @@ void setTimestepCriteria( IndexT cs_id, TimestepCriteria criteria )
 }
 
 //------------------------------------------------------------------------------
-void setNativeCflMaxRankSharing( IndexT cs_id, int max_rank_sharing )
-{
-  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
-  if ( !cs ) {
-    SLIC_ERROR_ROOT( "tribol::setNativeCflMaxRankSharing(): register the coupling scheme first." );
-    return;
-  }
-  if ( max_rank_sharing <= 0 ) {
-    SLIC_ERROR_ROOT( "tribol::setNativeCflMaxRankSharing(): rank sharing must be positive." );
-    return;
-  }
-  cs->getParameters().native_cfl_max_rank_sharing = max_rank_sharing;
-}
-
-//------------------------------------------------------------------------------
 void setExplicitIntegratorStabilityFactor( IndexT cs_id, RealT stability_factor )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
@@ -609,27 +594,14 @@ void registerNodalVelocities( IndexT mesh_id, const RealT* vx, const RealT* vy, 
 }  // end registerNodalVelocities()
 
 //------------------------------------------------------------------------------
-void registerNodalInverseMass( IndexT mesh_id, const RealT* inverse_mass_x, const RealT* inverse_mass_y,
-                               const RealT* inverse_mass_z )
+void registerContactCfl( IndexT mesh_id, ArrayViewT<const ContactCflElement> field )
 {
-  auto mesh = MeshManager::getInstance().findData( mesh_id );
-
+  auto* mesh = MeshManager::getInstance().findData( mesh_id );
   if ( !mesh ) {
-    SLIC_ERROR_ROOT( "tribol::registerNodalInverseMass(): no mesh with id " << mesh_id << " exists." );
+    SLIC_ERROR_ROOT( "Register the contact mesh before calling registerContactCfl()." );
     return;
   }
-
-  if ( mesh->numberOfNodes() > 0 && ( inverse_mass_x == nullptr || inverse_mass_y == nullptr ) ) {
-    SLIC_ERROR_ROOT( "tribol::registerNodalInverseMass(): x and y inverse mass pointers must be non-null." );
-    return;
-  }
-
-  if ( mesh->numberOfNodes() > 0 && mesh->spatialDim() == 3 && inverse_mass_z == nullptr ) {
-    SLIC_ERROR_ROOT( "tribol::registerNodalInverseMass(): z inverse mass pointer must be non-null for a 3D mesh." );
-    return;
-  }
-
-  mesh->setInverseMass( inverse_mass_x, inverse_mass_y, inverse_mass_z );
+  mesh->setContactCfl( field );
 }
 
 //------------------------------------------------------------------------------

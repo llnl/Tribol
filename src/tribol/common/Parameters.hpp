@@ -475,6 +475,12 @@ struct EnforcementOptions {
   LagrangeMultiplierImplicitOptions lm_implicit_options;
 };
 
+/** @brief Host data for one surface element and its adjacent volume element. */
+struct ContactCflElement {
+  RealT inverse_mass_per_area;         ///< Surface trace coefficient in area per mass (length per mass in 2D).
+  RealT bulk_frequency_squared = 0.0;  ///< Local undamped bulk angular frequency squared, before safety factors.
+};
+
 /**
  * @brief Selects which allowable-timestep criteria are active during timestep voting.
  */
@@ -483,31 +489,21 @@ struct TimestepCriteria {
   bool current_gap = true;
   /** @brief Test the actual gap projected over the incoming timestep; vote to bound relative normal motion per step. */
   bool velocity_projection = true;
-  bool nodal_penalty_cfl = true;      ///< Limit the timestep using nodal penalty and damping bounds.
-  bool pair_spring_mass_cfl = false;  ///< Pair-local spring-mass CFL from surface-element inverse masses and overlap.
-  bool estimate_nodal_penalty_cfl = false;  ///< Use Lanczos also with a diagonal inverse mass on MFEM parent true DOFs.
+  bool contact_cfl = true;  ///< Combine normal penalty and adjacent bulk frequencies on active pairs.
 
   /** @brief Return true if at least one timestep criterion is enabled. */
-  TRIBOL_HOST_DEVICE constexpr bool anyEnabled() const
-  {
-    return current_gap || velocity_projection || nodal_penalty_cfl || pair_spring_mass_cfl;
-  }
+  TRIBOL_HOST_DEVICE constexpr bool anyEnabled() const { return current_gap || velocity_projection || contact_cfl; }
 
   /** @brief Return true if any enabled criterion reads nodal velocities. */
   TRIBOL_HOST_DEVICE constexpr bool requiresVelocity() const { return current_gap || velocity_projection; }
 
   /** @brief Return true if any enabled criterion reads element thicknesses. */
   TRIBOL_HOST_DEVICE constexpr bool requiresElementThickness() const { return current_gap || velocity_projection; }
-
-  /** @brief Return true if any enabled criterion reads inverse mass data. */
-  TRIBOL_HOST_DEVICE constexpr bool requiresInverseMass() const { return nodal_penalty_cfl || pair_spring_mass_cfl; }
-
   /** @brief Compare two criterion selections for equality. */
   TRIBOL_HOST_DEVICE constexpr bool operator==( const TimestepCriteria& other ) const
   {
     return current_gap == other.current_gap && velocity_projection == other.velocity_projection &&
-           nodal_penalty_cfl == other.nodal_penalty_cfl && pair_spring_mass_cfl == other.pair_spring_mass_cfl &&
-           estimate_nodal_penalty_cfl == other.estimate_nodal_penalty_cfl;
+           contact_cfl == other.contact_cfl;
   }
 };
 
@@ -529,8 +525,6 @@ struct Parameters {
   ///! Dimensionless explicit-integrator stability factor for CFL limits (2.0 for central difference).
   RealT explicit_integrator_stability_factor = 2.0;
   TimestepCriteria timestep_criteria{};  ///! Active timestep criteria when enable_timestep_vote is true.
-  ///! Upper bound on ranks sharing a native contact DOF; 0 sums per-rank maxima.
-  int native_cfl_max_rank_sharing = 0;
 
   int vis_cycle_incr = 100;           ///! Frequency for visualizations dumps
   VisType vis_type = VIS_NONE;        ///! Type of interface physics visualization output

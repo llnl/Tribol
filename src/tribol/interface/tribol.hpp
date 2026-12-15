@@ -188,21 +188,9 @@ void enableQuadratureSubdivision( IndexT cs_id, bool enabled,
 void setTimestepCriteria( IndexT cs_id, TimestepCriteria criteria );
 
 /**
- * @brief Bound the number of MPI ranks whose native contact contributions can share one contact DOF.
- *
- * Native meshes have no global DOF IDs. Tribol bounds the assembled CFL row sums by multiplying the largest local
- * bound by this count. Specify an upper bound, not the average sharing count; by default Tribol sums per-rank maxima.
- * This setting does not affect MFEM parent true-DOF CFL calculations. All ranks must use the same value.
- *
- * @param cs_id Registered coupling scheme ID.
- * @param max_rank_sharing Positive upper bound on ranks sharing any native contact DOF, at most the communicator size.
- */
-void setNativeCflMaxRankSharing( IndexT cs_id, int max_rank_sharing );
-
-/**
  * @brief Set the dimensionless stability factor for explicit penalty CFL timestep criteria.
  *
- * Tribol divides this factor by the calculated contact frequency. The nodal penalty criterion holds the overlap
+ * Tribol divides this factor by the calculated contact frequency. The contact CFL criterion holds the overlap
  * geometry fixed. For central difference, the default undamped stability factor is 2.0.
  *
  * @param cs_id Registered coupling scheme ID.
@@ -383,18 +371,12 @@ void registerNodalDisplacements( IndexT mesh_id, const RealT* dx, const RealT* d
 void registerNodalVelocities( IndexT mesh_id, const RealT* vx, const RealT* vy, const RealT* vz = nullptr );
 
 /**
- * @brief Register component-wise inverse diagonal nodal masses on a contact surface.
- *
- * Zero entries represent constrained degrees of freedom with infinite effective mass. Each array has one entry
- * per finite-element node. Tribol references the arrays, which must remain valid while registered.
- *
- * @param mesh_id ID of the registered contact mesh.
- * @param inverse_mass_x Array of x-component inverse diagonal nodal masses.
- * @param inverse_mass_y Array of y-component inverse diagonal nodal masses.
- * @param inverse_mass_z Array of z-component inverse diagonal nodal masses (3D only).
+ * @brief Register contact CFL data for undamped frictionless Common Plane. See docs/contact-cfl.md.
+ * @param mesh_id Registered native contact mesh.
+ * @param field One entry per surface element in connectivity order. Keep the array accessible to the execution
+ * backend until replaced or the mesh is registered again. An empty view clears the field.
  */
-void registerNodalInverseMass( IndexT mesh_id, const RealT* inverse_mass_x, const RealT* inverse_mass_y,
-                               const RealT* inverse_mass_z = nullptr );
+void registerContactCfl( IndexT mesh_id, ArrayViewT<const ContactCflElement> field );
 
 /*!
  * \brief Registers nodal reference coords on the contact surface. Reference coordinates refer to the original mesh
