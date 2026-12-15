@@ -326,6 +326,9 @@ class ParentRedecompTransfer {
    */
   void RedecompToParent( const mfem::GridFunction& redecomp_src, mfem::Vector& parent_dst ) const;
 
+  /** @brief Return true when submesh DOFs map to distinct parent DOFs without sign changes. */
+  bool HasNonnegativeInjectiveSubmeshMap() const;
+
   /**
    * @brief Get the parent-linked boundary submesh finite element space
    * associated with this transfer object

@@ -188,10 +188,12 @@ class CommonPlaneFormulation final : public ContactFormulation {
         SLIC_ERROR(
             "CommonPlaneFormulation::computeNodalResiduals(): compute_time_step requires timestep settings. "
             "Enable timestep voting via enableTimestepVote() before constructing the formulation." );
+        result.time_step_failed = true;
       } else {
         result.time_step = TimestepCalculator( *timestep_settings_ )
                                .template compute<Exec>( pairs, mesh1, mesh2, pair_integral_, inputs.dt,
                                                         parent_cfl_data_ ? &*parent_cfl_data_ : nullptr );
+        result.time_step_failed = !result.time_step.has_value();
       }
     }
     return result;

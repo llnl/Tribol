@@ -529,6 +529,8 @@ struct Parameters {
   ///! Dimensionless explicit-integrator stability factor for CFL limits (2.0 for central difference).
   RealT explicit_integrator_stability_factor = 2.0;
   TimestepCriteria timestep_criteria{};  ///! Active timestep criteria when enable_timestep_vote is true.
+  ///! Upper bound on ranks sharing a native contact DOF; 0 sums per-rank maxima.
+  int native_cfl_max_rank_sharing = 0;
 
   int vis_cycle_incr = 100;           ///! Frequency for visualizations dumps
   VisType vis_type = VIS_NONE;        ///! Type of interface physics visualization output

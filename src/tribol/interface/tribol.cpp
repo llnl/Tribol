@@ -306,6 +306,21 @@ void setTimestepCriteria( IndexT cs_id, TimestepCriteria criteria )
 }
 
 //------------------------------------------------------------------------------
+void setNativeCflMaxRankSharing( IndexT cs_id, int max_rank_sharing )
+{
+  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
+  if ( !cs ) {
+    SLIC_ERROR_ROOT( "tribol::setNativeCflMaxRankSharing(): register the coupling scheme first." );
+    return;
+  }
+  if ( max_rank_sharing <= 0 ) {
+    SLIC_ERROR_ROOT( "tribol::setNativeCflMaxRankSharing(): rank sharing must be positive." );
+    return;
+  }
+  cs->getParameters().native_cfl_max_rank_sharing = max_rank_sharing;
+}
+
+//------------------------------------------------------------------------------
 void setExplicitIntegratorStabilityFactor( IndexT cs_id, RealT stability_factor )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );

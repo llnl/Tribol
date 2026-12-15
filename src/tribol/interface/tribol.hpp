@@ -188,6 +188,18 @@ void enableQuadratureSubdivision( IndexT cs_id, bool enabled,
 void setTimestepCriteria( IndexT cs_id, TimestepCriteria criteria );
 
 /**
+ * @brief Bound the number of MPI ranks whose native contact contributions can share one contact DOF.
+ *
+ * Native meshes have no global DOF IDs. Tribol bounds the assembled CFL row sums by multiplying the largest local
+ * bound by this count. Specify an upper bound, not the average sharing count; by default Tribol sums per-rank maxima.
+ * This setting does not affect MFEM parent true-DOF CFL calculations. All ranks must use the same value.
+ *
+ * @param cs_id Registered coupling scheme ID.
+ * @param max_rank_sharing Positive upper bound on ranks sharing any native contact DOF, at most the communicator size.
+ */
+void setNativeCflMaxRankSharing( IndexT cs_id, int max_rank_sharing );
+
+/**
  * @brief Set the dimensionless stability factor for explicit penalty CFL timestep criteria.
  *
  * Tribol divides this factor by the calculated contact frequency. The nodal penalty criterion holds the overlap

@@ -33,6 +33,7 @@ struct TimestepSettings {
   RealT penetration_fraction{ 0.3 };                  ///< Max allowable interpenetration fraction of element thickness.
   RealT explicit_integrator_stability_factor{ 2.0 };  ///< Explicit integrator stability factor (2.0 for central diff).
   CommT communicator{ TRIBOL_COMM_WORLD };            ///< Communicator used for collective timestep reductions.
+  int native_cfl_max_rank_sharing{ 0 };               ///< Maximum ranks sharing a native DOF; 0 sums local maxima.
   bool use_mpi{ false };                              ///< True to perform MPI_Allreduce across communicator.
   bool uses_lor_mesh{ false };                        ///< True when surface elements come from an MFEM LOR mesh.
 };

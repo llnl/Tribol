@@ -12,6 +12,7 @@
 #ifdef BUILD_REDECOMP
 
 #include <cmath>
+#include <vector>
 
 #include "axom/slic/interface/slic_macros.hpp"
 
@@ -642,6 +643,20 @@ void ParentRedecompTransfer::RedecompToParent( const mfem::GridFunction& redecom
     const int parent_vdof = encoded_parent_vdof >= 0 ? encoded_parent_vdof : -1 - encoded_parent_vdof;
     parent_data[parent_vdof] += sign * submesh_data[i];
   } );
+}
+
+bool ParentRedecompTransfer::HasNonnegativeInjectiveSubmeshMap() const
+{
+  const auto* mapped_dofs = submesh_to_parent_vdof_map_.Read( false );
+  std::vector<unsigned char> seen_parent_dofs( static_cast<std::size_t>( parent_fes_.GetVSize() ), 0 );
+  for ( int index = 0; index < submesh_to_parent_vdof_map_.Size(); ++index ) {
+    const int parent_dof = mapped_dofs[index];
+    if ( parent_dof < 0 || parent_dof >= parent_fes_.GetVSize() || seen_parent_dofs[parent_dof] ) {
+      return false;
+    }
+    seen_parent_dofs[parent_dof] = 1;
+  }
+  return true;
 }
 
 ParentField::ParentField( const mfem::ParGridFunction& parent_gridfn ) : parent_gridfn_{ parent_gridfn } {}

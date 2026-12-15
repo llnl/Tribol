@@ -34,6 +34,7 @@
 #ifdef BUILD_REDECOMP
 #include "shared/math/ParSparseMat.hpp"
 #include "tribol/assembly/MfemMatrixAssembler.hpp"
+#include "tribol/assembly/MfemVectorAssembler.hpp"
 #endif
 
 namespace tribol {
@@ -53,15 +54,35 @@ TimestepSettings makeTimestepSettings( CouplingScheme& scheme );
 /** @brief MFEM data needed to calculate a nodal penalty CFL limit on parent true DOFs. */
 struct MfemParentPenaltyCflData {
   const MfemMeshData& mesh_data;          ///< Supplies the registered parent inverse mass and Redecomp element maps.
-  const MfemJacobianData& transfer_data;  ///< Transfers the penalty matrix to parent true DOFs.
+  const MfemJacobianData* transfer_data;  ///< Transfers the matrix when the vector bound is unavailable.
+  bool use_vector_cfl;                    ///< Selects the guarded vector bound for this decomposition and criterion.
 };
 
 /**
- * @brief Prepare the MFEM matrix transfer for a nodal penalty CFL vote.
- * @param scheme MFEM coupling scheme that owns the mesh and caches the matrix transfer.
- * @return References to the scheme's mesh and transfer data. Both must remain alive while calculating a vote.
+ * @brief Select the parent CFL route and prepare matrix transfer only when the vote needs it.
+ * @param scheme MFEM coupling scheme that owns the mesh and optional matrix transfer.
+ * @return References to the scheme's mesh and optional transfer data, valid while calculating a vote.
  */
 MfemParentPenaltyCflData prepareMfemParentPenaltyCfl( CouplingScheme& scheme );
+
+/**
+ * @brief Select a nonnegative, row-substochastic displacement transfer for a vector-only CFL bound.
+ * @param mesh_data Mesh and transfer data for the current decomposition.
+ * @param estimate_diagonal_mass True if the caller requested a Lanczos estimate instead of a bound.
+ * @param execution_mode Execution backend for the contact pair calculation.
+ * @return True on every rank only for conforming linear H1 transfers with nonnegative, bounded row sums and
+ * diagonal inverse mass.
+ */
+bool canUseParentVectorCfl( const MfemMeshData& mesh_data, bool estimate_diagonal_mass, ExecutionMode execution_mode );
+
+/**
+ * @brief Bound the largest mass-scaled contact eigenvalue using transferred absolute surface row sums.
+ * @param absolute_row_sums Accumulated nonnegative pair row sums on parent true DOFs.
+ * @param mesh_data Supplies inverse diagonal mass on parent true DOFs.
+ * @return Conservative row-sum bound, or std::nullopt after reporting invalid mass or entries.
+ */
+std::optional<RealT> computeParentVectorCflBound( const shared::ConstParVectorView& absolute_row_sums,
+                                                  const MfemMeshData& mesh_data );
 
 /**
  * @brief Bound or estimate the largest eigenvalue of M^{-1} A on parent true DOFs.
@@ -278,15 +299,16 @@ class TimestepCalculator {
   }
 
   /**
-   * @brief Check the parent transfer and inverse mass collectively before assembling a nodal penalty matrix.
-   * @param parent_cfl_data MFEM mesh and transfer data, possibly null.
+   * @brief Check the selected parent route and inverse mass collectively before calculating a nodal penalty CFL vote.
+   * @param parent_cfl_data MFEM mesh and optional matrix transfer data, possibly null.
    * @return True if the inputs are ready, or false after reporting a SLIC error with the missing input.
    */
   bool validateParentPenaltyCflData( [[maybe_unused]] const detail::MfemParentPenaltyCflData* parent_cfl_data ) const
   {
 #ifdef BUILD_REDECOMP
-    int missing[2]{ !parent_cfl_data || !parent_cfl_data->transfer_data.HasParentPath() ||
-                            !parent_cfl_data->mesh_data.HasRedecompMesh()
+    int missing[2]{ !parent_cfl_data || !parent_cfl_data->mesh_data.HasRedecompMesh() ||
+                            ( !parent_cfl_data->use_vector_cfl &&
+                              ( !parent_cfl_data->transfer_data || !parent_cfl_data->transfer_data->HasParentPath() ) )
                         ? 1
                         : 0,
                     parent_cfl_data && !parent_cfl_data->mesh_data.HasParentInverseMass() ? 1 : 0 };
@@ -299,7 +321,7 @@ class TimestepCalculator {
     std::string error;
     if ( missing[0] != 0 ) {
       error +=
-          "The parent matrix transfer is missing for nodal_penalty_cfl. Set up the MFEM coupling scheme and call "
+          "The selected parent CFL transfer is missing for nodal_penalty_cfl. Set up the MFEM coupling scheme and call "
           "updateMfemParallelDecomposition(). ";
     }
     if ( missing[1] != 0 ) {
@@ -354,7 +376,7 @@ class TimestepCalculator {
    * @param pair_integral Configured pair traction integral supplying the rule generator and traction function.
    * @param current_dt Optional incoming simulation timestep used by velocity-projection voting.
    * @param parent_cfl_data MFEM transfer and parent mass data required when nodal_penalty_cfl is enabled.
-   * @return Global allowable timestep, or std::nullopt if no criterion votes or an error was reported.
+   * @return Global allowable timestep (+infinity when no criterion votes), or std::nullopt on error.
    */
   template <ExecutionMode Exec, PairRuleGenerator RuleGenerator, PairTractionFunction<RuleGenerator> TractionFunction,
             FiniteElementBasis Basis1, FiniteElementBasis Basis2>
@@ -365,7 +387,7 @@ class TimestepCalculator {
       [[maybe_unused]] const detail::MfemParentPenaltyCflData* parent_cfl_data = nullptr ) const
   {
     if ( !settings_.active_criteria.anyEnabled() ) {
-      return {};
+      return std::numeric_limits<RealT>::infinity();
     }
 
     const bool use_parent_penalty_cfl = settings_.active_criteria.nodal_penalty_cfl;
@@ -375,6 +397,10 @@ class TimestepCalculator {
     if ( !validateRequiredFields( mesh1, mesh2, use_parent_penalty_cfl ) ) {
       return {};
     }
+
+#ifdef BUILD_REDECOMP
+    const bool use_parent_vector_cfl = use_parent_penalty_cfl && parent_cfl_data->use_vector_cfl;
+#endif
 
     using Geometry1 = typename RuleGenerator::Geometry1;
     using Geometry2 = typename RuleGenerator::Geometry2;
@@ -564,27 +590,48 @@ class TimestepCalculator {
 
 #ifdef BUILD_REDECOMP
     if ( use_parent_penalty_cfl ) {
-      // Transfer both matrix axes to parent true DOFs, including through LOR when the scheme uses it.
-      auto assembler = detail::makeResidualJacobianAssembler(
-          parent_cfl_data->mesh_data, parent_cfl_data->transfer_data, mesh1, mesh2, num_pairs, allocator_id );
-      assembler.template addPairs<Exec, size_geom1_dofs, size_geom2_dofs, 4>(
-          pairs, [=] TRIBOL_HOST_DEVICE( IndexT pair_index, IndexT row, IndexT column ) {
-            return pair_penalty_matrix_view[pair_index]( row, column );
-          } );
-      const auto penalty_matrix = assembler.assemble();
-      const auto eigenvalue = detail::computeParentCflEigenvalue( penalty_matrix, parent_cfl_data->mesh_data,
-                                                                  criteria.estimate_nodal_penalty_cfl );
+      std::optional<RealT> eigenvalue;
+      if ( use_parent_vector_cfl ) {
+        auto assembler = detail::makeResidualVectorAssembler( parent_cfl_data->mesh_data, mesh1, mesh2 );
+        assembler.template addPairs<Exec, size_pair_dofs, 2>(
+            pairs, [=] TRIBOL_HOST_DEVICE( IndexT pair_index, IndexT row ) {
+              RealT absolute_row_sum = 0.0;
+              for ( IndexT column = 0; column < size_pair_dofs; ++column ) {
+                absolute_row_sum += std::abs( pair_penalty_matrix_view[pair_index]( row, column ) );
+              }
+              return absolute_row_sum;
+            } );
+        const auto row_sums = assembler.assemble( Exec );
+        eigenvalue = detail::computeParentVectorCflBound( row_sums, parent_cfl_data->mesh_data );
+      } else {
+        auto assembler = detail::makeResidualJacobianAssembler(
+            parent_cfl_data->mesh_data, *parent_cfl_data->transfer_data, mesh1, mesh2, num_pairs, allocator_id );
+        assembler.template addPairs<Exec, size_geom1_dofs, size_geom2_dofs, 4>(
+            pairs, [=] TRIBOL_HOST_DEVICE( IndexT pair_index, IndexT row, IndexT column ) {
+              return pair_penalty_matrix_view[pair_index]( row, column );
+            } );
+        const auto penalty_matrix = assembler.assemble();
+        eigenvalue = detail::computeParentCflEigenvalue( penalty_matrix, parent_cfl_data->mesh_data,
+                                                         criteria.estimate_nodal_penalty_cfl );
+      }
       if ( !eigenvalue ) {
         return std::nullopt;
       }
       const RealT nodal_penalty_dt = finalizeNodalPenaltyCfl( *eigenvalue, 0.0 );
       if ( std::isfinite( nodal_penalty_dt ) && nodal_penalty_dt > 0.0 ) {
         global_dt = std::min( global_dt, nodal_penalty_dt );
+      } else if ( *eigenvalue > 0.0 ) {
+        SLIC_ERROR( "Nodal penalty CFL produced an invalid timestep from a positive contact bound." );
+        return std::nullopt;
       }
     }
 
 #endif
-    if ( global_dt == no_timestep_vote || !std::isfinite( global_dt ) ) {
+    if ( global_dt == no_timestep_vote ) {
+      return std::numeric_limits<RealT>::infinity();
+    }
+    if ( !std::isfinite( global_dt ) ) {
+      SLIC_ERROR( "A timestep criterion produced a nonfinite vote." );
       return std::nullopt;
     }
     return global_dt;

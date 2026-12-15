@@ -627,8 +627,9 @@ class CouplingScheme {
    * @brief Wrapper around method specific calculation of the Tribol timestep vote
    *
    * @param [in/out] dt simulation timestep at given cycle
+   * @return True when calculation succeeds, including when no criterion votes.
    */
-  void computeTimeStep( RealT& dt );
+  bool computeTimeStep( RealT& dt );
 
   /**
    * @brief Set the output directory for file output
@@ -925,8 +926,9 @@ class CouplingScheme {
    * @brief Computes common-plane specific time step vote
    *
    * @param [in/out] dt simulation timestep at given cycle
+   * @return True when calculation succeeds, including when no criterion votes.
    */
-  void computeCommonPlaneTimeStep( RealT& dt );
+  bool computeCommonPlaneTimeStep( RealT& dt );
 
  private:
   /** @brief Track whether formulation-based contact is disabled, stale, or ready for use. */

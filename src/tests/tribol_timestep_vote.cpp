@@ -991,9 +991,93 @@ TEST_F( CommonPlaneTest, missing_inverse_mass_reports_slic_error )
   }
 }
 
+TEST_F( CommonPlaneTest, missing_inverse_mass_fails_update_with_nonfatal_errors )
+{
+  this->m_mesh.mortarMeshId = 0;
+  this->m_mesh.nonmortarMeshId = 1;
+  this->m_mesh.setupContactMeshHex( 1, 1, 1, 0., 0., 0., 1., 1., 1.01, 1, 1, 1, 0., 0., 0.99, 1., 1., 2.0, 0., 0. );
+
+  tribol::TestControlParameters parameters;
+  parameters.penalty_ratio = false;
+  parameters.const_penalty = 8.0;
+  parameters.dt = 1.0;
+  parameters.enable_timestep_vote = true;
+  parameters.timestep_criteria = nodal_penalty_cfl_only_criteria;
+
+  const bool abort_on_error = axom::slic::isAbortOnErrorsEnabled();
+  axom::slic::disableAbortOnError();
+  const int status = this->m_mesh.tribolSetupAndUpdate( tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS,
+                                                        tribol::NO_CASE, false, parameters );
+  axom::slic::setAbortOnError( abort_on_error );
+  EXPECT_NE( status, 0 );
+  tribol::finalize();
+}
+
+TEST_F( CommonPlaneTest, native_rank_sharing_bounds_disjoint_and_shared_contact )
+{
+  this->m_mesh.mortarMeshId = 0;
+  this->m_mesh.nonmortarMeshId = 1;
+  this->m_mesh.setupContactMeshHex( 1, 1, 1, 0., 0., 0., 1., 1., 1.01, 1, 1, 1, 0., 0., 0.99, 1., 1., 2.0, 0., 0. );
+  this->m_mesh.allocateAndSetNodalInverseMass( m_mesh.mortarMeshId, 0.25, 0.25, 0.25 );
+  this->m_mesh.allocateAndSetNodalInverseMass( m_mesh.nonmortarMeshId, 0.25, 0.25, 0.25 );
+
+  tribol::TestControlParameters parameters;
+  parameters.penalty_ratio = false;
+  parameters.const_penalty = 8.0;
+  parameters.dt = 1.0;
+  parameters.enable_timestep_vote = true;
+  parameters.timestep_criteria = nodal_penalty_cfl_only_criteria;
+  ASSERT_EQ( this->m_mesh.tribolSetupAndUpdate( tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS,
+                                                tribol::NO_CASE, false, parameters ),
+             0 );
+
+  int rank_count = 1;
+#ifdef TRIBOL_USE_MPI
+  MPI_Comm_size( MPI_COMM_WORLD, &rank_count );
+#endif
+  const RealT default_dt = parameters.dt;
+  tribol::setNativeCflMaxRankSharing( 0, 1 );
+  RealT disjoint_dt = 1.0;
+  EXPECT_EQ( tribol::update( 2, 0.0, disjoint_dt ), 0 );
+  EXPECT_NEAR( disjoint_dt, default_dt * std::sqrt( rank_count ), 1.0e-10 );
+
+  tribol::setNativeCflMaxRankSharing( 0, rank_count );
+  RealT shared_dt = 1.0;
+  EXPECT_EQ( tribol::update( 3, 0.0, shared_dt ), 0 );
+  EXPECT_NEAR( shared_dt, default_dt, 1.0e-10 );
+
+  tribol::setNativeCflMaxRankSharing( 0, rank_count + 1 );
+  const bool abort_on_error = axom::slic::isAbortOnErrorsEnabled();
+  axom::slic::disableAbortOnError();
+  RealT invalid_count_dt = 1.0;
+  EXPECT_NE( tribol::update( 4, 0.0, invalid_count_dt ), 0 );
+  axom::slic::setAbortOnError( abort_on_error );
+
+#ifdef TRIBOL_USE_MPI
+  if ( rank_count > 1 ) {
+    int rank = 0;
+    MPI_Comm_rank( MPI_COMM_WORLD, &rank );
+    tribol::setNativeCflMaxRankSharing( 0, rank == 0 ? 1 : rank_count );
+    axom::slic::disableAbortOnError();
+    RealT invalid_dt = 1.0;
+    EXPECT_NE( tribol::update( 5, 0.0, invalid_dt ), 0 );
+    axom::slic::setAbortOnError( abort_on_error );
+  }
+#endif
+  tribol::setNativeCflMaxRankSharing( 0, 1 );
+  m_mesh.inv_mz1[m_mesh.faceConn1[0]] = -1.0;
+  axom::slic::disableAbortOnError();
+  RealT invalid_mass_dt = 1.0;
+  EXPECT_NE( tribol::update( 6, 0.0, invalid_mass_dt ), 0 );
+  axom::slic::setAbortOnError( abort_on_error );
+  tribol::finalize();
+}
+
 int main( int argc, char* argv[] )
 {
   int result = 0;
+
+  tribol::SimpleMPIWrapper mpi( argc, argv );
 
   ::testing::InitGoogleTest( &argc, argv );
 

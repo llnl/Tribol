@@ -637,6 +637,10 @@ void registerMfemInverseMass( IndexT cs_id, const mfem::ParGridFunction& inverse
   auto& mesh_data = *cs->getMfemMeshData();
   clearRegisteredInverseMass( mesh_data );
   mesh_data.SetParentInverseMass( inverse_mass );
+  if ( cs->usesContactFormulation() && cs->getParameters().enable_timestep_vote &&
+       cs->getParameters().timestep_criteria.nodal_penalty_cfl ) {
+    cs->invalidateContactFormulation();
+  }
 }
 
 void registerMfemInverseMassOperator( IndexT cs_id, const mfem::Operator& inverse_mass_operator )
@@ -650,6 +654,10 @@ void registerMfemInverseMassOperator( IndexT cs_id, const mfem::Operator& invers
   auto& mesh_data = *cs->getMfemMeshData();
   clearRegisteredInverseMass( mesh_data );
   mesh_data.SetParentInverseMassOperator( inverse_mass_operator );
+  if ( cs->usesContactFormulation() && cs->getParameters().enable_timestep_vote &&
+       cs->getParameters().timestep_criteria.nodal_penalty_cfl ) {
+    cs->invalidateContactFormulation();
+  }
 }
 
 void registerMfemReferenceCoords( IndexT cs_id, const mfem::ParGridFunction& reference_coords )
@@ -1071,6 +1079,10 @@ void updateMfemParallelDecomposition( int n_ranks, bool force_new_redecomp )
       // and displacement, velocity, and response grid functions based on new redecomp mesh
       auto new_redecomp =
           mfem_data->UpdateMfemMeshData( effective_binning_proximity, n_ranks, force_new_redecomp, residual_gap );
+      if ( new_redecomp && cs.usesContactFormulation() && cs.getParameters().enable_timestep_vote &&
+           cs.getParameters().timestep_criteria.nodal_penalty_cfl ) {
+        cs.invalidateContactFormulation();
+      }
       auto coord_ptrs = mfem_data->GetRedecompCoordsPtrs();
 
       registerMesh( mesh_ids[0], mfem_data->GetMesh1NE(), mfem_data->GetNumNodes(), mfem_data->GetMesh1Conn(),

@@ -19,6 +19,7 @@ TimestepSettings makeTimestepSettings( CouplingScheme& scheme )
   settings.active_criteria = params.timestep_criteria;
   settings.penetration_fraction = params.timestep_pen_frac;
   settings.explicit_integrator_stability_factor = params.explicit_integrator_stability_factor;
+  settings.native_cfl_max_rank_sharing = params.native_cfl_max_rank_sharing;
 #ifdef BUILD_REDECOMP
   if ( scheme.hasMfemData() ) {
     const auto& mesh_data = *scheme.getMfemMeshData();
@@ -244,6 +245,43 @@ RealT diagonalMassEigenvalueBound( const shared::ConstParSparseMatView& matrix, 
   return invalid_matrix ? std::numeric_limits<RealT>::infinity() : std::min( trace, row_sum_bound );
 }
 
+std::optional<mfem::Vector> validatedParentDiagonalInverseMass( const MfemMeshData& mesh_data, int local_size,
+                                                                MPI_Comm comm, bool use_device )
+{
+  const auto* inverse_mass = mesh_data.GetParentInverseMass();
+  const auto& parent_space = *mesh_data.GetParentCoords().ParFESpace();
+  const auto* mass_space = inverse_mass ? inverse_mass->ParFESpace() : nullptr;
+  const bool compatible_space = mass_space && mass_space->GetParMesh() == parent_space.GetParMesh() &&
+                                mass_space->GetVDim() == parent_space.GetVDim() &&
+                                mass_space->GetOrdering() == parent_space.GetOrdering() &&
+                                mass_space->GetTrueVSize() == local_size && parent_space.GetTrueVSize() == local_size &&
+                                std::strcmp( mass_space->FEColl()->Name(), parent_space.FEColl()->Name() ) == 0;
+
+  int invalid_mass = compatible_space ? 0 : 1;
+  mfem::Vector diagonal_inverse_mass;
+  if ( compatible_space ) {
+    diagonal_inverse_mass.UseDevice( use_device );
+    inverse_mass->GetTrueDofs( diagonal_inverse_mass );
+    mfem::Vector invalid_entries( diagonal_inverse_mass.Size() );
+    invalid_entries.UseDevice( use_device );
+    const auto* values = diagonal_inverse_mass.Read( use_device );
+    auto* invalid = invalid_entries.Write( use_device );
+    mfem::forall_switch( use_device, diagonal_inverse_mass.Size(), [=] MFEM_HOST_DEVICE( int dof ) {
+      invalid[dof] = isFiniteNonnegative( values[dof] ) ? 0.0 : 1.0;
+    } );
+    invalid_mass = diagonal_inverse_mass.Size() > 0 && invalid_entries.Max() > 0.0 ? 1 : 0;
+  }
+  MPI_Allreduce( MPI_IN_PLACE, &invalid_mass, 1, MPI_INT, MPI_MAX, comm );
+  if ( invalid_mass ) {
+    SLIC_ERROR(
+        "nodal_penalty_cfl requires finite, nonnegative inverse diagonal masses on the parent coordinate "
+        "finite-element space. Correct the field registered via registerMfemInverseMass(), or set "
+        "nodal_penalty_cfl = false via setTimestepCriteria()." );
+    return std::nullopt;
+  }
+  return diagonal_inverse_mass;
+}
+
 /** @brief Result of one Lanczos run on the current contact matrix. */
 struct LanczosResult {
   RealT eigenvalue;                            ///< Largest eigenvalue found in the current search subspace.
@@ -251,24 +289,46 @@ struct LanczosResult {
 };
 
 /**
- * @brief Run Lanczos from one starting vector using the inner product defined by the contact matrix.
+ * @brief Multiply a true-DOF vector by a diagonal field on the selected execution backend.
+ * @param diagonal Diagonal field to multiply.
+ * @param input Source true-DOF vector.
+ * @param output Destination true-DOF vector.
+ * @param use_device True to use device memory.
+ */
+void scaleByDiagonal( const mfem::Vector& diagonal, const mfem::Vector& input, mfem::Vector& output, bool use_device )
+{
+  const auto* diagonal_values = diagonal.Read( use_device );
+  const auto* input_values = input.Read( use_device );
+  auto* output_values = output.Write( use_device );
+  mfem::forall_switch( use_device, input.Size(), [=] MFEM_HOST_DEVICE( int dof ) {
+    output_values[dof] = diagonal_values[dof] * input_values[dof];
+  } );
+}
+
+/**
+ * @brief Run Lanczos on the symmetric mass-scaled contact matrix or in the contact inner product.
  * @tparam ApplyInverseMass Callable applying the inverse mass to a true-DOF vector.
  * @param contact_matrix Symmetric positive semidefinite penalty or damping matrix.
- * @param apply_inverse_mass Applies the inverse mass to its input vector.
+ * @param apply_inverse_mass Applies a general inverse mass to its input vector.
  * @param start Initial true-DOF vector.
- * @return Largest eigenvalue found and a restart vector if needed. Returns zero for a zero operator and
- * std::nullopt after reporting invalid data.
+ * @param diagonal_sqrt_inverse_mass Square root of diagonal inverse mass, or nullptr for a general mass operator.
+ * @return Largest eigenvalue found and a restart vector if needed, zero for a zero operator, or std::nullopt on error.
  */
 template <typename ApplyInverseMass>
 std::optional<LanczosResult> runLanczos( const shared::ConstParSparseMatView& contact_matrix,
-                                         const ApplyInverseMass& apply_inverse_mass, mfem::Vector start )
+                                         const ApplyInverseMass& apply_inverse_mass, mfem::Vector start,
+                                         const mfem::Vector* diagonal_sqrt_inverse_mass )
 {
   const auto comm = contact_matrix->GetComm();
   const int local_size = contact_matrix.height();
   const bool use_device = usesDevice( contact_matrix );
   mfem::Vector contact_start( local_size );
   contact_start.UseDevice( use_device );
-  contact_matrix.mult( start, contact_start );
+  if ( diagonal_sqrt_inverse_mass ) {
+    contact_start = start;
+  } else {
+    contact_matrix.mult( start, contact_start );
+  }
   const RealT contact_norm_sq = mfem::InnerProduct( comm, start, contact_start );
   if ( !std::isfinite( contact_norm_sq ) ) {
     SLIC_ERROR(
@@ -282,11 +342,14 @@ std::optional<LanczosResult> runLanczos( const shared::ConstParSparseMatView& co
   start *= inverse_norm;
   contact_start *= inverse_norm;
 
-  // Use the inner product u^T A v for the penalty or damping matrix A. Then M^{-1} A is self-adjoint in
-  // this inner product even when the inverse mass does not commute with A. Save A times each basis vector
-  // so orthogonalization can reuse it without another matrix product.
+  // For a general mass operator, use u^T A v: M^{-1} A is self-adjoint in this inner product.
+  // For diagonal mass, instead use the Euclidean inner product on sqrt(M^{-1}) A sqrt(M^{-1}).
+  // This symmetric form controls directions in the kernel of A during restarted iterations.
   constexpr int max_iterations = 32;
-  constexpr RealT relative_residual_tol = 1.0e-6;
+  constexpr RealT general_mass_residual_tol = 1.0e-6;
+  constexpr RealT diagonal_mass_residual_tol = 1.0e-4;
+  const RealT relative_residual_tol =
+      diagonal_sqrt_inverse_mass ? diagonal_mass_residual_tol : general_mass_residual_tol;
   // The K-seminorm sqrt(next_direction^T K next_direction) has a sqrt(eps_mach) ~ 1e-8 roundoff floor when
   // next_direction has components in ker(K).
   constexpr RealT breakdown_tol = 1.0e-7;
@@ -311,11 +374,22 @@ std::optional<LanczosResult> runLanczos( const shared::ConstParSparseMatView& co
 
   mfem::Vector next_direction( local_size );
   mfem::Vector contact_next_direction( local_size );
+  mfem::Vector scaled_basis( local_size );
+  mfem::Vector contact_scaled_basis( local_size );
   next_direction.UseDevice( use_device );
   contact_next_direction.UseDevice( use_device );
+  scaled_basis.UseDevice( use_device );
+  contact_scaled_basis.UseDevice( use_device );
 
   for ( int j = 0; j < max_iterations; ++j ) {
-    apply_inverse_mass( contact_basis_vectors[static_cast<std::size_t>( j )], next_direction );
+    if ( diagonal_sqrt_inverse_mass ) {
+      scaleByDiagonal( *diagonal_sqrt_inverse_mass, basis_vectors[static_cast<std::size_t>( j )], scaled_basis,
+                       use_device );
+      contact_matrix.mult( scaled_basis, contact_scaled_basis );
+      scaleByDiagonal( *diagonal_sqrt_inverse_mass, contact_scaled_basis, next_direction, use_device );
+    } else {
+      apply_inverse_mass( contact_basis_vectors[static_cast<std::size_t>( j )], next_direction );
+    }
     RealT rayleigh_quotient =
         mfem::InnerProduct( comm, contact_basis_vectors[static_cast<std::size_t>( j )], next_direction );
     if ( !std::isfinite( rayleigh_quotient ) || rayleigh_quotient < -negative_rayleigh_tol * max_rayleigh_quotient ) {
@@ -347,7 +421,11 @@ std::optional<LanczosResult> runLanczos( const shared::ConstParSparseMatView& co
 
     // Apply the matrix after orthogonalization. Updating both vectors separately before normalization lets
     // roundoff accumulate and can corrupt the contact norm and the subsequent eigenvalue estimates.
-    contact_matrix.mult( next_direction, contact_next_direction );
+    if ( diagonal_sqrt_inverse_mass ) {
+      contact_next_direction = next_direction;
+    } else {
+      contact_matrix.mult( next_direction, contact_next_direction );
+    }
     const RealT next_norm_sq = mfem::InnerProduct( comm, next_direction, contact_next_direction );
     if ( !std::isfinite( next_norm_sq ) ) {
       SLIC_ERROR(
@@ -396,8 +474,7 @@ std::optional<LanczosResult> runLanczos( const shared::ConstParSparseMatView& co
     return LanczosResult{ largest_eigenvalue, std::nullopt };
   }
 
-  // Reconstruct the approximate eigenvector only when another run needs it. It is already normalized in the
-  // contact inner product used by Lanczos.
+  // Reconstruct the approximate eigenvector only when another run needs it.
   mfem::Vector restart_vector( local_size );
   restart_vector.UseDevice( use_device );
   restart_vector = 0.0;
@@ -412,6 +489,11 @@ std::optional<LanczosResult> runLanczos( const shared::ConstParSparseMatView& co
 MfemParentPenaltyCflData prepareMfemParentPenaltyCfl( CouplingScheme& scheme )
 {
   auto& mesh_data = *scheme.getMfemMeshData();
+  const bool use_vector_cfl = canUseParentVectorCfl(
+      mesh_data, scheme.getParameters().timestep_criteria.estimate_nodal_penalty_cfl, scheme.getExecutionMode() );
+  if ( use_vector_cfl ) {
+    return { mesh_data, nullptr, true };
+  }
   if ( !scheme.hasMfemJacobianData() ) {
     if ( mesh_data.GetLORMesh() ) {
       mesh_data.EnableLORJacobianTransfer();
@@ -422,7 +504,77 @@ MfemParentPenaltyCflData prepareMfemParentPenaltyCfl( CouplingScheme& scheme )
   if ( !transfer_data.HasParentPath() ) {
     transfer_data.UpdateJacobianXfer();
   }
-  return { mesh_data, transfer_data };
+  return { mesh_data, &transfer_data, false };
+}
+
+bool canUseParentVectorCfl( const MfemMeshData& mesh_data, bool estimate_diagonal_mass, ExecutionMode execution_mode )
+{
+  const auto& parent_space = *mesh_data.GetParentCoords().ParFESpace();
+  const auto* parent_mesh = parent_space.GetParMesh();
+  const bool parent_space_is_supported = !estimate_diagonal_mass && !mesh_data.GetParentInverseMassOperator() &&
+                                         mesh_data.GetParentInverseMass() && !mesh_data.GetLORMesh() &&
+                                         !parent_mesh->Nonconforming() && parent_space.FEColl()->GetOrder() == 1 &&
+                                         dynamic_cast<const mfem::H1_FECollection*>( parent_space.FEColl() ) != nullptr;
+  const auto& transfer = mesh_data.GetParentRedecompTransfer();
+  bool locally_supported = parent_space_is_supported && transfer.HasNonnegativeInjectiveSubmeshMap();
+  if ( locally_supported ) {
+    // On conforming linear H1 meshes, interpolation and true-DOF prolongation have nonnegative coefficients.
+    // Transferring a unit field checks that their combined row sums do not exceed one on this decomposition.
+    const bool use_device = isOnDevice( execution_mode );
+    mfem::ParGridFunction unit_parent( const_cast<mfem::ParFiniteElementSpace*>( &parent_space ) );
+    mfem::GridFunction unit_redecomp(
+        const_cast<mfem::FiniteElementSpace*>( mesh_data.GetRedecompResponse().FESpace() ) );
+    unit_parent.UseDevice( use_device );
+    unit_redecomp.UseDevice( use_device );
+    unit_parent = 1.0;
+    transfer.ParentToRedecomp( unit_parent, unit_redecomp );
+    constexpr RealT transfer_tolerance = 1.0e-12;
+    locally_supported = unit_redecomp.Size() == 0 || ( unit_redecomp.Min() >= -transfer_tolerance &&
+                                                       unit_redecomp.Max() <= 1.0 + transfer_tolerance );
+  }
+  int every_rank_can_use_vector = locally_supported ? 1 : 0;
+  MPI_Allreduce( MPI_IN_PLACE, &every_rank_can_use_vector, 1, MPI_INT, MPI_MIN, parent_mesh->GetComm() );
+  return every_rank_can_use_vector != 0;
+}
+
+std::optional<RealT> computeParentVectorCflBound( const shared::ConstParVectorView& absolute_row_sums,
+                                                  const MfemMeshData& mesh_data )
+{
+  const auto& parent_space = *mesh_data.GetParentCoords().ParFESpace();
+  const MPI_Comm comm = parent_space.GetParMesh()->GetComm();
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+  const bool use_device = absolute_row_sums.memorySpace() == shared::MemorySpace::Device;
+#else
+  constexpr bool use_device = false;
+#endif
+  const int local_size = absolute_row_sums.size();
+  auto diagonal_inverse_mass = validatedParentDiagonalInverseMass( mesh_data, local_size, comm, use_device );
+  if ( !diagonal_inverse_mass ) {
+    return std::nullopt;
+  }
+
+  mfem::Vector scaled_row_sums( local_size );
+  mfem::Vector invalid_entries( local_size );
+  scaled_row_sums.UseDevice( use_device );
+  invalid_entries.UseDevice( use_device );
+  const auto* row_sums = absolute_row_sums.get().Read( use_device );
+  const auto* inverse_masses = diagonal_inverse_mass->Read( use_device );
+  auto* scaled = scaled_row_sums.Write( use_device );
+  auto* invalid = invalid_entries.Write( use_device );
+  mfem::forall_switch( use_device, local_size, [=] MFEM_HOST_DEVICE( int row ) {
+    scaled[row] = inverse_masses[row] * row_sums[row];
+    invalid[row] = isFiniteNonnegative( row_sums[row] ) && std::isfinite( scaled[row] ) ? 0.0 : 1.0;
+  } );
+
+  RealT bound = local_size > 0 ? scaled_row_sums.Max() : 0.0;
+  int invalid_bound = local_size > 0 && invalid_entries.Max() > 0.0 ? 1 : 0;
+  MPI_Allreduce( MPI_IN_PLACE, &invalid_bound, 1, MPI_INT, MPI_MAX, comm );
+  MPI_Allreduce( MPI_IN_PLACE, &bound, 1, MPI_DOUBLE, MPI_MAX, comm );
+  if ( invalid_bound ) {
+    SLIC_ERROR( "nodal_penalty_cfl produced nonfinite vector row sums. Check the contact coefficients." );
+    return std::nullopt;
+  }
+  return bound;
 }
 
 std::optional<RealT> computeParentCflEigenvalue( const shared::ConstParSparseMatView& contact_matrix,
@@ -457,36 +609,11 @@ std::optional<RealT> computeParentCflEigenvalue( const shared::ConstParSparseMat
       return std::nullopt;
     }
   } else {
-    const auto* inverse_mass = mesh_data.GetParentInverseMass();
-    const auto& parent_space = *mesh_data.GetParentCoords().ParFESpace();
-    const auto* mass_space = inverse_mass ? inverse_mass->ParFESpace() : nullptr;
-    const bool compatible_space =
-        mass_space && mass_space->GetParMesh() == parent_space.GetParMesh() &&
-        mass_space->GetVDim() == parent_space.GetVDim() && mass_space->GetOrdering() == parent_space.GetOrdering() &&
-        mass_space->GetTrueVSize() == contact_matrix.width() && contact_matrix.width() == local_size &&
-        std::strcmp( mass_space->FEColl()->Name(), parent_space.FEColl()->Name() ) == 0;
-
-    int invalid_mass = compatible_space ? 0 : 1;
-    if ( compatible_space ) {
-      diagonal_inverse_mass.UseDevice( use_device );
-      inverse_mass->GetTrueDofs( diagonal_inverse_mass );
-      mfem::Vector invalid_entries( diagonal_inverse_mass.Size() );
-      invalid_entries.UseDevice( use_device );
-      const auto* values = diagonal_inverse_mass.Read( use_device );
-      auto* invalid = invalid_entries.Write( use_device );
-      mfem::forall_switch( use_device, diagonal_inverse_mass.Size(), [=] MFEM_HOST_DEVICE( int dof ) {
-        invalid[dof] = isFiniteNonnegative( values[dof] ) ? 0.0 : 1.0;
-      } );
-      invalid_mass = diagonal_inverse_mass.Size() > 0 && invalid_entries.Max() > 0.0 ? 1 : 0;
-    }
-    MPI_Allreduce( MPI_IN_PLACE, &invalid_mass, 1, MPI_INT, MPI_MAX, comm );
-    if ( invalid_mass ) {
-      SLIC_ERROR(
-          "nodal_penalty_cfl requires finite, nonnegative inverse diagonal masses on the parent coordinate "
-          "finite-element space. Correct the field registered via registerMfemInverseMass(), or set "
-          "nodal_penalty_cfl = false via setTimestepCriteria()." );
+    auto validated_mass = validatedParentDiagonalInverseMass( mesh_data, local_size, comm, use_device );
+    if ( !validated_mass ) {
       return std::nullopt;
     }
+    diagonal_inverse_mass = std::move( *validated_mass );
   }
 
   if ( !estimate_diagonal_mass && !inverse_mass_op ) {
@@ -496,6 +623,16 @@ std::optional<RealT> computeParentCflEigenvalue( const shared::ConstParSparseMat
       return std::nullopt;
     }
     return bound;
+  }
+
+  mfem::Vector sqrt_inverse_mass;
+  if ( !inverse_mass_op ) {
+    sqrt_inverse_mass.SetSize( local_size );
+    sqrt_inverse_mass.UseDevice( use_device );
+    const auto* inverse_masses = diagonal_inverse_mass.Read( use_device );
+    auto* sqrt_masses = sqrt_inverse_mass.Write( use_device );
+    mfem::forall_switch( use_device, local_size,
+                         [=] MFEM_HOST_DEVICE( int dof ) { sqrt_masses[dof] = std::sqrt( inverse_masses[dof] ); } );
   }
 
   const auto apply_inverse_mass = [&]( const mfem::Vector& src, mfem::Vector& dst ) {
@@ -516,10 +653,13 @@ std::optional<RealT> computeParentCflEigenvalue( const shared::ConstParSparseMat
   const HYPRE_BigInt first_global_dof = local_size > 0 ? contact_matrix->GetRowStarts()[0] : 0;
   fillDeterministicRandomVector( start, first_global_dof, use_device );
 
-  // Restart from the best vector found on this matrix to cap memory use while allowing more iterations.
-  constexpr int max_runs = 4;
+  // Closely spaced contact modes can require more diagonal-mass restarts before the Ritz residual converges.
+  constexpr int max_general_mass_runs = 4;
+  constexpr int max_diagonal_mass_runs = 32;
+  const int max_runs = inverse_mass_op ? max_general_mass_runs : max_diagonal_mass_runs;
   for ( int run = 0; run < max_runs; ++run ) {
-    auto result = runLanczos( contact_matrix, apply_inverse_mass, std::move( start ) );
+    auto result = runLanczos( contact_matrix, apply_inverse_mass, std::move( start ),
+                              inverse_mass_op ? nullptr : &sqrt_inverse_mass );
     if ( !result ) {
       return std::nullopt;
     }

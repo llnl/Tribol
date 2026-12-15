@@ -393,9 +393,10 @@ TEST( TimestepCalculatorTest, enabled_nodal_cfl_requires_parent_data )
   EXPECT_SLIC_ERROR( TimestepCalculator( settings )
                          .compute<ExecutionMode::Sequential>( pairs, mesh.getView(), mesh.getView(), integral ) );
   settings.active_criteria.nodal_penalty_cfl = false;
-  EXPECT_FALSE( TimestepCalculator( settings )
-                    .compute<ExecutionMode::Sequential>( pairs, mesh.getView(), mesh.getView(), integral )
-                    .has_value() );
+  const auto no_vote = TimestepCalculator( settings )
+                           .compute<ExecutionMode::Sequential>( pairs, mesh.getView(), mesh.getView(), integral );
+  ASSERT_TRUE( no_vote.has_value() );
+  EXPECT_TRUE( std::isinf( *no_vote ) );
 }
 
 // pair_spring_mass_cfl must report a SLIC error on LOR meshes even when a rank has no candidate pairs.
@@ -413,9 +414,10 @@ TEST( TimestepCalculatorTest, pair_spring_mass_cfl_rejects_lor_mesh )
   EXPECT_SLIC_ERROR( TimestepCalculator( settings )
                          .compute<ExecutionMode::Sequential>( pairs, mesh.getView(), mesh.getView(), integral ) );
   settings.uses_lor_mesh = false;
-  EXPECT_FALSE( TimestepCalculator( settings )
-                    .compute<ExecutionMode::Sequential>( pairs, mesh.getView(), mesh.getView(), integral )
-                    .has_value() );
+  const auto no_vote = TimestepCalculator( settings )
+                           .compute<ExecutionMode::Sequential>( pairs, mesh.getView(), mesh.getView(), integral );
+  ASSERT_TRUE( no_vote.has_value() );
+  EXPECT_TRUE( std::isinf( *no_vote ) );
 }
 
 }  // namespace
