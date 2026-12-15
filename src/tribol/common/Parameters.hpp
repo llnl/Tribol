@@ -475,21 +475,32 @@ struct EnforcementOptions {
   LagrangeMultiplierImplicitOptions lm_implicit_options;
 };
 
+/** @brief Host data for one surface element and its adjacent volume element.
+ *
+ * The trace coefficient bounds the integral of squared surface displacement divided by the volume mass quadratic
+ * form. For a single face of an affine tensor-product element with constant density and exact integration, use
+ * (p + 1)^2 / (density * height), where p is the volume basis order and height is volume divided by face area.
+ * For multiple loaded faces or repeated coverage, the bound must cover their combined contributions.
+ * Set the coefficient to zero for a rigid side. For a local bulk timestep before safety factors, supply
+ * bulk_frequency_squared = (stability_factor / local_bulk_timestep)^2. Zero omits the bulk contribution.
+ */
+struct ContactCflElement {
+  RealT inverse_mass_per_area;         ///< Surface trace coefficient in area per mass (length per mass in 2D).
+  RealT bulk_frequency_squared = 0.0;  ///< Local undamped bulk angular frequency squared, before safety factors.
+};
+
 /**
  * @brief Selects which allowable-timestep criteria are active during timestep voting.
  */
 struct TimestepCriteria {
-  bool current_gap = true;            ///< Limit timestep when current interpenetration exceeds pen_frac * thickness.
-  bool velocity_projection = true;    ///< Limit timestep when velocity-projected gap exceeds pen_frac * thickness.
-  bool nodal_penalty_cfl = true;      ///< Limit the timestep using the assembled penalty and damping matrices.
-  bool pair_spring_mass_cfl = false;  ///< Pair-local spring-mass CFL from surface-element inverse masses and overlap.
-  bool estimate_nodal_penalty_cfl = false;  ///< Use Lanczos also with a diagonal inverse mass on MFEM parent true DOFs.
+  /** @brief Limit further closing motion when penetration already exceeds the allowed fraction of thickness. */
+  bool current_gap = true;
+  /** @brief Limit closing motion if the projected penetration exceeds the allowed fraction of thickness. */
+  bool velocity_projection = true;
+  bool contact_cfl = true;  ///< Combine normal penalty and adjacent bulk frequencies on active pairs.
 
   /** @brief Return true if at least one timestep criterion is enabled. */
-  TRIBOL_HOST_DEVICE constexpr bool anyEnabled() const
-  {
-    return current_gap || velocity_projection || nodal_penalty_cfl || pair_spring_mass_cfl;
-  }
+  TRIBOL_HOST_DEVICE constexpr bool anyEnabled() const { return current_gap || velocity_projection || contact_cfl; }
 
   /** @brief Return true if any enabled criterion reads nodal velocities. */
   TRIBOL_HOST_DEVICE constexpr bool requiresVelocity() const { return current_gap || velocity_projection; }
@@ -497,15 +508,11 @@ struct TimestepCriteria {
   /** @brief Return true if any enabled criterion reads element thicknesses. */
   TRIBOL_HOST_DEVICE constexpr bool requiresElementThickness() const { return current_gap || velocity_projection; }
 
-  /** @brief Return true if any enabled criterion reads inverse mass data. */
-  TRIBOL_HOST_DEVICE constexpr bool requiresInverseMass() const { return nodal_penalty_cfl || pair_spring_mass_cfl; }
-
-  /** @brief Compare two criterion selections for equality. */
+  /** @brief Compare the enabled criteria. @param other Selection to compare with this one. */
   TRIBOL_HOST_DEVICE constexpr bool operator==( const TimestepCriteria& other ) const
   {
     return current_gap == other.current_gap && velocity_projection == other.velocity_projection &&
-           nodal_penalty_cfl == other.nodal_penalty_cfl && pair_spring_mass_cfl == other.pair_spring_mass_cfl &&
-           estimate_nodal_penalty_cfl == other.estimate_nodal_penalty_cfl;
+           contact_cfl == other.contact_cfl;
   }
 };
 

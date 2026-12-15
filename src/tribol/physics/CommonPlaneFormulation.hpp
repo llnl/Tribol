@@ -118,15 +118,15 @@ struct CommonPlanePenaltyTraction {
       const PairGeometryData<Geometry1, Geometry2>& TRIBOL_UNUSED_PARAM( pair_geometry_data ) ) const
   {
     static_assert( Geometry1::spatial_dim == Geometry2::spatial_dim );
-    QuadraturePointTimestepData qp_data;
+    QuadraturePointTimestepData timestep_data;
     const RealT point_gap = gap.computeGap( point1, point2, normal );
-    qp_data.valid = true;
-    qp_data.penalty_active = point_gap <= 0.0;
-    qp_data.penalty_stiffness = penalty;
+    timestep_data.valid = true;
+    timestep_data.penalty_active = point_gap <= 0.0;
+    timestep_data.penalty_stiffness = penalty;
     for ( IndexT d = 0; d < Geometry1::spatial_dim; ++d ) {
-      qp_data.contact_normal[d] = normal[d];
+      timestep_data.contact_normal[d] = normal[d];
     }
-    return qp_data;
+    return timestep_data;
   }
 };
 
@@ -158,19 +158,16 @@ class CommonPlaneFormulation final : public ContactFormulation {
    * @param residual_outputs Configured residual output mode (ResidualOnly or ResidualAndJacobian), retained by value.
    * @param pair_builder Owned pair search composition.
    * @param timestep_settings Optional timestep voting settings (std::nullopt disables timestep voting).
-   * @param parent_cfl_data MFEM transfer and mass data required for nodal penalty CFL.
    */
   CommonPlaneFormulation( PairRuleGenerator rule_generator, PenaltyCalculation penalty, GapDefinition gap,
                           ResidualOutputs residual_outputs, PairListBuilder pair_builder,
-                          std::optional<TimestepSettings> timestep_settings = std::nullopt,
-                          std::optional<detail::MfemParentPenaltyCflData> parent_cfl_data = std::nullopt )
+                          std::optional<TimestepSettings> timestep_settings = std::nullopt )
       : rule_generator_( std::move( rule_generator ) ),
         gap_( std::move( gap ) ),
         penalty_( std::move( penalty ) ),
         residual_outputs_( std::move( residual_outputs ) ),
         pair_builder_( std::move( pair_builder ) ),
-        timestep_settings_( timestep_settings ),
-        parent_cfl_data_( parent_cfl_data )
+        timestep_settings_( timestep_settings )
   {
   }
 
@@ -180,8 +177,9 @@ class CommonPlaneFormulation final : public ContactFormulation {
    * @param mesh1 Current first mesh.
    * @param mesh2 Current second mesh.
    * @param inputs Per-call timestep request and optional incoming simulation timestep for velocity-projection voting.
-   * @return Owned residual outputs for the configured ResidualOutputs mode and optional time_step; other outputs are
-   * absent. Returns empty outputs if the penalty calculation reports invalid data.
+   * @return Owned residual outputs and, when requested, the minimum timestep vote. Positive infinity means no
+   * criterion limited the timestep. On voting failure time_step is empty and time_step_failed is true.
+   * Invalid penalty data leaves all outputs empty.
    */
   ContactFormulationResult computeNodalResiduals( MeshData::Viewer mesh1, MeshData::Viewer mesh2,
                                                   const ContactFormulationInputs& inputs ) const override
@@ -199,10 +197,11 @@ class CommonPlaneFormulation final : public ContactFormulation {
         SLIC_ERROR(
             "CommonPlaneFormulation::computeNodalResiduals(): compute_time_step requires timestep settings. "
             "Enable timestep voting via enableTimestepVote() before constructing the formulation." );
+        result.time_step_failed = true;
       } else {
         result.time_step = TimestepCalculator( *timestep_settings_ )
-                               .template compute<Exec>( pairs, mesh1, mesh2, make_pair_integral, inputs.dt,
-                                                        parent_cfl_data_ ? &*parent_cfl_data_ : nullptr );
+                               .template compute<Exec>( pairs, mesh1, mesh2, make_pair_integral, inputs.dt );
+        result.time_step_failed = !result.time_step.has_value();
       }
     }
     return result;
@@ -239,7 +238,6 @@ class CommonPlaneFormulation final : public ContactFormulation {
   const ResidualOutputs residual_outputs_;  ///< Owns the selected assembly behavior -- residual or residual + jacobian
   PairListBuilder pair_builder_;            ///< Owned search composition.
   std::optional<TimestepSettings> timestep_settings_;  ///< Present when allowable timestep voting is enabled.
-  std::optional<detail::MfemParentPenaltyCflData> parent_cfl_data_;  ///< Required when nodal penalty CFL is enabled.
 };
 #endif
 

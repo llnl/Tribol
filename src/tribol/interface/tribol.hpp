@@ -185,6 +185,8 @@ void enableQuadratureSubdivision( IndexT cs_id, bool enabled,
  * @brief Select which allowable-timestep criteria are active when timestep voting is enabled.
  * @param cs_id Registered coupling scheme ID.
  * @param criteria Struct of boolean flags selecting active criteria.
+ * @note All three criteria are selected by default. To request only contact CFL, set current_gap and
+ * velocity_projection to false and call enableTimestepVote() with true.
  * @note Use the same criteria on every MPI rank in the coupling scheme.
  */
 void setTimestepCriteria( IndexT cs_id, TimestepCriteria criteria );
@@ -192,8 +194,8 @@ void setTimestepCriteria( IndexT cs_id, TimestepCriteria criteria );
 /**
  * @brief Set the dimensionless stability factor for explicit penalty CFL timestep criteria.
  *
- * Tribol divides this factor by the calculated contact frequency. The nodal penalty criterion holds the overlap
- * geometry fixed. For central difference, the default undamped stability factor is 2.0.
+ * Tribol divides this factor by the combined angular frequency of the penalty and local bulk response
+ * with fixed overlap geometry. For central difference, the default undamped stability factor is 2.0.
  *
  * @param cs_id Registered coupling scheme ID.
  * @param stability_factor Positive finite dimensionless explicit-integrator stability factor.
@@ -373,18 +375,12 @@ void registerNodalDisplacements( IndexT mesh_id, const RealT* dx, const RealT* d
 void registerNodalVelocities( IndexT mesh_id, const RealT* vx, const RealT* vy, const RealT* vz = nullptr );
 
 /**
- * @brief Register component-wise inverse diagonal nodal masses on a contact surface.
- *
- * Zero entries represent constrained degrees of freedom with infinite effective mass. Each array has one entry
- * per finite-element node. Tribol references the arrays, which must remain valid while registered.
- *
- * @param mesh_id ID of the registered contact mesh.
- * @param inverse_mass_x Array of x-component inverse diagonal nodal masses.
- * @param inverse_mass_y Array of y-component inverse diagonal nodal masses.
- * @param inverse_mass_z Array of z-component inverse diagonal nodal masses (3D only).
+ * @brief Register contact CFL data for undamped frictionless Common Plane. See ContactCflElement.
+ * @param mesh_id Registered native contact mesh.
+ * @param field One entry per surface element in connectivity order. Keep the array accessible to the execution
+ * backend until replaced or the mesh is registered again. An empty view clears the field.
  */
-void registerNodalInverseMass( IndexT mesh_id, const RealT* inverse_mass_x, const RealT* inverse_mass_y,
-                               const RealT* inverse_mass_z = nullptr );
+void registerContactCfl( IndexT mesh_id, ArrayViewT<const ContactCflElement> field );
 
 /*!
  * \brief Registers nodal reference coords on the contact surface. Reference coordinates refer to the original mesh
@@ -595,7 +591,10 @@ void setInterfacePairs( IndexT cs_id, IndexT numPairs, IndexT const* mesh_id1, I
  * \param [in/out] dt The incoming simulation timestep used by velocity projection. With voting enabled, returns
  * the minimum vote across schemes or positive infinity if none vote. The vote may exceed the incoming timestep.
  *
- * \return rc return code, a non-zero return code indicates an error.
+ * \return Zero on success. Discard the vote on a nonzero return code.
+ * @note When contact CFL includes the adjacent bulk frequencies, take the minimum of the returned vote,
+ * the global bulk limit and any other timestep limits. Apply the safety factor once. A contact-only vote
+ * omits simultaneous bulk restoring forces.
  * @note Common Plane timestep voting is collective across the coupling scheme's MPI communicator.
  * @note Reports a SLIC error if Energy Mortar penalty settings are incomplete; no contact is calculated for that
  * scheme.

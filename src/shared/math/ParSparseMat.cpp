@@ -6,7 +6,6 @@
 #include "shared/math/ParSparseMat.hpp"
 
 #include <algorithm>
-#include <cmath>
 
 #include <_hypre_parcsr_mv.h>
 
@@ -125,62 +124,6 @@ void ConstParSparseMatView::mult( const mfem::Vector& input, mfem::Vector& outpu
   invokeWithHypreMemorySpace( memory_space_, [&]() { mat_->Mult( input, output ); } );
 }
 
-void ConstParSparseMatView::absRowSums( mfem::Vector& row_sums ) const
-{
-  validateMemorySpace();
-  invokeWithHypreMemorySpace( memory_space_, [&]() {
-    mat_->HypreRead();
-    auto* parcsr = static_cast<hypre_ParCSRMatrix*>( *mat_ );
-    const auto* diagonal = hypre_ParCSRMatrixDiag( parcsr );
-    const auto* off_diagonal = hypre_ParCSRMatrixOffd( parcsr );
-    const auto* diagonal_offsets = hypre_CSRMatrixI( diagonal );
-    const auto* diagonal_values = hypre_CSRMatrixData( diagonal );
-    const auto* off_diagonal_offsets = hypre_CSRMatrixI( off_diagonal );
-    const auto* off_diagonal_values = hypre_CSRMatrixData( off_diagonal );
-    const bool use_device = detail::HypreMemory::usesDevice( memory_space_ );
-    row_sums.SetSize( height() );
-    row_sums.UseDevice( use_device );
-    auto* sums = row_sums.Write( use_device );
-    mfem::forall_switch( use_device, height(), [=] MFEM_HOST_DEVICE( int row ) {
-      RealT sum = 0.0;
-      for ( HYPRE_Int entry = diagonal_offsets[row]; entry < diagonal_offsets[row + 1]; ++entry ) {
-        sum += std::abs( diagonal_values[entry] );
-      }
-      for ( HYPRE_Int entry = off_diagonal_offsets[row]; entry < off_diagonal_offsets[row + 1]; ++entry ) {
-        sum += std::abs( off_diagonal_values[entry] );
-      }
-      sums[row] = sum;
-    } );
-  } );
-}
-
-void ConstParSparseMatView::diagonal( mfem::Vector& diagonal ) const
-{
-  validateMemorySpace();
-  invokeWithHypreMemorySpace( memory_space_, [&]() {
-    mat_->HypreRead();
-    auto* parcsr = static_cast<hypre_ParCSRMatrix*>( *mat_ );
-    const auto* diagonal_block = hypre_ParCSRMatrixDiag( parcsr );
-    const auto* row_offsets = hypre_CSRMatrixI( diagonal_block );
-    const auto* column_indices = hypre_CSRMatrixJ( diagonal_block );
-    const auto* values = hypre_CSRMatrixData( diagonal_block );
-    const bool use_device = detail::HypreMemory::usesDevice( memory_space_ );
-    diagonal.SetSize( height() );
-    diagonal.UseDevice( use_device );
-    auto* diagonal_values = diagonal.Write( use_device );
-    mfem::forall_switch( use_device, height(), [=] MFEM_HOST_DEVICE( int row ) {
-      RealT value = 0.0;
-      for ( HYPRE_Int entry = row_offsets[row]; entry < row_offsets[row + 1]; ++entry ) {
-        if ( column_indices[entry] == row ) {
-          value = values[entry];
-          break;
-        }
-      }
-      diagonal_values[row] = value;
-    } );
-  } );
-}
-
 void ConstParSparseMatView::multTranspose( const mfem::Vector& input, mfem::Vector& output ) const
 {
   validateMemorySpace();
@@ -238,15 +181,17 @@ ParSparseMat ConstParSparseMatView::square() const { return *this * *this; }
 ParSparseMat ConstParSparseMatView::cloneTo( MemorySpace memory_space ) const
 {
   validateMemorySpace();
-  detail::HypreMemory::ScopedActivation host_memory( MemorySpace::Host );
   auto* source = static_cast<hypre_ParCSRMatrix*>( *mat_ );
+  if ( detail::HypreMemory::usesDevice( memory_space ) ) {
+    const auto destination = detail::HypreMemory::location( memory_space );
+    return ParSparseMat( memory_space, createOwnedHypreParMatrix( memory_space, [&]() {
+                           return new mfem::HypreParMatrix( hypre_ParCSRMatrixClone_v2( source, true, destination ) );
+                         } ) );
+  }
+
+  detail::HypreMemory::ScopedActivation host_memory( MemorySpace::Host );
   auto* copy = hypre_ParCSRMatrixClone_v2( source, true, HYPRE_MEMORY_HOST );
   ParSparseMat result( MemorySpace::Host, createOwnedHypreParMatrix( MemorySpace::Host, copy ) );
-  if ( detail::HypreMemory::usesDevice( memory_space ) ) {
-    detail::HypreMemory::ScopedActivation destination_memory( memory_space );
-    result.get().HypreRead();
-  }
-  result.memory_space_ = memory_space;
   result.validateMemorySpace();
   return result;
 }
@@ -291,6 +236,33 @@ ParSparseMat ConstParSparseMatView::rap( const ConstParSparseMatView& restrictio
   return ParSparseMat( matrix.memory_space_, createOwnedHypreParMatrix( matrix.memory_space_, [&]() {
                          return mfem::RAP( restriction_transpose.mat_, matrix.mat_, prolongation.mat_ );
                        } ) );
+}
+
+ParSparseMat ConstParSparseMatView::weightedRap( const ConstParVectorView& diagonal,
+                                                 const ConstParSparseMatView& prolongation )
+{
+  return weightedRap( prolongation, diagonal, prolongation );
+}
+
+ParSparseMat ConstParSparseMatView::weightedRap( const ConstParSparseMatView& restriction_transpose,
+                                                 const ConstParVectorView& diagonal,
+                                                 const ConstParSparseMatView& prolongation )
+{
+  restriction_transpose.validateMatchingMemorySpace( diagonal );
+  restriction_transpose.validateMatchingMemorySpace( prolongation );
+  SLIC_ERROR_IF(
+      restriction_transpose.height() != diagonal.get().Size() || prolongation.height() != diagonal.get().Size(),
+      "Weighted RAP matrices must have one row per diagonal value." );
+
+  auto scaled_prolongation = prolongation.cloneTo( prolongation.memorySpace() );
+  invokeWithHypreMemorySpace( prolongation.memorySpace(), [&]() {
+    auto* scaled_matrix = static_cast<hypre_ParCSRMatrix*>( scaled_prolongation.get() );
+    auto* diagonal_vector = static_cast<hypre_ParVector*>( diagonal.get() );
+    hypre_ParCSRMatrixDiagScale( scaled_matrix, diagonal_vector, nullptr );
+  } );
+
+  auto restriction = restriction_transpose.transpose();
+  return restriction * scaled_prolongation;
 }
 
 void ParSparseMatView::eliminateRows( const mfem::Array<int>& rows )
