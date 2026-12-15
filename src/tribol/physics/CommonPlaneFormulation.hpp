@@ -117,15 +117,15 @@ struct CommonPlanePenaltyTraction {
       const PairGeometryData<Geometry1, Geometry2>& TRIBOL_UNUSED_PARAM( pair_geometry_data ) ) const
   {
     static_assert( Geometry1::spatial_dim == Geometry2::spatial_dim );
-    QuadraturePointTimestepData qp_data;
+    QuadraturePointTimestepData timestep_data;
     const RealT point_gap = gap.computeGap( point1, point2, normal );
-    qp_data.valid = true;
-    qp_data.penalty_active = point_gap <= 0.0;
-    qp_data.penalty_stiffness = penalty;
+    timestep_data.valid = true;
+    timestep_data.penalty_active = point_gap <= 0.0;
+    timestep_data.penalty_stiffness = penalty;
     for ( IndexT d = 0; d < Geometry1::spatial_dim; ++d ) {
-      qp_data.contact_normal[d] = normal[d];
+      timestep_data.contact_normal[d] = normal[d];
     }
-    return qp_data;
+    return timestep_data;
   }
 };
 
@@ -172,8 +172,8 @@ class CommonPlaneFormulation final : public ContactFormulation {
    * @param mesh1 Current first mesh.
    * @param mesh2 Current second mesh.
    * @param inputs Per-call timestep request and optional incoming simulation timestep for velocity-projection voting.
-   * @return Owned residual outputs for the configured ResidualOutputs mode and optional time_step; other outputs are
-   * absent.
+   * @return Owned residual outputs and, when requested, the minimum timestep vote. Positive infinity means no
+   * criterion limited the timestep. On voting failure time_step is empty and time_step_failed is true.
    */
   ContactFormulationResult computeNodalResiduals( MeshData::Viewer mesh1, MeshData::Viewer mesh2,
                                                   const ContactFormulationInputs& inputs ) const override

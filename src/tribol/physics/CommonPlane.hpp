@@ -131,8 +131,9 @@ TRIBOL_HOST_DEVICE inline CommonPlanePairBasis computeCommonPlaneVelocityBasis( 
  * @param pen_options Penalty enforcement options selecting KINEMATIC_CONSTANT or KINEMATIC_ELEMENT.
  * @param index1 Element index on mesh1.
  * @param index2 Element index on mesh2.
- * @param[out] penalty_stiff_per_area Computed series penalty stiffness per unit area.
- * @return True if thicknesses are valid; false if negative element thickness was encountered.
+ * @param[out] penalty_stiff_per_area Series stiffness per unit area. Discard this value on failure.
+ * @return False if either adjusted element thickness is negative. True otherwise, including a zero stiffness
+ * when no kinematic calculation is selected.
  */
 TRIBOL_HOST_DEVICE inline bool computeCommonPlanePenaltyStiffnessPerArea( const MeshData::Viewer& mesh1,
                                                                           const MeshData::Viewer& mesh2,

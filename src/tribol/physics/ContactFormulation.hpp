@@ -31,8 +31,8 @@ namespace tribol {
  */
 struct ContactFormulationResult {
   std::optional<RealT> energy;     ///< Globally summed contact energy, when the method defines one.
-  std::optional<RealT> time_step;  ///< Calculated timestep; +infinity means no criterion voted.
-  bool time_step_failed{ false };  ///< A requested timestep calculation reported an error, not merely no vote.
+  std::optional<RealT> time_step;  ///< Minimum vote, +infinity for no limit, empty if skipped or failed.
+  bool time_step_failed{ false };  ///< True if a requested vote failed.
 #ifdef BUILD_REDECOMP
   std::unique_ptr<mfem::HypreParVector> residual;  ///< Contact residual on parent displacement true DOFs.
   std::unique_ptr<mfem::HypreParVector> gap;       ///< Normalized penalty gaps or weighted LM gaps on dual true DOFs.

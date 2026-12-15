@@ -856,7 +856,9 @@ class MfemMeshData {
    */
   std::vector<const RealT*> GetRedecompVelocityPtrs() const { return velocity_->GetRedecompFieldPtrs(); }
 
-  /** @brief Copy host data indexed by parent boundary element. @param boundary Local parent boundary entries. */
+  /** @brief Store contact CFL data in local parent boundary order.
+   * @param boundary Entries transferred into this object, including unused boundary elements.
+   */
   void SetContactCfl( std::vector<ContactCflElement> boundary )
   {
     cfl_boundary_ = std::move( boundary );
@@ -864,7 +866,7 @@ class MfemMeshData {
     cfl_changed_ = true;
   }
 
-  /** @brief Transfer parent face data to the current contact decomposition.
+  /** @brief Transfer registered contact CFL data to the current Redecomp mesh when values or element maps change.
    * @param rebuilt True when the mapping to contact elements changed.
    * @return Views in mesh1 and mesh2 element order, valid until the next transfer.
    */

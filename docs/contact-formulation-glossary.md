@@ -53,7 +53,7 @@ each basis-function index in a 2D displacement field has two associated scalar D
 | Numerical extent | An array length or matrix row/column size. Use `Size...` / `size_...`, such as `SizeValues`, `size_coords`, and `size_geom1_basis`. For example, `size_coords` is the number of scalar entries in a coordinate input array. |
 | Entity count | `Num...` / `num_...`, such as `num_pairs`, `num_nodes`, `num_fields`, and `num_required_points`. |
 | Multiplicity | `Num...` / `num_...` for values per basis or node. |
-| Dimension | `Dim` / `dim` in identifiers, including `spatial_dim` and `parametric_dim`. Use `d` for a spatial-dimension loop index. Spell out "dimension" in prose. |
+| Dimension | `Dim` / `dim` in identifiers, including `spatial_dim` and `parametric_dim`. Spell out "dimension" in prose. |
 | Rank | The number of array dimensions, returned by `rank()`. |
 | Extent | The size along one array dimension, returned by `extent<Dim>()`. |
 | Size | The number of entries, returned by `size()`. Fixed numerical sizes may be compile-time constants. |
@@ -163,11 +163,11 @@ configuration and references to transfer data, but do not retain mesh views or p
 
 ## Timestep voting
 
-An **incoming timestep** is the simulation timestep supplied for velocity projection. A **timestep vote** is the
-limit a contact criterion supplies for the current configuration. The coupling schemes return the minimum available
-vote. A successful vote of positive infinity means no criterion limited the step. An empty formulation
-`time_step` means voting was skipped or failed. Check `time_step_failed` to distinguish these cases.
+An **incoming timestep** is the simulation timestep used to project the gap. A **timestep vote** is an upper limit
+on the timestep for the current configuration. Positive infinity means no criterion imposed a limit.
 
-A **trace coefficient** bounds the squared surface displacement integral relative to the volume mass quadratic
-form. The [contact CFL estimate](contact-cfl.md) uses these coefficients to combine normal penalty stiffness
-with the adjacent bulk frequencies at each active pair, holding the overlap geometry fixed.
+A **trace coefficient** bounds the integral of squared displacement over a contact surface relative to the mass
+quadratic form of the adjacent volume element. Its units are area per mass in 3D and length per mass in 2D.
+
+A **local bulk frequency** is the angular frequency associated with the adjacent volume element's undamped timestep
+limit. A **contact CFL vote** accounts for the normal penalty and any supplied local bulk frequencies on active pairs.

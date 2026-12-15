@@ -989,35 +989,38 @@ std::pair<ArrayViewT<const ContactCflElement>, ArrayViewT<const ContactCflElemen
     bool rebuilt )
 {
   if ( rebuilt || cfl_changed_ ) {
-    auto* lor = GetLORMesh();
-    mfem::QuadratureSpace surface( lor ? lor : &submesh_, 0 );
-    mfem::QuadratureSpace local( &GetRedecompMesh(), 0 );
+    auto* lor_mesh = GetLORMesh();
+    mfem::QuadratureSpace surface_space( lor_mesh ? lor_mesh : &submesh_, 0 );
+    mfem::QuadratureSpace redecomp_space( &GetRedecompMesh(), 0 );
     // One point per surface element stores the trace coefficient and local bulk frequency squared.
-    constexpr int components = 2;
-    mfem::QuadratureFunction values( surface, components );
-    mfem::QuadratureFunction transferred( local, components );
-    auto* entries = values.HostWrite();
-    for ( int i = 0; i < surface.GetNE(); ++i ) {
-      const int face = lor ? lor->GetRefinementTransforms().embeddings[i].parent : i;
-      const auto& data = cfl_boundary_[submesh_.GetParentElementIDMap()[face]];
-      entries[components * i] = data.inverse_mass_per_area;
-      entries[components * i + 1] = data.bulk_frequency_squared;
+    constexpr int num_components = 2;
+    mfem::QuadratureFunction surface_field( surface_space, num_components );
+    mfem::QuadratureFunction redecomp_field( redecomp_space, num_components );
+    auto* surface_values = surface_field.HostWrite();
+    for ( int i = 0; i < surface_space.GetNE(); ++i ) {
+      // Map each LOR child through the submesh to its parent boundary element before redistribution.
+      const int submesh_element = lor_mesh ? lor_mesh->GetRefinementTransforms().embeddings[i].parent : i;
+      const auto& parent_entry = cfl_boundary_[submesh_.GetParentElementIDMap()[submesh_element]];
+      surface_values[num_components * i] = parent_entry.inverse_mass_per_area;
+      surface_values[num_components * i + 1] = parent_entry.bulk_frequency_squared;
     }
     redecomp::RedecompTransfer transfer;
-    transfer.TransferToSerial( values, transferred );
-    const auto* data = transferred.Read( use_device_ );
-    auto gather = [&]( const Array1D<int>& map ) {
-      ArrayT<ContactCflElement> field( map.size(), map.size(), allocator_id_ );
-      const auto elements = map.view();
+    transfer.TransferToSerial( surface_field, redecomp_field );
+    const auto* redecomp_values = redecomp_field.Read( use_device_ );
+    // Each registered mesh has its own connectivity order. The returned arrays own the entries after
+    // the temporary Redecomp quadrature field goes out of scope.
+    auto gatherContactCfl = [&]( const Array1D<int>& element_map ) {
+      ArrayT<ContactCflElement> field( element_map.size(), element_map.size(), allocator_id_ );
+      const auto redecomp_elements = element_map.view();
       const auto output = field.view();
-      forAllExec( exec_mode_, map.size(), [=] TRIBOL_HOST_DEVICE( int i ) {
-        const int offset = components * elements[i];
-        output[i] = { data[offset], data[offset + 1] };
+      forAllExec( exec_mode_, element_map.size(), [=] TRIBOL_HOST_DEVICE( int i ) {
+        const int offset = num_components * redecomp_elements[i];
+        output[i] = { redecomp_values[offset], redecomp_values[offset + 1] };
       } );
       return field;
     };
-    cfl_mesh1_ = gather( GetElemMap1() );
-    cfl_mesh2_ = gather( GetElemMap2() );
+    cfl_mesh1_ = gatherContactCfl( GetElemMap1() );
+    cfl_mesh2_ = gatherContactCfl( GetElemMap2() );
     cfl_changed_ = false;
   }
   return { cfl_mesh1_.view(), cfl_mesh2_.view() };

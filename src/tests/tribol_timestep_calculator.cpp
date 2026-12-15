@@ -34,23 +34,32 @@ using tribol::TimestepPointData;
 using tribol::TimestepSettings;
 using tribol::VelocityProjectionTimestepCriterion;
 
-// Helper creating two opposing horizontal surfaces in 2D with configurable gap, velocity, and thickness.
+/**
+ * @brief Construct opposing horizontal edges with the contact normal along negative y.
+ * @param y1 Height of the lower body's edge.
+ * @param y2 Height of the upper body's edge.
+ * @param vy1 Vertical velocity on mesh1.
+ * @param vy2 Vertical velocity on mesh2.
+ * @param thickness1 Thickness of the adjacent volume element on mesh1.
+ * @param thickness2 Thickness of the adjacent volume element on mesh2.
+ * @param penalty_active Whether the normal penalty acts at this point.
+ * @return Point data with signed gap y2 - y1 and closing speed vy1 - vy2.
+ */
 TimestepPointData makeOpposing2DPoint( RealT y1, RealT y2, RealT vy1, RealT vy2, RealT thickness1, RealT thickness2,
                                        bool penalty_active )
 {
-  TimestepPointData p;
-  p.point1[0] = 0.5;
-  p.point1[1] = y1;
-  p.point2[0] = 0.5;
-  p.point2[1] = y2;
-  p.velocity1[1] = vy1;
-  p.velocity2[1] = vy2;
-  // Geometry1 outward normal is +y; geometry2 outward normal is -y; contact_normal = unit(n2 - n1) = -y.
-  p.contact_normal[1] = -1.0;
-  p.thickness1 = thickness1;
-  p.thickness2 = thickness2;
-  p.penalty_active = penalty_active;
-  return p;
+  TimestepPointData point;
+  point.point1[0] = 0.5;
+  point.point1[1] = y1;
+  point.point2[0] = 0.5;
+  point.point2[1] = y2;
+  point.velocity1[1] = vy1;
+  point.velocity2[1] = vy2;
+  point.contact_normal[1] = -1.0;
+  point.thickness1 = thickness1;
+  point.thickness2 = thickness2;
+  point.penalty_active = penalty_active;
+  return point;
 }
 
 // CurrentGapTimestepCriterion triggers only when in contact, approaching (relative closing speed > 0), and current
@@ -130,6 +139,7 @@ TEST( TimestepCalculatorTest, contact_cfl_rigid_and_invalid_inputs )
       0.0 );
 }
 
+/** @brief Run pair voting with fields allocated for each enabled execution mode. */
 class TimestepCalculatorExecutionTest : public tribol::detail::ExecutionTest {};
 
 // Only the first two edges penetrate. Their largest bulk and penalty contributions occur on different pairs.
@@ -146,8 +156,8 @@ TEST_P( TimestepCalculatorExecutionTest, combines_frequencies_only_on_active_pai
   const auto y1 = copyToExecutionSpace<RealT>( { 1.0, 1.0 } );
   const auto x2 = copyToExecutionSpace<RealT>( { 0.0, 0.5, 0.5, 1.0, 0.0, 1.0 } );
   const auto y2 = copyToExecutionSpace<RealT>( { 0.9, 0.9, 0.9, 0.9, 1.1, 1.1 } );
-  const auto a = copyToExecutionSpace<ContactCflElement>( { { 1.0, 1.0 } } );
-  const auto b = copyToExecutionSpace<ContactCflElement>( { { 2.0, 16.0 }, { 4.0, 1.0 }, { 1.0, 36.0 } } );
+  const auto cfl1 = copyToExecutionSpace<ContactCflElement>( { { 1.0, 1.0 } } );
+  const auto cfl2 = copyToExecutionSpace<ContactCflElement>( { { 2.0, 16.0 }, { 4.0, 1.0 }, { 1.0, 36.0 } } );
   MeshData mesh1( 0, 1, 2, connectivity1.data(), EDGE, LINEAR_LAGRANGE, x1.data(), y1.data(), nullptr, memorySpace() );
   MeshData mesh2( 1, 3, 6, connectivity2.data(), EDGE, LINEAR_LAGRANGE, x2.data(), y2.data(), nullptr, memorySpace() );
   const auto pairs = copyToExecutionSpace<InterfacePair>( { { 0, 0 }, { 0, 1 }, { 0, 2 } } );
@@ -155,10 +165,10 @@ TEST_P( TimestepCalculatorExecutionTest, combines_frequencies_only_on_active_pai
   settings.active_criteria = { .current_gap = false, .velocity_projection = false, .contact_cfl = true };
   const TimestepCalculator calculator( settings );
   // One entry cannot cover the three elements on mesh2, even though only two are active.
-  mesh1.setContactCfl( a.view() );
-  mesh2.setContactCfl( a.view() );
+  mesh1.setContactCfl( cfl1.view() );
+  mesh2.setContactCfl( cfl1.view() );
   EXPECT_SLIC_ERROR( calculator.validateRequiredFields( mesh1.getView(), mesh2.getView() ) );
-  mesh2.setContactCfl( b.view() );
+  mesh2.setContactCfl( cfl2.view() );
   const auto result = dispatchExecutionMode( GetParam(), [&]<ExecutionMode Exec>() {
     return calculator.compute<Exec>( pairs, mesh1.getView(), mesh2.getView(), integral );
   } );
@@ -170,6 +180,12 @@ INSTANTIATE_TEST_SUITE_P( execution_modes, TimestepCalculatorExecutionTest, trib
 
 }  // namespace
 
+/**
+ * @brief Initialize SLIC for tests that check field registration errors.
+ * @param argc Argument count.
+ * @param argv Command-line arguments.
+ * @return Google Test exit status.
+ */
 int main( int argc, char* argv[] )
 {
   ::testing::InitGoogleTest( &argc, argv );

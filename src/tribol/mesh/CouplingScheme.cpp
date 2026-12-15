@@ -1527,6 +1527,7 @@ std::optional<RealT> computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view,
       }
     }
 
+    // Only a loaded overlap contributes penalty stiffness. A separated plane can still limit closing motion above.
     if ( plane.m_inContact && criteria.contact_cfl && plane.m_area > 0.0 ) {
       RealT penalty_stiffness = 0.0;
       const auto& pen_options = cs_view.getEnforcementOptions().penalty_options;

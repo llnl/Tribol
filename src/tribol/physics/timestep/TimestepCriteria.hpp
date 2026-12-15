@@ -5,7 +5,7 @@
 
 /**
  * @file
- * @brief Data structures, field validation helpers, and pure-math timestep criteria for contact methods.
+ * @brief Settings and pointwise penetration and contact CFL criteria for timestep voting.
  */
 #ifndef SRC_TRIBOL_PHYSICS_TIMESTEP_TIMESTEPCRITERIA_HPP_
 #define SRC_TRIBOL_PHYSICS_TIMESTEP_TIMESTEPCRITERIA_HPP_
@@ -133,28 +133,32 @@ struct VelocityProjectionTimestepCriterion {
 /** @brief Estimate the undamped timestep on one active pair with frozen overlap geometry. */
 struct ContactCflTimestepCriterion {
   /** @brief Combine squared frequencies locally before reducing the timestep across the interface.
-   * @param a Trace coefficient and adjacent bulk frequency squared on mesh1.
-   * @param b Corresponding data on mesh2.
-   * @param penalty Effective normal penalty per unit area used for the contact force.
+   * @param element1 Trace coefficient and adjacent bulk frequency squared on mesh1.
+   * @param element2 Corresponding data on mesh2.
+   * @param penalty_stiffness Effective normal penalty per unit area used for the contact force.
    * @param settings Supplies the explicit integrator stability coefficient.
    * @return Positive timestep, infinity for two rigid sides, or zero on invalid data or arithmetic failure.
    */
-  TRIBOL_HOST_DEVICE static RealT evaluate( ContactCflElement a, ContactCflElement b, RealT penalty,
-                                            const TimestepSettings& settings )
+  TRIBOL_HOST_DEVICE static RealT evaluate( ContactCflElement element1, ContactCflElement element2,
+                                            RealT penalty_stiffness, const TimestepSettings& settings )
   {
-    if ( !( penalty > 0.0 && std::isfinite( penalty ) && a.inverse_mass_per_area >= 0.0 &&
-            b.inverse_mass_per_area >= 0.0 && a.bulk_frequency_squared >= 0.0 && b.bulk_frequency_squared >= 0.0 &&
-            std::isfinite( a.bulk_frequency_squared ) && std::isfinite( b.bulk_frequency_squared ) ) ) {
+    if ( !( penalty_stiffness > 0.0 && std::isfinite( penalty_stiffness ) && element1.inverse_mass_per_area >= 0.0 &&
+            element2.inverse_mass_per_area >= 0.0 && element1.bulk_frequency_squared >= 0.0 &&
+            element2.bulk_frequency_squared >= 0.0 && std::isfinite( element1.bulk_frequency_squared ) &&
+            std::isfinite( element2.bulk_frequency_squared ) ) ) {
       return 0.0;
     }
-    const RealT trace = a.inverse_mass_per_area + b.inverse_mass_per_area;
-    if ( trace == 0.0 ) {
+    const RealT trace_sum = element1.inverse_mass_per_area + element2.inverse_mass_per_area;
+    if ( trace_sum == 0.0 ) {
       return axom::numeric_limits<RealT>::infinity();
     }
-    const RealT contact = penalty * trace;
-    const RealT combined = contact + axom::utilities::max( a.bulk_frequency_squared, b.bulk_frequency_squared );
-    const RealT dt = settings.explicit_integrator_stability_factor / std::sqrt( combined );
-    return contact > 0.0 && dt > 0.0 && std::isfinite( dt ) ? dt : 0.0;
+    // The two trace coefficients bound relative normal motion. Use the larger adjacent bulk frequency
+    // because either volume element can limit this pair. Reduce across pairs only after adding the penalty.
+    const RealT contact_frequency_squared = penalty_stiffness * trace_sum;
+    const RealT frequency_squared = contact_frequency_squared + axom::utilities::max( element1.bulk_frequency_squared,
+                                                                                      element2.bulk_frequency_squared );
+    const RealT dt = settings.explicit_integrator_stability_factor / std::sqrt( frequency_squared );
+    return contact_frequency_squared > 0.0 && dt > 0.0 && std::isfinite( dt ) ? dt : 0.0;
   }
 };
 

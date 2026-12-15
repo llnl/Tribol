@@ -21,6 +21,7 @@ TimestepSettings makeTimestepSettings( CouplingScheme& scheme )
   settings.explicit_integrator_stability_factor = params.explicit_integrator_stability_factor;
 #ifdef BUILD_REDECOMP
   if ( scheme.hasMfemData() ) {
+    // Include parent ranks that own no contact elements after redistribution.
     const auto& mesh_data = *scheme.getMfemMeshData();
     settings.communicator = mesh_data.GetParentCoords().ParFESpace()->GetComm();
     settings.use_mpi = true;

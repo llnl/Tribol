@@ -100,6 +100,7 @@ class TimestepCalculator {
     const bool has_elements = mesh1.numberOfElements() > 0 && mesh2.numberOfElements() > 0;
     const auto factor = settings_.explicit_integrator_stability_factor;
     const bool cfl = settings_.active_criteria.contact_cfl;
+    // Agree on missing fields before any rank starts the pair loop or enters the minimum reduction.
     int errors[]{ has_elements && isMissingVelocity( mesh1, mesh2 ),
                   has_elements && isMissingElementThickness( mesh1, mesh2 ),
                   cfl && ( mesh1.contactCfl().size() != mesh1.numberOfElements() ||
@@ -131,6 +132,7 @@ class TimestepCalculator {
   {
 #ifdef TRIBOL_USE_MPI
     if ( settings_.use_mpi ) {
+      // A zero from any failed pair takes precedence over every positive vote and the no-vote sentinel.
       MPI_Allreduce( MPI_IN_PLACE, &dt, 1, sizeof( RealT ) == sizeof( double ) ? MPI_DOUBLE : MPI_FLOAT, MPI_MIN,
                      settings_.communicator );
     }
@@ -185,12 +187,12 @@ class TimestepCalculator {
     using Coords1 = typename Geometry1::Coords;
     using Coords2 = typename Geometry2::Coords;
     constexpr int spatial_dim = Geometry1::spatial_dim;
-    constexpr IndexT size_basis1 = Basis1::size_basis;
-    constexpr IndexT size_basis2 = Basis2::size_basis;
+    constexpr IndexT size_geom1_basis = Basis1::size_basis;
+    constexpr IndexT size_geom2_basis = Basis2::size_basis;
     static_assert( Geometry1::spatial_dim == Geometry2::spatial_dim );
 
     const IndexT num_pairs = pairs.size();
-    const RealT dt_in = ( current_dt.has_value() && *current_dt > 0.0 ) ? *current_dt : 0.0;
+    const RealT projection_dt = ( current_dt.has_value() && *current_dt > 0.0 ) ? *current_dt : 0.0;
 
     // RAJA's minimum reduction starts each worker at the largest finite value, including workers with no vote.
     constexpr RealT no_timestep_vote = std::numeric_limits<RealT>::max();
@@ -204,11 +206,11 @@ class TimestepCalculator {
 
     forAllExec<Exec>( num_pairs, [=] TRIBOL_HOST_DEVICE( IndexT pair_index ) {
       const InterfacePair pair = pairs_view[pair_index];
-      const IndexT elem1 = pair.element_id1_;
-      const IndexT elem2 = pair.element_id2_;
+      const IndexT element1 = pair.element_id1_;
+      const IndexT element2 = pair.element_id2_;
 
-      const auto coords1 = mesh1.template getFaceCoords<Coords1>( elem1 );
-      const auto coords2 = mesh2.template getFaceCoords<Coords2>( elem2 );
+      const auto coords1 = mesh1.template getFaceCoords<Coords1>( element1 );
+      const auto coords2 = mesh2.template getFaceCoords<Coords2>( element2 );
       const Geometry1 geometry1( coords1.view() );
       const Geometry2 geometry2( coords2.view() );
 
@@ -219,15 +221,15 @@ class TimestepCalculator {
 
       const auto pair_geometry_data = traction_function.computePairGeometryData( geometry1, geometry2 );
 
-      MdArray<RealT, size_basis1, spatial_dim> nodal_velocity1{};
-      MdArray<RealT, size_basis2, spatial_dim> nodal_velocity2{};
+      MdArray<RealT, size_geom1_basis, spatial_dim> nodal_velocity1{};
+      MdArray<RealT, size_geom2_basis, spatial_dim> nodal_velocity2{};
       RealT thickness1 = 0.0;
       RealT thickness2 = 0.0;
       if ( criteria.requiresVelocity() ) {
-        mesh1.getFaceVelocities( elem1, nodal_velocity1.data() );
-        mesh2.getFaceVelocities( elem2, nodal_velocity2.data() );
-        thickness1 = mesh1.getElementData().m_thickness[elem1];
-        thickness2 = mesh2.getElementData().m_thickness[elem2];
+        mesh1.getFaceVelocities( element1, nodal_velocity1.data() );
+        mesh2.getFaceVelocities( element2, nodal_velocity2.data() );
+        thickness1 = mesh1.getElementData().m_thickness[element1];
+        thickness2 = mesh2.getElementData().m_thickness[element2];
       }
 
       for ( IndexT point_index = 0; point_index < rule.metadata.num_required_points; ++point_index ) {
@@ -247,30 +249,32 @@ class TimestepCalculator {
           for ( int d = 0; d < spatial_dim; ++d ) {
             point_data.point1[d] = point.point1[d];
             point_data.point2[d] = point.point2[d];
-            RealT vel1_d = 0.0;
-            for ( IndexT basis_index = 0; basis_index < size_basis1; ++basis_index ) {
-              vel1_d += basis_values1[basis_index] * nodal_velocity1( basis_index, d );
+            RealT velocity1_d = 0.0;
+            for ( IndexT basis_index = 0; basis_index < size_geom1_basis; ++basis_index ) {
+              velocity1_d += basis_values1[basis_index] * nodal_velocity1( basis_index, d );
             }
-            RealT vel2_d = 0.0;
-            for ( IndexT basis_index = 0; basis_index < size_basis2; ++basis_index ) {
-              vel2_d += basis_values2[basis_index] * nodal_velocity2( basis_index, d );
+            RealT velocity2_d = 0.0;
+            for ( IndexT basis_index = 0; basis_index < size_geom2_basis; ++basis_index ) {
+              velocity2_d += basis_values2[basis_index] * nodal_velocity2( basis_index, d );
             }
-            point_data.velocity1[d] = vel1_d;
-            point_data.velocity2[d] = vel2_d;
+            point_data.velocity1[d] = velocity1_d;
+            point_data.velocity2[d] = velocity2_d;
           }
           point_data.thickness1 = thickness1;
           point_data.thickness2 = thickness2;
           point_data.penalty_active = point_contact.penalty_active;
 
-          const RealT dt_point = calculator.evaluatePenetrationCriteria( point_data, dt_in );
+          const RealT dt_point = calculator.evaluatePenetrationCriteria( point_data, projection_dt );
           if ( std::isfinite( dt_point ) && dt_point > 0.0 ) {
             min_dt.min( dt_point );
           }
         }
 
         if ( criteria.contact_cfl && point_contact.penalty_active && rule.weights[point_index] > 0.0 ) {
-          min_dt.min( ContactCflTimestepCriterion::evaluate( mesh1.contactCfl()[elem1], mesh2.contactCfl()[elem2],
+          min_dt.min( ContactCflTimestepCriterion::evaluate( mesh1.contactCfl()[element1], mesh2.contactCfl()[element2],
                                                              point_contact.penalty_stiffness, calculator.settings() ) );
+          // Common Plane uses one stiffness and one set of CFL data per pair. Only penetration votes
+          // depend on the gap and interpolated velocity at the remaining quadrature points.
           if ( !criteria.requiresVelocity() ) {
             break;
           }

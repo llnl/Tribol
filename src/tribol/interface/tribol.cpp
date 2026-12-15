@@ -1039,6 +1039,7 @@ int update( int cycle, RealT t, RealT& dt )
 
     // apply the coupling scheme. Note, there are appropriate guards against zero
     // element meshes, or null-mesh coupling schemes
+    // Project every scheme's gap over the same incoming timestep, regardless of earlier votes.
     RealT scheme_timestep = current_dt;
     if ( cs.apply( cycle, t, scheme_timestep ) != 0 ) {
       update_failed = true;

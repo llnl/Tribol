@@ -8,7 +8,7 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
 ## [Unreleased] - Release date YYYY-MM-DD
 
 ### Added
-- Added a [contact CFL estimate](docs/contact-cfl.md) for undamped frictionless Common Plane penalty contact.
+- Added a local contact CFL estimate for undamped frictionless Common Plane penalty contact.
   Use `registerContactCfl()` or `registerMfemContactCfl()` to supply a trace coefficient and optional local bulk
   frequency squared per surface element. Both legacy and composed formulations combine frequencies on active pairs.
   Select criteria through `setTimestepCriteria()`. Direct formulation callers can request a vote through

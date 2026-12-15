@@ -624,10 +624,11 @@ class CouplingScheme {
   int apply( int cycle, RealT t, RealT& dt );
 
   /**
-   * @brief Wrapper around method specific calculation of the Tribol timestep vote
+   * @brief Calculate the timestep vote for the configured contact method.
    *
-   * @param [in/out] dt simulation timestep at given cycle
-   * @return True when calculation succeeds, including when no criterion votes.
+   * @param[in,out] dt Incoming timestep for velocity projection. Voting replaces it with the minimum vote or
+   * positive infinity when no criterion votes. Disabled voting leaves it unchanged.
+   * @return True on success. On failure return false and leave dt unchanged.
    */
   bool computeTimeStep( RealT& dt );
 
@@ -923,10 +924,10 @@ class CouplingScheme {
 #endif /* BUILD_REDECOMP */
 
   /**
-   * @brief Computes common-plane specific time step vote
-   *
-   * @param [in/out] dt simulation timestep at given cycle
-   * @return True when calculation succeeds, including when no criterion votes.
+   * @brief Reduce Common Plane timestep votes across the participating ranks.
+   * @param[in,out] dt Incoming timestep for velocity projection. Returns the minimum vote or positive infinity
+   * when no criterion votes.
+   * @return True on success. On failure return false and leave dt unchanged.
    */
   bool computeCommonPlaneTimeStep( RealT& dt );
 

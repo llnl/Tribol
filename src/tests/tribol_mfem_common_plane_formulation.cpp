@@ -117,7 +117,7 @@ class MfemCommonPlaneTest : public testing::TestWithParam<int> {
   /** @brief Request only the CFL criterion so the test needs no velocity or element thickness.
    * @param boundary Trace and bulk data indexed by local parent boundary element.
    */
-  void enableCfl( const std::vector<ContactCflElement>& boundary )
+  void enableContactCfl( const std::vector<ContactCflElement>& boundary )
   {
     registerMfemContactCfl( coupling_scheme_id, boundary );
     setTimestepCriteria( coupling_scheme_id, { .current_gap = false, .velocity_projection = false } );
@@ -170,7 +170,7 @@ TEST_P( MfemCommonPlaneTest, combines_bulk_and_contact_frequencies_on_active_pai
     boundary[i] =
         parent_mesh_->GetBdrAttribute( i ) == 3 ? ContactCflElement{ 4.0, 9.0 } : ContactCflElement{ 2.0, 16.0 };
   }
-  enableCfl( boundary );
+  enableContactCfl( boundary );
   updateMfemParallelDecomposition( 1, true );
   RealT dt = 1.0;
   ASSERT_EQ( update( 0, 0.0, dt ), 0 );
@@ -213,7 +213,7 @@ TEST_P( MfemCommonPlaneTest, cfl_with_jacobian_at_zero_gap )
     }
   }
   std::vector<ContactCflElement> boundary( parent_mesh_->GetNBE(), { 4.0 } );
-  enableCfl( boundary );
+  enableContactCfl( boundary );
   updateMfemParallelDecomposition( 1, true );
   RealT dt = 1.0;
   ASSERT_EQ( update( 0, 0.0, dt ), 0 );
@@ -227,7 +227,7 @@ TEST_P( MfemCommonPlaneTest, opening_clears_contact_cfl )
 {
   enableCommonPlaneFormulation( false );
   std::vector<ContactCflElement> boundary( parent_mesh_->GetNBE(), { 4.0 } );
-  enableCfl( boundary );
+  enableContactCfl( boundary );
   redecomposeAndUpdate();
   ASSERT_TRUE( couplingScheme().getContactFormulationResult().time_step.has_value() );
   const auto upper = upperBodyNodes();
@@ -258,9 +258,10 @@ TEST_P( MfemCommonPlaneTest, quadratic_parent_cfl_survives_subdivision )
   enableCommonPlaneFormulation( false );
   constexpr RealT trace = ( order + 1.0 ) * ( order + 1.0 );
   std::vector<ContactCflElement> boundary( parent_mesh_->GetNBE(), { trace } );
-  enableCfl( boundary );
-  for ( bool direct : { false, true } ) {
-    if ( direct ) {
+  enableContactCfl( boundary );
+  // Compare LOR transfer with quadrature subdivision on the quadratic parent edges.
+  for ( bool use_subdivision : { false, true } ) {
+    if ( use_subdivision ) {
       enableQuadratureSubdivision( coupling_scheme_id, true );
     }
     updateMfemParallelDecomposition( 1, true );
@@ -1314,7 +1315,9 @@ mfem::Mesh makeFlatTimestepContactPatch( RealT penetration )
   return serial_mesh;
 }
 
-constexpr TimestepCriteria contact_cfl_only{ .current_gap = false, .velocity_projection = false };
+/// Isolate the penalty and local bulk contributions from both penetration criteria.
+constexpr TimestepCriteria contact_cfl_only{ .current_gap = false, .velocity_projection = false, .contact_cfl = true };
+/// Request voting with all criteria disabled to check the no-vote result.
 constexpr TimestepCriteria no_timestep_criteria{
     .current_gap = false, .velocity_projection = false, .contact_cfl = false };
 

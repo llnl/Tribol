@@ -39,6 +39,7 @@ using RealT = tribol::RealT;
 
 namespace {
 
+/// Isolate the gap and velocity criteria without registering surface CFL data.
 constexpr tribol::TimestepCriteria penetration_only_criteria{ .contact_cfl = false };
 
 }  // namespace
@@ -865,6 +866,7 @@ TEST_F( CommonPlaneTest, native_contact_cfl )
   RealT dt = 0.1;
   EXPECT_EQ( update( 2, 0.0, dt ), 0 );
   EXPECT_NEAR( dt, 2.0 / std::sqrt( 4.0 * 6.0 + 9.0 ), 1.0e-12 );
+  // Registration references the original arrays. A negative trace coefficient must fail the next update.
   lower.fill( { -1.0 } );
   const bool abort = axom::slic::isAbortOnErrorsEnabled();
   axom::slic::disableAbortOnError();
