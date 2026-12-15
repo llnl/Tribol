@@ -34,6 +34,12 @@ packages:
   hypre:
     require:
     - spec: "~shared"
+    - spec: "+int64"
+      when: "~cuda~rocm"
+    - spec: "+rocm+mixedint amdgpu_target=gfx942,gfx90a"
+      when: "+rocm amdgpu_target=gfx942,gfx90a"
+    - spec: "+cuda+mixedint cuda_arch=90"
+      when: "+cuda cuda_arch=90"
   netcdf-c:
     require:
     - spec: "~shared"

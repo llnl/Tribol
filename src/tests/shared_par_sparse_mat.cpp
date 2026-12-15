@@ -447,7 +447,7 @@ TEST_F( ParSparseMatTest, DeviceClonesPreserveOffRankEntries )
 
   constexpr HYPRE_Int local_num_rows = 1;
   const HYPRE_BigInt global_size = num_ranks;
-  HYPRE_Int row_offsets[]{ 0, 1 };
+  int row_offsets[]{ 0, 1 };
   HYPRE_BigInt column_indices[]{ ( rank + 1 ) % num_ranks };
   constexpr shared::RealT off_rank_value = 4.0;
   shared::RealT values[]{ off_rank_value };
