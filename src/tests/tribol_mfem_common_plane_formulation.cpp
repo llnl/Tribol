@@ -9,9 +9,11 @@
  *
  * Tests cover formulation selection and rebuilding, residual and Jacobian modes, quadrature and penalty settings,
  * quadratic 2D meshes evaluated without low-order refinement (and restoring LOR when disabled), and MPI ranks without
- * contact elements. Pair-level quadrature and derivatives are tested separately.
+ * contact elements. CFL tests check active pairs, local bulk frequencies and parent data on LOR edges. Pair-level
+ * quadrature and derivatives are tested separately.
  */
 #include <cmath>
+#include <vector>
 #include <limits>
 #include "gtest/gtest.h"
 #include "SlicErrorTest.hpp"
@@ -148,6 +150,115 @@ class MfemCommonPlaneTest : public testing::TestWithParam<int> {
   std::unique_ptr<mfem::ParFiniteElementSpace> coordinate_space_;  ///< Vector coordinate FE space on the parent mesh.
   std::unique_ptr<mfem::ParGridFunction> coordinates_;             ///< Current coordinates on the parent mesh.
 };
+
+// Unequal face coefficients on nonmatching surfaces must use the larger adjacent bulk frequency only once.
+// Refresh the data without forcing a new decomposition and check both force calculations.
+TEST_P( MfemCommonPlaneTest, combines_bulk_and_contact_frequencies_on_active_pairs )
+{
+  enableCommonPlaneFormulation( false );
+  std::vector<ContactCflElement> boundary( parent_mesh_->GetNBE() );
+  for ( int i = 0; i < parent_mesh_->GetNBE(); ++i ) {
+    boundary[i] =
+        parent_mesh_->GetBdrAttribute( i ) == 3 ? ContactCflElement{ 4.0, 9.0 } : ContactCflElement{ 2.0, 16.0 };
+  }
+  setMfemContactCfl( coupling_scheme_id, boundary );
+  updateMfemParallelDecomposition( 1, true );
+  RealT dt = 1.0;
+  ASSERT_EQ( update( 0, 0.0, dt ), 0 );
+  constexpr RealT penalty = 1.5;
+  EXPECT_NEAR( dt, 2.0 / std::sqrt( 16.0 + penalty * ( 4.0 + 2.0 ) ), 1.0e-12 );
+  ASSERT_TRUE( couplingScheme().getContactFormulationResult().time_step.has_value() );
+  dt = 0.1;
+  ASSERT_EQ( update( 1, 0.0, dt ), 0 );
+  EXPECT_EQ( dt, 0.1 );
+
+  for ( auto& value : boundary ) {
+    value = { 4.0 };
+  }
+  setMfemContactCfl( coupling_scheme_id, boundary, 1.0 );
+  updateMfemParallelDecomposition( 1 );
+  dt = 1.0;
+  ASSERT_EQ( update( 2, 0.0, dt ), 0 );
+  EXPECT_NEAR( dt, 1.0 / std::sqrt( penalty * 8.0 ), 1.0e-12 );
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, false );
+  updateMfemParallelDecomposition( 1, true );
+  dt = 1.0;
+  ASSERT_EQ( update( 3, 0.0, dt ), 0 );
+  EXPECT_NEAR( dt, 1.0 / std::sqrt( penalty * 8.0 ), 1.0e-12 );
+  disableContactCfl( coupling_scheme_id );
+  dt = 1.0;
+  ASSERT_EQ( update( 4, 0.0, dt ), 0 );
+  EXPECT_EQ( dt, 1.0 );
+}
+
+#ifdef TRIBOL_USE_ENZYME
+// Jacobian evaluation returns the same activation as residual evaluation, including at zero gap.
+TEST_P( MfemCommonPlaneTest, cfl_with_jacobian_at_zero_gap )
+{
+  enableCommonPlaneFormulation();
+  const auto upper = upperBodyNodes();
+  for ( int i = 0; i < upper.Size(); ++i ) {
+    if ( upper[i] ) {
+      ( *coordinates_ )[coordinate_space_->DofToVDof( i, 1 )] += 0.01;
+    }
+  }
+  std::vector<ContactCflElement> boundary( parent_mesh_->GetNBE(), { 4.0 } );
+  setMfemContactCfl( coupling_scheme_id, boundary );
+  updateMfemParallelDecomposition( 1, true );
+  RealT dt = 1.0;
+  ASSERT_EQ( update( 0, 0.0, dt ), 0 );
+  EXPECT_NEAR( dt, 2.0 / std::sqrt( 1.5 * 8.0 ), 1.0e-12 );
+  EXPECT_NE( couplingScheme().getContactFormulationResult().df_dx, nullptr );
+}
+#endif
+
+// Moving the upper body away must clear the previous CFL vote even if the search still finds nearby pairs.
+TEST_P( MfemCommonPlaneTest, opening_clears_contact_cfl )
+{
+  enableCommonPlaneFormulation( false );
+  std::vector<ContactCflElement> boundary( parent_mesh_->GetNBE(), { 4.0 } );
+  setMfemContactCfl( coupling_scheme_id, boundary );
+  redecomposeAndUpdate();
+  ASSERT_TRUE( couplingScheme().getContactFormulationResult().time_step.has_value() );
+  const auto upper = upperBodyNodes();
+  for ( int i = 0; i < upper.Size(); ++i ) {
+    if ( upper[i] ) {
+      ( *coordinates_ )[coordinate_space_->DofToVDof( i, 1 )] += 0.1;
+    }
+  }
+  redecomposeAndUpdate();
+  EXPECT_FALSE( couplingScheme().getContactFormulationResult().time_step.has_value() );
+}
+
+// A unit-density quadratic parent of unit thickness has trace coefficient nine on either side.
+// Subdividing each edge must preserve the parent estimate regardless of the number of contact intervals.
+TEST_P( MfemCommonPlaneTest, quadratic_parent_cfl_survives_subdivision )
+{
+  finalize();
+  constexpr int order = 2;
+  parent_mesh_->SetCurvature( order );
+  coordinates_.reset();
+  coordinate_space_.reset();
+  coordinate_collection_ = std::make_unique<mfem::H1_FECollection>( order, 2 );
+  coordinate_space_ =
+      std::make_unique<mfem::ParFiniteElementSpace>( parent_mesh_.get(), coordinate_collection_.get(), 2 );
+  coordinates_ = std::make_unique<mfem::ParGridFunction>( coordinate_space_.get() );
+  parent_mesh_->GetNodes( *coordinates_ );
+  registerScheme( ExecutionMode::Sequential );
+  enableCommonPlaneFormulation( false );
+  constexpr RealT trace = ( order + 1.0 ) * ( order + 1.0 );
+  std::vector<ContactCflElement> boundary( parent_mesh_->GetNBE(), { trace } );
+  setMfemContactCfl( coupling_scheme_id, boundary );
+  for ( bool direct : { false, true } ) {
+    if ( direct ) {
+      enableQuadratureSubdivision( coupling_scheme_id, true );
+    }
+    updateMfemParallelDecomposition( 1, true );
+    RealT dt = 1.0;
+    ASSERT_EQ( update( 0, 0.0, dt ), 0 );
+    EXPECT_NEAR( dt, 2.0 / std::sqrt( 1.5 * 2.0 * trace ), 1.0e-12 );
+  }
+}
 
 // The composed calculation builds pair geometry directly and must not allocate legacy face or method data.
 TEST_P( MfemCommonPlaneTest, update_does_not_allocate_legacy_geometry )

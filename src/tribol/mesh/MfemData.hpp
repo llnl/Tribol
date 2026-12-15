@@ -1196,6 +1196,19 @@ class MfemMeshData {
    */
   void ComputeElementThicknesses();
 
+  /** @brief Copy host data indexed by parent boundary element. @param boundary Local parent boundary entries. */
+  void SetContactCfl( std::vector<ContactCflElement> boundary )
+  {
+    cfl_boundary_ = std::move( boundary );
+    cfl_changed_ = true;
+  }
+
+  /** @brief Transfer parent face data to the current contact decomposition.
+   * @param rebuilt True when the mapping to contact elements changed.
+   * @return Views in mesh1 and mesh2 element order, valid until the next transfer.
+   */
+  std::pair<ArrayViewT<const ContactCflElement>, ArrayViewT<const ContactCflElement>> UpdateContactCfl( bool rebuilt );
+
   /**
    * @brief Compute material modulus field at each element
    *
@@ -1494,6 +1507,11 @@ class MfemMeshData {
    * the submesh or the LOR mesh (if it exists); nullptr otherwise
    */
   std::unique_ptr<mfem::QuadratureFunction> elem_thickness_;
+
+  std::vector<ContactCflElement> cfl_boundary_;  ///< Host data copied in parent boundary order.
+  bool cfl_changed_ = false;                     ///< Transfer new fields even when the decomposition is reused.
+  ArrayT<ContactCflElement> cfl_mesh1_;          ///< Owned CFL entries on mesh1.
+  ArrayT<ContactCflElement> cfl_mesh2_;          ///< Owned CFL entries on mesh2.
 
   /**
    * @brief Element thickness stored on the redecomp mesh

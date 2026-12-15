@@ -14,6 +14,7 @@
 #include "axom/slic/interface/slic.hpp"
 #include "axom/slic/interface/slic_macros.hpp"
 #include "tribol/mesh/MeshData.hpp"
+#include "tribol/physics/ContactCfl.hpp"
 #include <memory>
 #include <optional>
 #ifdef BUILD_REDECOMP
@@ -53,6 +54,7 @@ struct ContactFormulationInputs {
   /// Lagrange multiplier values on dual true DOFs. Required by Lagrange multiplier formulations; must remain alive for
   /// the duration of the call.
   const mfem::HypreParVector* multiplier = nullptr;
+  detail::ContactCflVote contact_cfl{};  ///< Optional local frequency accumulator for Common Plane.
 #endif
 };
 

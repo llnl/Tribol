@@ -8,6 +8,11 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
 ## [Unreleased] - Release date YYYY-MM-DD
 
 ### Added
+- Added an opt-in [Common Plane penalty CFL estimate](docs/contact-cfl.md) for native and MFEM meshes.
+  Use `setContactCfl()` or `setMfemContactCfl()` to supply surface trace coefficients and optional adjacent bulk
+  frequencies. The estimate caps the incoming timestep independently of legacy penetration voting.
+  Disabled penetration voting no longer checks for velocities or changes the timestep when velocities are missing.
+  A later successful coupling scheme no longer clears an earlier update error.
 - Added opt-in quadratic Lagrange edge support to composed 2D MFEM frictionless penalty Common Plane contact through
   `enableQuadratureSubdivision()`. The API accepts one to four uniform subelements per edge and defaults to two. While
   enabled, Common Plane bypasses LOR field transfer, assembles residuals and Enzyme coordinate Jacobians directly on the

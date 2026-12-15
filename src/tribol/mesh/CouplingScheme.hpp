@@ -306,6 +306,30 @@ class CouplingScheme {
    */
   Parameters& getParameters() { return m_parameters; }
 
+  /** @brief Select the undamped CFL estimate and clear old field references.
+   * @param factor Positive integrator stability coefficient, or an empty optional to disable the estimate.
+   */
+  void setContactCflFactor( std::optional<RealT> factor )
+  {
+    m_cfl_factor = factor;
+    m_contact_cfl = {};
+  }
+
+  /** @brief Reference current surface data. Native arrays belong to the caller, MFEM arrays to MfemMeshData.
+   * @param mesh1 CFL entries in mesh1 element order.
+   * @param mesh2 CFL entries in mesh2 element order.
+   */
+  void setContactCflFields( ArrayViewT<const ContactCflElement> mesh1, ArrayViewT<const ContactCflElement> mesh2 )
+  {
+    m_contact_cfl = { mesh1, mesh2, {} };
+  }
+
+  /** @brief True when update must collect the maximum frequency across the scheme communicator. */
+  bool contactCflEnabled() const { return m_cfl_factor.has_value(); }
+
+  /** @brief Get the accumulator for the current force calculation. */
+  detail::ContactCflVote getContactCflVote() const { return m_contact_cfl; }
+
   /**
    * @brief Get a reference to the first mesh
    *
@@ -946,6 +970,16 @@ class CouplingScheme {
 
   /** @brief Build the enabled formulation after init() resolves its meshes and execution mode. */
   void buildContactFormulation();
+
+  /** @brief Reduce active pair frequencies and cap the incoming step. Zero frequency leaves it unchanged.
+   * @param dt Positive incoming timestep.
+   * @param error Local force calculation error.
+   * @return Zero on success, one for invalid input or calculation failure on any rank.
+   */
+  int finishContactCfl( RealT& dt, int error );
+  std::optional<RealT> m_cfl_factor;       ///< Stability coefficient when the host requests a CFL vote.
+  detail::ContactCflVote m_contact_cfl{};  ///< Current fields and accumulator for Common Plane.
+  ArrayT<RealT> m_cfl_maximum;             ///< One squared frequency in execution-accessible storage when voting.
 
 #ifdef BUILD_REDECOMP
   /** @brief Allocate the caller-owned multiplier input when nodal LM transfer data is available. */

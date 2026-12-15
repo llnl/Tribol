@@ -478,6 +478,28 @@ void setResidualGap( IndexT cs_id, RealT residual_gap )
 }  // end setResidualGap()
 
 //------------------------------------------------------------------------------
+void setContactCfl( IndexT cs_id, ArrayViewT<const ContactCflElement> mesh1, ArrayViewT<const ContactCflElement> mesh2,
+                    RealT stability_factor )
+{
+  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
+  if ( !cs || cs->getContactMethod() != COMMON_PLANE || cs->getEnforcementMethod() != PENALTY ||
+#ifdef BUILD_REDECOMP
+       cs->hasMfemData() ||
+#endif
+       !( stability_factor > 0.0 ) || !std::isfinite( stability_factor ) ) {
+    SLIC_ERROR( "setContactCfl requires a native Common Plane penalty scheme and positive finite stability factor." );
+    return;
+  }
+  cs->setContactCflFactor( stability_factor );
+  cs->setContactCflFields( mesh1, mesh2 );
+}
+
+void disableContactCfl( IndexT cs_id )
+{
+  auto& cs = CouplingSchemeManager::getInstance().at( cs_id );
+  cs.setContactCflFactor( std::nullopt );
+}
+
 void enableTimestepVote( IndexT cs_id, const bool enable )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
@@ -972,7 +994,18 @@ int update( int cycle, RealT t, RealT& dt )
 
     // initialize and check for valid coupling scheme. If not valid, the coupling
     // scheme will not be valid across all ranks and we will skip this coupling scheme
-    if ( !cs.init() ) {
+    int invalid = !cs.init();
+#ifdef TRIBOL_USE_MPI
+    if ( cs.contactCflEnabled() && cs.getProblemComm() != MPI_COMM_NULL ) {
+      int initialized = 0;
+      MPI_Initialized( &initialized );
+      if ( initialized ) {
+        MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, cs.getProblemComm() );
+      }
+    }
+#endif
+    if ( invalid ) {
+      err_cs |= cs.contactCflEnabled();
       SLIC_WARNING_ROOT( "tribol::update(): skipping invalid CouplingScheme " << cs_pair.first
                                                                               << ". Please see warnings." );
       continue;
@@ -984,9 +1017,8 @@ int update( int cycle, RealT t, RealT& dt )
 
     // apply the coupling scheme. Note, there are appropriate guards against zero
     // element meshes, or null-mesh coupling schemes
-    err_cs = cs.apply( cycle, t, dt );
-
-    if ( err_cs != 0 ) {
+    if ( cs.apply( cycle, t, dt ) != 0 ) {
+      err_cs = true;
       SLIC_WARNING( "tribol::update(): coupling scheme " << cs_pair.first << " returned with an error." );
     }
 

@@ -3,6 +3,12 @@
 //
 // SPDX-License-Identifier: (MIT)
 
+/** @file @brief Verify legacy penetration controls and the independent normal penalty CFL estimate.
+ * Check that nonmatching contact uses adjacent bulk data and that invalid input fails on each execution backend.
+ */
+#include "ExecutionTest.hpp"
+#include "tribol/common/LoopExec.hpp"
+
 // Tribol includes
 #include "tribol/interface/tribol.hpp"
 #include "tribol/utils/TestUtils.hpp"
@@ -55,6 +61,57 @@ class CommonPlaneTest : public ::testing::Test {
 
  protected:
 };
+
+namespace {
+/** @brief Exercise the frequency calculation on each enabled backend. */
+class ContactCflTest : public tribol::detail::ExecutionTest {
+ protected:
+  /** @brief Read the maximum for two active pairs sharing one edge. @param trace Coefficient on the shared edge. */
+  RealT maximum( RealT trace )
+  {
+    using namespace tribol;
+    auto a = copyToExecutionSpace<ContactCflElement>( { { trace, 1.0 } } );
+    auto b = copyToExecutionSpace<ContactCflElement>( { { 1.0, 9.0 }, { 4.0, 1.0 } } );
+    auto result = copyToExecutionSpace<RealT>( { 0.0 } );
+    const detail::ContactCflVote vote{ a.view(), b.view(), result.view() };
+    forAllExec( GetParam(), 2, [=] TRIBOL_HOST_DEVICE( IndexT i ) { vote.add( 0, i, 2.0 ); } );
+    return ArrayT<RealT, 1, MemorySpace::Host>( result )[0];
+  }
+};
+
+// The largest bulk and contact frequencies belong to different pairs. Combine them before taking the maximum.
+TEST_P( ContactCflTest, combines_each_pair_locally ) { EXPECT_EQ( maximum( 2.0 ), 15.0 ); }
+
+// Invalid active data must reach the host as a failure on every execution backend.
+TEST_P( ContactCflTest, rejects_negative_trace ) { EXPECT_TRUE( std::isinf( maximum( -1.0 ) ) ); }
+
+INSTANTIATE_TEST_SUITE_P( execution_modes, ContactCflTest, tribol::detail::enabledExecutionModes() );
+}  // namespace
+
+// Nonmatching quadrilateral patches should give the same limit as a single full face at uniform stiffness.
+TEST_F( CommonPlaneTest, native_contact_cfl )
+{
+  using namespace tribol;
+  m_mesh.mortarMeshId = 0;
+  m_mesh.nonmortarMeshId = 1;
+  m_mesh.setupContactMeshHex( 2, 2, 1, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 3, 3, 1, 0.0, 0.0, 0.99, 1.0, 1.0, 2.0, 0.0, 0.0 );
+  TestControlParameters parameters;
+  parameters.const_penalty = 8.0;
+  parameters.penalty_ratio = false;
+  parameters.dt = 1.0;
+  ASSERT_EQ( m_mesh.tribolSetupAndUpdate( COMMON_PLANE, PENALTY, FRICTIONLESS, NO_CASE, false, parameters ), 0 );
+  ArrayT<ContactCflElement> lower( m_mesh.numMortarFaces );
+  ArrayT<ContactCflElement> upper( m_mesh.numNonmortarFaces );
+  lower.fill( { 4.0, 9.0 } );
+  upper.fill( { 2.0 } );
+  setContactCfl( 0, lower.view(), upper.view() );
+  RealT dt = 1.0;
+  EXPECT_EQ( update( 2, 0.0, dt ), 0 );
+  EXPECT_NEAR( dt, 2.0 / std::sqrt( 4.0 * 6.0 + 9.0 ), 1.0e-12 );
+  lower.fill( { -1.0 } );
+  EXPECT_NE( update( 3, 0.0, dt ), 0 );
+  finalize();
+}
 
 TEST_F( CommonPlaneTest, zero_velocity_small_gap )
 {

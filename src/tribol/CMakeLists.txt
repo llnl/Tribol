@@ -73,6 +73,7 @@ set(tribol_headers
     physics/integrals/PairIntegrals.hpp
     
     physics/AlignedMortar.hpp
+    physics/ContactCfl.hpp
     physics/CommonPlane.hpp
     physics/CommonPlaneFormulation.hpp
     physics/ContactFormulation.hpp

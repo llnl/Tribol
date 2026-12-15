@@ -23,6 +23,12 @@ inline bool in_range( int target, int N )
 
 }  // end anonymous namespace
 
+/** @brief Host data for one surface element and its adjacent volume element. */
+struct ContactCflElement {
+  RealT inverse_mass_per_area;         ///< Surface trace coefficient in area per mass (length per mass in 2D).
+  RealT bulk_frequency_squared = 0.0;  ///< Local undamped bulk angular frequency squared, before safety factors.
+};
+
 constexpr int ANY_MESH = -1;
 
 inline constexpr int min_num_quadrature_subdivisions = 1;      ///< Smallest accepted number of uniform subelements.

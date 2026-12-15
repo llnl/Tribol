@@ -36,16 +36,19 @@ namespace tribol {
  * @param pairs Supplied element pairs in execution-accessible memory.
  * @param mesh1 Current first mesh.
  * @param mesh2 Current second mesh.
+ * @tparam ActivePair Optional device callable receiving each active pair.
+ * @param active_pair Called once per active pair, or nullptr to skip.
  * @param pair_function Fixed pair configuration.
  * @return Owned values and quadrature results in pairs.getAllocatorID(), with one slot per pair.
  * Empty input returns zero slots. Evaluation finishes before returning; the arrays remain valid after pairs and
  * the input meshes are destroyed. Quadrature failures are recorded for the caller to check.
  */
-template <ExecutionMode Exec, PairFunctionType PairFunction>
+template <ExecutionMode Exec, PairFunctionType PairFunction, typename ActivePair = std::nullptr_t>
   requires( PairFunction::Coords1::rank() == 2 && PairFunction::Coords2::rank() == 2 )
 PairValueBuffer<PairFunction::size_values> evaluatePairValues( const ArrayT<InterfacePair>& pairs,
                                                                MeshData::Viewer mesh1, MeshData::Viewer mesh2,
-                                                               PairFunction pair_function )
+                                                               PairFunction pair_function,
+                                                               ActivePair active_pair = nullptr )
 {
   PairValueBuffer<PairFunction::size_values> all_pair_values( pairs.size(), pairs.getAllocatorID() );
   const auto all_pair_values_view = all_pair_values.view();
@@ -58,6 +61,11 @@ PairValueBuffer<PairFunction::size_values> evaluatePairValues( const ArrayT<Inte
     all_pair_values_view.quadrature_metadata[pair_index] = pair_values_struct.quadrature_metadata;
     const bool active = pair_values_struct.quadrature_metadata.status == QuadratureStatus::Success &&
                         pair_values_struct.has_active_points;
+    if constexpr ( !std::is_same_v<ActivePair, std::nullptr_t> ) {
+      if ( active ) {
+        active_pair( pair );
+      }
+    }
     const auto pair_values = pair_values_struct.values();
     for ( IndexT value_index{ 0 }; value_index < PairFunction::size_values; ++value_index ) {
       all_pair_values_view.setValue( pair_index, value_index, active ? pair_values[value_index] : 0.0 );
@@ -90,15 +98,18 @@ PairValueBuffer<PairFunction::size_values> evaluatePairValues( const ArrayT<Inte
  * @param pairs Current pair list in execution-accessible memory.
  * @param mesh1 Current first mesh.
  * @param mesh2 Current second mesh.
+ * @tparam ActivePair Optional device callable receiving each active pair.
+ * @param active_pair Called once per active pair, or nullptr to skip.
  * @param pair_function Fixed pair-function configuration.
  * @return Owned values, Jacobians, and quadrature results in pairs.getAllocatorID(). Empty input
  * returns zero slots. Evaluation finishes before returning; the arrays remain valid after pairs and the input meshes
  * are destroyed. Quadrature failures are recorded for the caller to check.
  */
-template <ExecutionMode Exec, PairFunctionType PairFunction>
+template <ExecutionMode Exec, PairFunctionType PairFunction, typename ActivePair = std::nullptr_t>
   requires( PairFunction::Coords1::rank() == 2 && PairFunction::Coords2::rank() == 2 )
 PairValueJacobianBuffer<PairFunction::size_values, PairFunction::size_coords> evaluatePairValuesAndJacobians(
-    const ArrayT<InterfacePair>& pairs, MeshData::Viewer mesh1, MeshData::Viewer mesh2, PairFunction pair_function )
+    const ArrayT<InterfacePair>& pairs, MeshData::Viewer mesh1, MeshData::Viewer mesh2, PairFunction pair_function,
+    ActivePair active_pair = nullptr )
 {
   PairValueJacobianBuffer<PairFunction::size_values, PairFunction::size_coords> all_pair_values(
       pairs.size(), pairs.getAllocatorID() );
@@ -111,6 +122,12 @@ PairValueJacobianBuffer<PairFunction::size_values, PairFunction::size_coords> ev
     const auto pair_values_struct =
         EnzymePairDerivative<PairFunction>::valuesAndJacobian( coords1.view(), coords2.view(), pair_function );
     all_pair_values_view.quadrature_metadata[pair_index] = pair_values_struct.pair_value.quadrature_metadata;
+    if constexpr ( !std::is_same_v<ActivePair, std::nullptr_t> ) {
+      if ( pair_values_struct.pair_value.has_active_points &&
+           pair_values_struct.pair_value.quadrature_metadata.status == QuadratureStatus::Success ) {
+        active_pair( pair );
+      }
+    }
     const auto pair_values = pair_values_struct.pair_value.values();
     for ( IndexT value_index{ 0 }; value_index < PairFunction::size_values; ++value_index ) {
       all_pair_values_view.setValue( pair_index, value_index, pair_values[value_index] );

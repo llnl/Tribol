@@ -117,6 +117,7 @@ class CommonPlaneFormulation final : public ContactFormulation {
   CommonPlaneFormulation( PairRuleGenerator rule_generator, RealT penalty, GapDefinition gap,
                           ResidualOutputs residual_outputs, PairListBuilder pair_builder )
       : pair_integral_( std::move( rule_generator ), { penalty, std::move( gap ) } ),
+        penalty_( penalty ),
         residual_outputs_( std::move( residual_outputs ) ),
         pair_builder_( std::move( pair_builder ) )
   {
@@ -126,20 +127,25 @@ class CommonPlaneFormulation final : public ContactFormulation {
    * @brief Compute the Common Plane residual outputs selected by the policy.
    * @param mesh1 Current first mesh.
    * @param mesh2 Current second mesh.
-   * @param inputs Unused; this formulation reads no caller-supplied fields.
+   * @param inputs Optional CFL accumulator for active pairs.
    * @return Owned residual outputs selected by ResidualOutputs; other outputs are absent.
    */
-  ContactFormulationResult computeNodalResiduals(
-      MeshData::Viewer mesh1, MeshData::Viewer mesh2,
-      [[maybe_unused]] const ContactFormulationInputs& inputs ) const override
+  ContactFormulationResult computeNodalResiduals( MeshData::Viewer mesh1, MeshData::Viewer mesh2,
+                                                  const ContactFormulationInputs& inputs ) const override
   {
     const auto pairs = pair_builder_.build( mesh1, mesh2 );
-    return residual_outputs_.template computeResidual<Exec>( pairs, mesh1, mesh2, pair_integral_ );
+    const auto vote = inputs.contact_cfl;
+    const auto penalty = penalty_;
+    return residual_outputs_.template computeResidual<Exec>(
+        pairs, mesh1, mesh2, pair_integral_, [=] TRIBOL_HOST_DEVICE( const InterfacePair& pair ) {
+          vote.add( pair.element_id1_, pair.element_id2_, penalty );
+        } );
   }
 
  private:
   const PairTractionIntegral<PairRuleGenerator, CommonPlanePenaltyTraction<GapDefinition>, ResidualBasis>
-      pair_integral_;  ///< Integrates the fixed Common Plane penalty traction with the configured edge basis.
+      pair_integral_;    ///< Integrates the fixed Common Plane penalty traction with the configured edge basis.
+  const RealT penalty_;  ///< Same effective penalty used by the traction integral.
   const ResidualOutputs residual_outputs_;  ///< Owns the selected assembly behavior -- residual or residual + jacobian
   PairListBuilder pair_builder_;            ///< Owned search composition.
 };

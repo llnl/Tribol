@@ -11,12 +11,23 @@
 #ifdef BUILD_REDECOMP
 
 #include "mfem.hpp"
+#include <span>
 
 #include "shared/common/ExecModel.hpp"
 #include "tribol/common/Parameters.hpp"
 #include "tribol/common/ExecModel.hpp"
 
 namespace tribol {
+
+/**
+ * @brief Enable the undamped Common Plane CFL estimate on all ranks of an MFEM scheme.
+ * @param cs_id MFEM scheme using Common Plane penalty enforcement.
+ * @param boundary One host entry per local parent boundary element in MFEM order. Only contact entries are used.
+ * @param stability_factor Positive finite integrator coefficient shared across ranks, 2 for central differences.
+ * Copies the data. Call updateMfemParallelDecomposition() after each registration before update().
+ * LOR children inherit the parent face coefficient. See docs/contact-cfl.md for the assumptions.
+ */
+void setMfemContactCfl( IndexT cs_id, std::span<const ContactCflElement> boundary, RealT stability_factor = 2.0 );
 
 /**
  * @brief Define and register a coupling scheme over an MFEM mesh

@@ -129,9 +129,10 @@ int ApplyNormal<COMMON_PLANE, PENALTY>( CouplingScheme* cs )
   ArrayViewT<int> err = err_data;
   ArrayT<bool> neg_thickness_data( { false }, cs->getAllocatorId() );
   ArrayViewT<bool> neg_thickness = neg_thickness_data;
+  const auto vote = cs->getContactCflVote();
   auto cs_view = cs->getView();
   const auto num_pairs = cs->getNumActivePairs();
-  forAllExec( cs->getExecutionMode(), num_pairs, [cs_view, err, neg_thickness] TRIBOL_HOST_DEVICE( IndexT i ) {
+  forAllExec( cs->getExecutionMode(), num_pairs, [cs_view, err, neg_thickness, vote] TRIBOL_HOST_DEVICE( IndexT i ) {
     auto& cg_view = cs_view.getCompGeomView();
     auto& plane = cg_view.getCommonPlane( i );
 
@@ -203,6 +204,8 @@ int ApplyNormal<COMMON_PLANE, PENALTY>( CouplingScheme* cs )
     ////////////////////////////////////////////////////
     // Compute contact pressure(s) on current overlap //
     ////////////////////////////////////////////////////
+
+    vote.add( index1, index2, penalty_stiff_per_area );
 
     // compute total pressure based on constraint type
     RealT totalPressure = 0.;

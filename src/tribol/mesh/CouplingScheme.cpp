@@ -6,7 +6,9 @@
 #include "tribol/mesh/CouplingScheme.hpp"
 
 // C++ includes
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 // MFEM includes
 #include "mfem.hpp"
@@ -1038,8 +1040,49 @@ void CouplingScheme::performBinning()
 }
 
 //------------------------------------------------------------------------------
+int CouplingScheme::finishContactCfl( RealT& dt, int error )
+{
+  if ( !contactCflEnabled() ) {
+    return error;
+  }
+  ArrayT<RealT, 1, MemorySpace::Host> local( m_cfl_maximum );
+  double maximum = error || !( dt > 0.0 ) || m_contact_cfl.mesh1.size() != getMesh1().numberOfElements() ||
+                           m_contact_cfl.mesh2.size() != getMesh2().numberOfElements()
+                       ? std::numeric_limits<double>::infinity()
+                       : local[0];
+#ifdef TRIBOL_USE_MPI
+  int initialized = 0;
+  MPI_Initialized( &initialized );
+  if ( initialized && m_problem_comm != MPI_COMM_NULL ) {
+    MPI_Allreduce( MPI_IN_PLACE, &maximum, 1, MPI_DOUBLE, MPI_MAX, m_problem_comm );
+  }
+#endif
+  if ( !std::isfinite( maximum ) ) {
+    SLIC_WARNING_ROOT( "Contact CFL failed. Check the force calculation, timestep and surface element fields." );
+    return 1;
+  }
+  if ( maximum > 0.0 ) {
+    const RealT limit = *m_cfl_factor / std::sqrt( maximum );
+    if ( !( limit > 0.0 ) || !std::isfinite( limit ) ) {
+      return 1;
+    }
+    if ( m_formulation ) {
+      m_formulation_result.time_step = limit;
+    }
+    dt = std::min( dt, limit );
+  }
+  return 0;
+}
+
 int CouplingScheme::apply( int cycle, RealT t, RealT& dt )
 {
+  if ( contactCflEnabled() ) {
+    if ( m_cfl_maximum.empty() || m_cfl_maximum.getAllocatorID() != getAllocatorId() ) {
+      m_cfl_maximum = ArrayT<RealT>( 1, 1, getAllocatorId() );
+    }
+    m_cfl_maximum.fill( 0.0 );
+    m_contact_cfl.maximum = m_cfl_maximum.view();
+  }
   if ( usesContactFormulation() && !m_formulation ) {
     SLIC_ERROR_ROOT( "Contact formulation is not ready; call update() after changing its configuration." );
     return 1;
@@ -1053,12 +1096,13 @@ int CouplingScheme::apply( int cycle, RealT t, RealT& dt )
     ContactFormulationInputs inputs;
 #ifdef BUILD_REDECOMP
     inputs.multiplier = m_contact_multiplier.get();
+    inputs.contact_cfl = m_contact_cfl;
 #endif
     m_formulation_result = m_formulation->computeNodalResiduals( getMesh1().getView(), getMesh2().getView(), inputs );
     if ( m_formulation_result.time_step ) {
       dt = *m_formulation_result.time_step;
     }
-    return 0;
+    return finishContactCfl( dt, 0 );
   }
 
   auto& params = m_parameters;
@@ -1145,9 +1189,10 @@ int CouplingScheme::apply( int cycle, RealT t, RealT& dt )
                                                                                             << this->m_id << "." );
 
   // compute Tribol timestep vote on the coupling scheme
-  if ( err == 0 && getNumActivePairs() > 0 ) {
+  if ( err == 0 && getNumActivePairs() > 0 && m_parameters.enable_timestep_vote ) {
     computeTimeStep( dt );
   }
+  err = finishContactCfl( dt, err );
 
   // write contact plane output if it is on host
   if ( !isOnDevice( this->m_exec_mode ) ) {
@@ -1291,6 +1336,11 @@ bool CouplingScheme::init()
     this->m_isValid = this->isValidCouplingScheme();
   }
 
+  if ( this->m_isValid && contactCflEnabled() &&
+       ( m_contactModel != FRICTIONLESS || m_enforcementOptions.penalty_options.constraint_type != KINEMATIC ) ) {
+    SLIC_WARNING_ROOT( "Contact CFL requires undamped frictionless Common Plane penalty contact." );
+    return false;
+  }
   if ( this->m_isValid ) {
     // set individual coupling scheme logging level
     this->setSlicLoggingLevel();

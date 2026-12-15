@@ -435,6 +435,26 @@ void setMfemRedecompTriggerDisplacement( IndexT cs_id, RealT val )
   cs->getMfemMeshData()->SetRedecompTriggerDisplacement( val );
 }
 
+void setMfemContactCfl( IndexT cs_id, std::span<const ContactCflElement> boundary, RealT stability_factor )
+{
+  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
+  if ( !cs || !cs->hasMfemData() || cs->getContactMethod() != COMMON_PLANE || cs->getEnforcementMethod() != PENALTY ) {
+    SLIC_ERROR( "setMfemContactCfl requires an MFEM Common Plane penalty scheme." );
+    return;
+  }
+  auto& data = *cs->getMfemMeshData();
+  const auto& mesh = *data.GetParentCoords().ParFESpace()->GetParMesh();
+  int invalid =
+      std::ssize( boundary ) != mesh.GetNBE() || !( stability_factor > 0.0 ) || !std::isfinite( stability_factor );
+  MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, mesh.GetComm() );
+  if ( invalid ) {
+    SLIC_ERROR( "Provide one CFL entry per local parent boundary element and a positive finite stability factor." );
+    return;
+  }
+  data.SetContactCfl( { boundary.begin(), boundary.end() } );
+  cs->setContactCflFactor( stability_factor );
+}
+
 void setMfemKinematicConstantPenalty( IndexT cs_id, RealT mesh1_penalty, RealT mesh2_penalty )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
@@ -1032,6 +1052,10 @@ void updateMfemParallelDecomposition( int n_ranks, bool force_new_redecomp )
       // and displacement, velocity, and response grid functions based on new redecomp mesh
       auto new_redecomp =
           mfem_data->UpdateMfemMeshData( effective_binning_proximity, n_ranks, force_new_redecomp, residual_gap );
+      if ( cs.contactCflEnabled() ) {
+        const auto fields = mfem_data->UpdateContactCfl( new_redecomp );
+        cs.setContactCflFields( fields.first, fields.second );
+      }
       auto coord_ptrs = mfem_data->GetRedecompCoordsPtrs();
 
       registerMesh( mesh_ids[0], mfem_data->GetMesh1NE(), mfem_data->GetNumNodes(), mfem_data->GetMesh1Conn(),

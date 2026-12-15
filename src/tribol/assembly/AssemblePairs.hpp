@@ -144,18 +144,21 @@ struct ResidualOnly {
    * @param pairs Accepted element pairs; not retained.
    * @param mesh1 Current first mesh; not retained.
    * @param mesh2 Current second mesh; not retained.
+   * @tparam ActivePair Optional device callable receiving each active pair.
+   * @param active_pair Called once per active pair, or nullptr to skip.
    * @param pair_function Configured residual function.
    * @return Owned residual; df_dx and other outputs are absent. Empty or inactive pairs produce a zero residual.
    * @note Reports a SLIC error if pair geometry or assembly dimensions are invalid.
    * @note Reports a SLIC error if quadrature capacity or the supported assembly index range is exceeded.
    */
-  template <ExecutionMode Exec, PairFunctionType PairFunction>
+  template <ExecutionMode Exec, PairFunctionType PairFunction, typename ActivePair = std::nullptr_t>
   ContactFormulationResult computeResidual( const ArrayT<InterfacePair>& pairs, MeshData::Viewer mesh1,
-                                            MeshData::Viewer mesh2, const PairFunction& pair_function ) const
+                                            MeshData::Viewer mesh2, const PairFunction& pair_function,
+                                            ActivePair active_pair = nullptr ) const
   {
     static_assert( PairFunction::size_values == PairFunction::size_coords,
                    "Pair residuals must match coordinate DOFs." );
-    auto all_pair_values = evaluatePairValues<Exec>( pairs, mesh1, mesh2, pair_function );
+    auto all_pair_values = evaluatePairValues<Exec>( pairs, mesh1, mesh2, pair_function, active_pair );
     checkPairQuadratureMetadata<Exec>( all_pair_values.quadratureMetadata() );
 
     auto assembler = detail::makeResidualVectorAssembler( mesh_data, mesh1, mesh2 );
@@ -181,18 +184,21 @@ struct ResidualAndJacobian {
    * @param pairs Accepted element pairs; not retained.
    * @param mesh1 Current first mesh; not retained.
    * @param mesh2 Current second mesh; not retained.
+   * @tparam ActivePair Optional device callable receiving each active pair.
+   * @param active_pair Called once per active pair, or nullptr to skip.
    * @param pair_function Configured residual function.
    * @return Owned residual and df_dx; other outputs are absent. Empty or inactive pairs produce allocated zero outputs.
    * @note Reports a SLIC error if pair geometry or assembly dimensions are invalid.
    * @note Reports a SLIC error if quadrature capacity or the supported assembly index range is exceeded.
    */
-  template <ExecutionMode Exec, PairFunctionType PairFunction>
+  template <ExecutionMode Exec, PairFunctionType PairFunction, typename ActivePair = std::nullptr_t>
   ContactFormulationResult computeResidual( const ArrayT<InterfacePair>& pairs, MeshData::Viewer mesh1,
-                                            MeshData::Viewer mesh2, const PairFunction& pair_function ) const
+                                            MeshData::Viewer mesh2, const PairFunction& pair_function,
+                                            ActivePair active_pair = nullptr ) const
   {
     static_assert( PairFunction::size_values == PairFunction::size_coords,
                    "Pair residuals must match coordinate DOFs." );
-    auto all_pair_values = evaluatePairValuesAndJacobians<Exec>( pairs, mesh1, mesh2, pair_function );
+    auto all_pair_values = evaluatePairValuesAndJacobians<Exec>( pairs, mesh1, mesh2, pair_function, active_pair );
     checkPairQuadratureMetadata<Exec>( all_pair_values.quadratureMetadata() );
 
     const auto all_pair_values_view = all_pair_values.view();

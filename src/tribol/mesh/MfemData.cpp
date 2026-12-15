@@ -1070,6 +1070,44 @@ void MfemMeshData::EnableLORJacobianTransfer()
   submesh_lor_xfer_->AssembleJacobianTransfer();
 }
 
+std::pair<ArrayViewT<const ContactCflElement>, ArrayViewT<const ContactCflElement>> MfemMeshData::UpdateContactCfl(
+    bool rebuilt )
+{
+  if ( rebuilt || cfl_changed_ ) {
+    auto* lor = GetLORMesh();
+    mfem::QuadratureSpace surface( lor ? lor : &submesh_, 0 );
+    mfem::QuadratureSpace local( &GetRedecompMesh(), 0 );
+    // One point per surface element stores the trace coefficient and local bulk frequency squared.
+    constexpr int components = 2;
+    mfem::QuadratureFunction values( surface, components );
+    mfem::QuadratureFunction transferred( local, components );
+    auto* entries = values.HostWrite();
+    for ( int i = 0; i < surface.GetNE(); ++i ) {
+      const int face = lor ? lor->GetRefinementTransforms().embeddings[i].parent : i;
+      const auto& data = cfl_boundary_[submesh_.GetParentElementIDMap()[face]];
+      entries[components * i] = data.inverse_mass_per_area;
+      entries[components * i + 1] = data.bulk_frequency_squared;
+    }
+    redecomp::RedecompTransfer transfer;
+    transfer.TransferToSerial( values, transferred );
+    const auto* data = transferred.Read( use_device_ );
+    auto gather = [&]( const Array1D<int>& map ) {
+      ArrayT<ContactCflElement> field( map.size(), map.size(), allocator_id_ );
+      const auto elements = map.view();
+      const auto output = field.view();
+      forAllExec( exec_mode_, map.size(), [=] TRIBOL_HOST_DEVICE( int i ) {
+        const int offset = components * elements[i];
+        output[i] = { data[offset], data[offset + 1] };
+      } );
+      return field;
+    };
+    cfl_mesh1_ = gather( GetElemMap1() );
+    cfl_mesh2_ = gather( GetElemMap2() );
+    cfl_changed_ = false;
+  }
+  return { cfl_mesh1_.view(), cfl_mesh2_.view() };
+}
+
 void MfemMeshData::ComputeElementThicknesses()
 {
   const bool has_reference_coords = reference_coords_ != nullptr;

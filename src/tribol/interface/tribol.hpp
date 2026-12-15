@@ -21,6 +21,22 @@
 
 namespace tribol {
 
+/**
+ * @brief Enable the undamped Common Plane penalty CFL estimate independently of penetration voting.
+ * @param cs_id Native coupling scheme. Register on all participating ranks with the same stability factor.
+ * @param mesh1 One entry per mesh1 surface element in connectivity order.
+ * @param mesh2 One entry per mesh2 surface element in connectivity order.
+ * @param stability_factor Positive finite integrator coefficient, 2 for central differences.
+ * Keep both arrays accessible to the execution backend until replaced or disabled. Refresh after mesh changes.
+ * update() caps a positive incoming step using active pairs. Invalid active data causes update() to fail.
+ * See docs/contact-cfl.md for trace coefficients and assumptions.
+ */
+void setContactCfl( IndexT cs_id, ArrayViewT<const ContactCflElement> mesh1, ArrayViewT<const ContactCflElement> mesh2,
+                    RealT stability_factor = 2.0 );
+
+/** @brief Stop contact CFL voting and release field references. @param cs_id Native or MFEM scheme. */
+void disableContactCfl( IndexT cs_id );
+
 /// \name Contact Library Initialization methods
 /// @{
 
@@ -278,7 +294,7 @@ void setBinningProximityScale( IndexT cs_id, RealT binning_proximity_scale );
 void setResidualGap( IndexT cs_id, RealT residual_gap );
 
 /*!
- * \brief Enable the contact timestep vote
+ * \brief Enable the legacy penetration timestep vote independently of the penalty CFL estimate
  *
  * \param [in] cs_id coupling scheme id
  * \param [in] enable the timestep vote will be calculated and returned if true
@@ -569,7 +585,7 @@ void setInterfacePairs( IndexT cs_id, IndexT numPairs, IndexT const* mesh_id1, I
  *
  * \param [in] cycle the current cycle.
  * \param [in] t the corresponding simulation time at the given cycle.
- * \param [in/out] dt the simulation timestep input with Tribol timestep vote output
+ * \param [in/out] dt the simulation timestep, capped by any enabled penalty CFL estimate
  *
  * \return rc return code, a non-zero return code indicates an error.
  * @note Reports a SLIC error if Energy Mortar penalty settings are incomplete; no contact is calculated for that
