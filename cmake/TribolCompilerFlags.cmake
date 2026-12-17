@@ -3,6 +3,12 @@
 #
 # SPDX-License-Identifier: (MIT)
 
+if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
+    # Dependency headers declare long-double types and functions for host use. NVCC reports their reduced device
+    # precision even though Tribol's RealT is double and its kernels do not use long double. Keep all other diagnostics.
+    add_compile_options("$<$<COMPILE_LANGUAGE:CUDA>:--diag-suppress=20208>")
+endif()
+
 if(TRIBOL_ENABLE_ASAN)
     message(STATUS "AddressSanitizer is ON (TRIBOL_ENABLE_ASAN)")
     foreach(_flagvar CMAKE_C_FLAGS CMAKE_CXX_FLAGS CMAKE_EXE_LINKER_FLAGS)

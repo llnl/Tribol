@@ -11,6 +11,7 @@
 #ifdef BUILD_REDECOMP
 
 #include "mfem.hpp"
+#include <span>
 
 #include "shared/common/ExecModel.hpp"
 #include "tribol/common/Parameters.hpp"
@@ -262,31 +263,13 @@ void updateMfemMaterialModulus( IndexT cs_id, mfem::Coefficient& modulus_coeffic
 void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v );
 
 /**
- * @brief Registers component-wise inverse diagonal mass on an MFEM coupling scheme.
- *
- * The field must use the parent coordinate finite-element space and remain alive while registered. Zero entries
- * represent constrained degrees of freedom with infinite effective mass. Call updateMfemParallelDecomposition()
- * after registering the field before requesting a pair spring-mass vote.
- *
- * @pre Coupling scheme cs_id must be registered using registerMfemCouplingScheme().
- * @param [in] cs_id The ID of the coupling scheme with the MFEM mesh
- * @param [in] inverse_mass Component-wise inverse diagonal mass ParGridFunction on the parent mesh
+ * @brief Copy contact CFL fields on all ranks before updateMfemParallelDecomposition().
+ * @param cs_id Registered MFEM Common Plane penalty scheme.
+ * @param boundary One host entry per local parent boundary element in MFEM order. Only contact entries are used.
+ * See ContactCflElement for units and the relation to the local bulk timestep.
+ * LOR children inherit their parent values. Repeat registration and decomposition update when values change.
  */
-void registerMfemInverseMass( IndexT cs_id, const mfem::ParGridFunction& inverse_mass );
-
-/**
- * @brief Register an inverse mass operator on MFEM parent displacement true DOFs for nodal penalty CFL estimation.
- *
- * Register a symmetric positive semidefinite operator on every rank, with zero action on constrained true DOFs.
- * Tribol references the operator, which must remain alive while registered. The Lanczos estimate depends on the
- * accuracy of the inverse mass action and can underestimate the largest eigenvalue. Pair spring-mass voting requires
- * a diagonal inverse mass field.
- *
- * @pre Coupling scheme cs_id must be registered using registerMfemCouplingScheme().
- * @param [in] cs_id The ID of the coupling scheme with the MFEM mesh
- * @param [in] inverse_mass_operator Operator applying M^{-1} on parent displacement true DOFs
- */
-void registerMfemInverseMassOperator( IndexT cs_id, const mfem::Operator& inverse_mass_operator );
+void registerMfemContactCfl( IndexT cs_id, std::span<const ContactCflElement> boundary );
 
 /**
  * @brief Registers a reference coord field on a MFEM mesh-defined coupling scheme

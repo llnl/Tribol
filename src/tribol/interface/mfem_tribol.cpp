@@ -25,20 +25,6 @@ namespace tribol {
 
 namespace {
 
-/**
- * @brief Drop both mesh views before replacing the MFEM storage that backs their inverse masses.
- * @param mesh_data Supplies the IDs of the two registered meshes.
- */
-void clearRegisteredInverseMass( const MfemMeshData& mesh_data )
-{
-  auto& meshes = MeshManager::getInstance();
-  for ( const auto mesh_id : { mesh_data.GetMesh1ID(), mesh_data.GetMesh2ID() } ) {
-    if ( auto* mesh = meshes.findData( mesh_id ) ) {
-      mesh->clearInverseMass();
-    }
-  }
-}
-
 mfem::Array<int> BuildSolverOffsets( int max_block, int primary_size, int dual_size )
 {
   // Compatibility helper: map Tribol's current hard-coded 2x2 solver block layout (primary/dual) into
@@ -651,29 +637,25 @@ void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v )
   cs->getMfemMeshData()->SetParentVelocity( v );
 }
 
-void registerMfemInverseMass( IndexT cs_id, const mfem::ParGridFunction& inverse_mass )
+void registerMfemContactCfl( IndexT cs_id, std::span<const ContactCflElement> boundary )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
-  if ( !cs || !cs->hasMfemData() ) {
-    SLIC_ERROR_ROOT( "Call registerMfemCouplingScheme() before registering inverse mass for scheme " << cs_id << "." );
+  if ( !cs || !cs->hasMfemData() || cs->getContactMethod() != COMMON_PLANE || cs->getEnforcementMethod() != PENALTY ) {
+    SLIC_ERROR( "registerMfemContactCfl requires an MFEM Common Plane penalty scheme." );
     return;
   }
-  auto& mesh_data = *cs->getMfemMeshData();
-  clearRegisteredInverseMass( mesh_data );
-  mesh_data.SetParentInverseMass( inverse_mass );
-}
-
-void registerMfemInverseMassOperator( IndexT cs_id, const mfem::Operator& inverse_mass_operator )
-{
-  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
-  if ( !cs || !cs->hasMfemData() ) {
-    SLIC_ERROR_ROOT( "Call registerMfemCouplingScheme() before registering an inverse mass operator for scheme "
-                     << cs_id << "." );
+  auto& data = *cs->getMfemMeshData();
+  const auto& mesh = *data.GetParentCoords().ParFESpace()->GetParMesh();
+  int invalid = std::ssize( boundary ) != mesh.GetNBE();
+  MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, mesh.GetComm() );
+  if ( invalid ) {
+    SLIC_ERROR( "Provide one CFL entry per local parent boundary element." );
     return;
   }
-  auto& mesh_data = *cs->getMfemMeshData();
-  clearRegisteredInverseMass( mesh_data );
-  mesh_data.SetParentInverseMassOperator( inverse_mass_operator );
+  data.SetContactCfl( { boundary.begin(), boundary.end() } );
+  // Discard old views until the new entries have been transferred to both contact meshes.
+  registerContactCfl( data.GetMesh1ID(), {} );
+  registerContactCfl( data.GetMesh2ID(), {} );
 }
 
 void registerMfemReferenceCoords( IndexT cs_id, const mfem::ParGridFunction& reference_coords )
@@ -1130,10 +1112,10 @@ void updateMfemParallelDecomposition( int n_ranks, bool force_new_redecomp )
         registerNodalVelocities( mesh_ids[0], v_ptrs[0], v_ptrs[1], v_ptrs[2] );
         registerNodalVelocities( mesh_ids[1], v_ptrs[0], v_ptrs[1], v_ptrs[2] );
       }
-      if ( mfem_data->HasInverseMass() ) {
-        auto inv_m_ptrs = mfem_data->GetRedecompInverseMassPtrs();
-        registerNodalInverseMass( mesh_ids[0], inv_m_ptrs[0], inv_m_ptrs[1], inv_m_ptrs[2] );
-        registerNodalInverseMass( mesh_ids[1], inv_m_ptrs[0], inv_m_ptrs[1], inv_m_ptrs[2] );
+      if ( mfem_data->HasContactCfl() ) {
+        const auto fields = mfem_data->UpdateContactCfl( new_redecomp );
+        registerContactCfl( mesh_ids[0], fields.first );
+        registerContactCfl( mesh_ids[1], fields.second );
       }
       if ( mfem_data->HasElemThickness() ) {
         registerRealElementField( mesh_ids[0], ELEMENT_THICKNESS, mfem_data->GetRedecompElemThickness1() );

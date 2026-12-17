@@ -211,6 +211,7 @@ RealT runExample( int num_elems_1d )
   RealT dt = 1.0;
   update( cycle, t, dt );
 
+  // Each element on the aligned contact patch should have exactly one opposing element.
   auto& coupling_scheme = CouplingSchemeManager::getInstance().at( cs_id );
   EXPECT_EQ( coupling_scheme.getInterfacePairs().size(), num_contact_elems );
 

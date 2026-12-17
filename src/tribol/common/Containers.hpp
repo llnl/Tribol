@@ -87,7 +87,8 @@ class DeviceArray : public DeviceArrayData<T> {
  public:
   TRIBOL_HOST_DEVICE DeviceArray() : DeviceArrayData<T>() {}
   TRIBOL_HOST_DEVICE DeviceArray( IndexT size ) : DeviceArrayData<T>( size ) {}
-  TRIBOL_DEFAULT_HOST_DEVICE ~DeviceArray() = default;
+  /** @brief Release the owned array through the storage base on host or device. */
+  TRIBOL_HOST_DEVICE ~DeviceArray() override {}
 
   TRIBOL_HOST_DEVICE DeviceArray( const DeviceArray& other ) : DeviceArrayData<T>( other ) {}
   TRIBOL_HOST_DEVICE DeviceArray( DeviceArray&& other ) : DeviceArrayData<T>( std::move( other ) ) {}
@@ -127,7 +128,8 @@ class DeviceArray2D : public DeviceArrayData<T> {
       : DeviceArrayData<T>( width * height ), height_{ height }, width_{ width }
   {
   }
-  TRIBOL_DEFAULT_HOST_DEVICE ~DeviceArray2D() = default;
+  /** @brief Release the owned array through the storage base on host or device. */
+  TRIBOL_HOST_DEVICE ~DeviceArray2D() override {}
 
   TRIBOL_HOST_DEVICE DeviceArray2D( const DeviceArray2D& other )
       : DeviceArrayData<T>( other ), height_{ other.height_ }, width_{ other.width_ }
