@@ -1460,7 +1460,8 @@ namespace {
 TRIBOL_HOST_DEVICE axom::primal::Vector<RealT, 3> interpolateSurfaceVelocity(
     const MeshData::Viewer& mesh, IndexT element, const axom::primal::Point<RealT, 3>& point, int spatial_dim )
 {
-  constexpr int size_values = 3 * CommonPlanePairBasis::max_num_nodes;
+  constexpr int max_nodes_per_face = 4;
+  constexpr int size_values = 3 * max_nodes_per_face;
   MdArray<RealT, size_values> coords{};
   MdArray<RealT, size_values> nodal_velocity{};
   mesh.getFaceCoords( element, coords.data() );
