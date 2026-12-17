@@ -173,6 +173,8 @@ void setQuadratureOrder( IndexT cs_id, int order );
  * disable subdivision and restore LOR transfer.
  * @param num_subdivisions Number of uniform subelements on each surface element when enabled.
  * @note Requires opted-in quadratic MFEM COMMON_PLANE contact. Energy Mortar retains its current quadrature path.
+ * With element penalty, each subdivision mode uses its modulus samples from setMfemKinematicElementPenalty() or
+ * updateMfemMaterialModulus(). Call updateMfemParallelDecomposition() before update() after switching modes.
  * Reports a SLIC error for other methods, non-quadratic coordinate orders, or subdivision counts outside the supported
  * range when enabled.
  */

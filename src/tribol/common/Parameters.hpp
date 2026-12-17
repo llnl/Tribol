@@ -462,7 +462,7 @@ struct PenaltyEnforcementOptions {
   bool kinematic_calc_set{ false };
   bool rate_calc_set{ false };
 
-  RealT tiny_length{ 1.e-12 };   ///! Small length to avoid division by zero
+  RealT tiny_length{ 1.e-12 };   ///! Retained for compatibility; Common Plane uses the measured element thickness.
   RealT tiny_penalty{ 1.e-12 };  ///! Small penalty to avoid division by zero
 };
 

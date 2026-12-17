@@ -1065,6 +1065,11 @@ int CouplingScheme::apply( int cycle, RealT t, RealT& dt )
     inputs.multiplier = m_contact_multiplier.get();
 #endif
     m_formulation_result = m_formulation->computeNodalResiduals( getMesh1().getView(), getMesh2().getView(), inputs );
+#ifdef BUILD_REDECOMP
+    if ( m_contactMethod == COMMON_PLANE && !m_formulation_result.residual ) {
+      return 1;
+    }
+#endif
     if ( m_parameters.enable_timestep_vote ) {
       if ( m_formulation_result.time_step_failed ) {
         return 1;
@@ -1530,13 +1535,13 @@ std::optional<RealT> computeCommonPlaneTimeStep( CouplingScheme::Viewer cs_view,
 
     // Only a loaded overlap contributes penalty stiffness. A separated plane can still limit closing motion above.
     if ( plane.m_inContact && criteria.contact_cfl && plane.m_area > 0.0 ) {
-      RealT penalty_stiffness = 0.0;
       const auto& pen_options = cs_view.getEnforcementOptions().penalty_options;
-      const bool valid = detail::computeCommonPlanePenaltyStiffnessPerArea( mesh1, mesh2, pen_options, element1,
-                                                                            element2, penalty_stiffness );
-      min_dt.min( valid ? ContactCflTimestepCriterion::evaluate(
-                              mesh1.contactCfl()[element1], mesh2.contactCfl()[element2], penalty_stiffness, settings )
-                        : 0.0 );
+      const auto penalty =
+          detail::computeCommonPlanePenaltyStiffnessPerArea( mesh1, mesh2, pen_options, element1, element2 );
+      min_dt.min( penalty.valid
+                      ? ContactCflTimestepCriterion::evaluate(
+                            mesh1.contactCfl()[element1], mesh2.contactCfl()[element2], penalty.stiffness, settings )
+                      : 0.0 );
     }
   } );
   return calculator.globalVote( min_dt.get() );

@@ -8,6 +8,9 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
 ## [Unreleased] - Release date YYYY-MM-DD
 
 ### Added
+- Added element penalty to 2D MFEM Common Plane formulations. It uses thickness from registered reference coordinates
+  and holds that thickness fixed when calculating the coordinate Jacobian. Quadratic contact keeps separate modulus
+  samples for the boundary submesh and LOR mesh so subdivision can be toggled after registration.
 - Added a local contact CFL estimate for undamped frictionless Common Plane penalty contact.
   Use `registerContactCfl()` or `registerMfemContactCfl()` to supply a trace coefficient and optional local bulk
   frequency squared per surface element. Both legacy and composed formulations combine frequencies on active pairs.
@@ -23,6 +26,8 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
   elements.
 
 ### Fixed
+- Common Plane calculates element penalties as springs in series using the measured thicknesses. The calculation
+  accepts positive finite thickness without adding a length offset.
 
 ### Changed
 - **Breaking changes to Common Plane timestep voting**:

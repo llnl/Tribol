@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "tribol/config.hpp"
+#include "tribol/enforcement/PairPenalty.hpp"
 #include "tribol/geom/CommonPlaneGap.hpp"
 #include "tribol/integ/BasisFunction.hpp"
 #include "tribol/assembly/AssemblePairs.hpp"
@@ -141,25 +142,29 @@ struct CommonPlanePenaltyTraction {
  * @tparam GapDefinition Geometric or offset common-plane gap.
  * @tparam ResidualOutputs Either ResidualOnly or ResidualAndJacobian in assembly/AssemblePairs.hpp
  * @tparam ResidualBasis Finite-element basis used to weight traction on both edges.
+ * @tparam PenaltyCalculation Provides prepare<Exec>(pairs, mesh1, mesh2). A successful result owns any stiffness
+ * storage and provides a device-accessible view indexed by position in the pair list.
  */
 template <ExecutionMode Exec, typename PairRuleGenerator, typename GapDefinition, typename ResidualOutputs,
-          typename ResidualBasis = BasisFunction<EDGE, LINEAR_LAGRANGE>>
+          typename ResidualBasis = BasisFunction<EDGE, LINEAR_LAGRANGE>,
+          typename PenaltyCalculation = ConstantPairPenalty>
 class CommonPlaneFormulation final : public ContactFormulation {
  public:
   /**
-   * @brief Construct the penalty traction integral and own the residual output mode, pair search, and optional
-   * timestep settings.
+   * @brief Store the quadrature and traction configuration, residual output mode, pair search, and timestep settings.
    * @param rule_generator Configured pair quadrature generator, retained by value.
-   * @param penalty Fixed effective penalty stiffness.
+   * @param penalty Calculation that supplies the fixed stiffness for each pair.
    * @param gap Configured common-plane gap, retained by value.
    * @param residual_outputs Configured residual output mode (ResidualOnly or ResidualAndJacobian), retained by value.
    * @param pair_builder Owned pair search composition.
    * @param timestep_settings Optional timestep voting settings (std::nullopt disables timestep voting).
    */
-  CommonPlaneFormulation( PairRuleGenerator rule_generator, RealT penalty, GapDefinition gap,
+  CommonPlaneFormulation( PairRuleGenerator rule_generator, PenaltyCalculation penalty, GapDefinition gap,
                           ResidualOutputs residual_outputs, PairListBuilder pair_builder,
                           std::optional<TimestepSettings> timestep_settings = std::nullopt )
-      : pair_integral_( std::move( rule_generator ), { penalty, std::move( gap ) } ),
+      : rule_generator_( std::move( rule_generator ) ),
+        gap_( std::move( gap ) ),
+        penalty_( std::move( penalty ) ),
         residual_outputs_( std::move( residual_outputs ) ),
         pair_builder_( std::move( pair_builder ) ),
         timestep_settings_( timestep_settings )
@@ -174,12 +179,19 @@ class CommonPlaneFormulation final : public ContactFormulation {
    * @param inputs Per-call timestep request and optional incoming simulation timestep for velocity-projection voting.
    * @return Owned residual outputs and, when requested, the minimum timestep vote. Positive infinity means no
    * criterion limited the timestep. On voting failure time_step is empty and time_step_failed is true.
+   * Invalid penalty data leaves all outputs empty.
    */
   ContactFormulationResult computeNodalResiduals( MeshData::Viewer mesh1, MeshData::Viewer mesh2,
                                                   const ContactFormulationInputs& inputs ) const override
   {
     const auto pairs = pair_builder_.build( mesh1, mesh2 );
-    auto result = residual_outputs_.template computeResidual<Exec>( pairs, mesh1, mesh2, pair_integral_ );
+    const auto prepared_penalty = penalty_.template prepare<Exec>( pairs, mesh1, mesh2 );
+    if ( !prepared_penalty ) {
+      return {};
+    }
+    const auto stiffness = prepared_penalty->view();
+    const MakePairIntegral<decltype( stiffness )> make_pair_integral{ rule_generator_, gap_, stiffness };
+    auto result = residual_outputs_.template computeResidual<Exec>( pairs, mesh1, mesh2, make_pair_integral );
     if ( inputs.compute_time_step ) {
       if ( !timestep_settings_.has_value() ) {
         SLIC_ERROR(
@@ -188,7 +200,7 @@ class CommonPlaneFormulation final : public ContactFormulation {
         result.time_step_failed = true;
       } else {
         result.time_step = TimestepCalculator( *timestep_settings_ )
-                               .template compute<Exec>( pairs, mesh1, mesh2, pair_integral_, inputs.dt );
+                               .template compute<Exec>( pairs, mesh1, mesh2, make_pair_integral, inputs.dt );
         result.time_step_failed = !result.time_step.has_value();
       }
     }
@@ -196,8 +208,33 @@ class CommonPlaneFormulation final : public ContactFormulation {
   }
 
  private:
-  const PairTractionIntegral<PairRuleGenerator, CommonPlanePenaltyTraction<GapDefinition>, ResidualBasis>
-      pair_integral_;  ///< Integrates the fixed Common Plane penalty traction with the configured edge basis.
+  using PairIntegral =
+      PairTractionIntegral<PairRuleGenerator, CommonPlanePenaltyTraction<GapDefinition>, ResidualBasis>;
+
+  /**
+   * @brief Make a Common Plane traction integral for each pair.
+   * @tparam StiffnessView Device-accessible reader indexed by position in the pair list.
+   */
+  template <typename StiffnessView>
+  struct MakePairIntegral {
+    PairRuleGenerator rule_generator;  ///< Generates the physical quadrature for the current geometries.
+    GapDefinition gap;                 ///< Gap definition used for traction and timestep voting.
+    StiffnessView stiffness;           ///< Prepared stiffnesses used by residual and timestep evaluation.
+
+    /**
+     * @brief Construct the integral for one element pair.
+     * @param pair_index Index in the refined pair list.
+     * @return Integral using the prepared stiffness for this pair.
+     */
+    TRIBOL_HOST_DEVICE PairIntegral operator()( IndexT pair_index ) const
+    {
+      return { rule_generator, { stiffness[pair_index], gap } };
+    }
+  };
+
+  const PairRuleGenerator rule_generator_;  ///< Supplies quadrature points and weights for pair integration.
+  const GapDefinition gap_;                 ///< Supplies the gap definition for traction and timestep voting.
+  const PenaltyCalculation penalty_;        ///< Supplies a stiffness for each pair.
   const ResidualOutputs residual_outputs_;  ///< Owns the selected assembly behavior -- residual or residual + jacobian
   PairListBuilder pair_builder_;            ///< Owned search composition.
   std::optional<TimestepSettings> timestep_settings_;  ///< Present when allowable timestep voting is enabled.
