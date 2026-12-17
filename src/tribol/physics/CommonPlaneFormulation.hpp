@@ -132,6 +132,40 @@ struct CommonPlanePenaltyTraction {
 
 #ifdef BUILD_REDECOMP
 
+namespace detail {
+
+/**
+ * @brief Make a Common Plane traction integral using the prepared stiffness for each pair.
+ *
+ * NVCC requires factory types captured by extended device lambdas to be accessible outside their enclosing class.
+ * @tparam PairRuleGenerator Generates the physical quadrature for the current geometries.
+ * @tparam GapDefinition Gap definition used for traction and timestep voting.
+ * @tparam ResidualBasis Finite-element basis used to weight traction on both elements.
+ * @tparam StiffnessView Device-accessible reader indexed by position in the pair list.
+ */
+template <typename PairRuleGenerator, typename GapDefinition, typename ResidualBasis, typename StiffnessView>
+struct CommonPlanePairIntegralFactory {
+  /// Traction integral used for residual and timestep evaluation.
+  using PairIntegral =
+      PairTractionIntegral<PairRuleGenerator, CommonPlanePenaltyTraction<GapDefinition>, ResidualBasis>;
+
+  PairRuleGenerator rule_generator;  ///< Generates the physical quadrature for the current geometries.
+  GapDefinition gap;                 ///< Gap definition used for traction and timestep voting.
+  StiffnessView stiffness;           ///< Prepared stiffnesses used by residual and timestep evaluation.
+
+  /**
+   * @brief Construct the integral for one element pair.
+   * @param pair_index Index in the refined pair list.
+   * @return Integral using the prepared stiffness for this pair.
+   */
+  TRIBOL_HOST_DEVICE PairIntegral operator()( IndexT pair_index ) const
+  {
+    return { rule_generator, { stiffness[pair_index], gap } };
+  }
+};
+
+}  // namespace detail
+
 /**
  * @brief Common Plane pair search followed by the configured residual evaluation and assembly.
  *
@@ -190,7 +224,8 @@ class CommonPlaneFormulation final : public ContactFormulation {
       return {};
     }
     const auto stiffness = prepared_penalty->view();
-    const MakePairIntegral<decltype( stiffness )> make_pair_integral{ rule_generator_, gap_, stiffness };
+    const detail::CommonPlanePairIntegralFactory<PairRuleGenerator, GapDefinition, ResidualBasis, decltype( stiffness )>
+        make_pair_integral{ rule_generator_, gap_, stiffness };
     auto result = residual_outputs_.template computeResidual<Exec>( pairs, mesh1, mesh2, make_pair_integral );
     if ( inputs.compute_time_step ) {
       if ( !timestep_settings_.has_value() ) {
@@ -208,30 +243,6 @@ class CommonPlaneFormulation final : public ContactFormulation {
   }
 
  private:
-  using PairIntegral =
-      PairTractionIntegral<PairRuleGenerator, CommonPlanePenaltyTraction<GapDefinition>, ResidualBasis>;
-
-  /**
-   * @brief Make a Common Plane traction integral for each pair.
-   * @tparam StiffnessView Device-accessible reader indexed by position in the pair list.
-   */
-  template <typename StiffnessView>
-  struct MakePairIntegral {
-    PairRuleGenerator rule_generator;  ///< Generates the physical quadrature for the current geometries.
-    GapDefinition gap;                 ///< Gap definition used for traction and timestep voting.
-    StiffnessView stiffness;           ///< Prepared stiffnesses used by residual and timestep evaluation.
-
-    /**
-     * @brief Construct the integral for one element pair.
-     * @param pair_index Index in the refined pair list.
-     * @return Integral using the prepared stiffness for this pair.
-     */
-    TRIBOL_HOST_DEVICE PairIntegral operator()( IndexT pair_index ) const
-    {
-      return { rule_generator, { stiffness[pair_index], gap } };
-    }
-  };
-
   const PairRuleGenerator rule_generator_;  ///< Supplies quadrature points and weights for pair integration.
   const GapDefinition gap_;                 ///< Supplies the gap definition for traction and timestep voting.
   const PenaltyCalculation penalty_;        ///< Supplies a stiffness for each pair.
