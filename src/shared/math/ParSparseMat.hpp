@@ -216,7 +216,7 @@ class ConstParSparseMatView {
    * each array:
    * - Row and column partition arrays are copied.
    * - Diagonal and off-diagonal CSR arrays remain HYPRE-owned.
-   * - The off-diagonal column map is made MFEM-owned, copying it when necessary.
+   * - The off-diagonal column map is made MFEM-owned, copying it with MFEM's host allocator when necessary.
    * - Optional HYPRE row-nonzero metadata is removed.
    *
    * Normal algebra implementations should call createOwnedHypreParMatrix(), which invokes this function automatically
