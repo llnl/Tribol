@@ -156,12 +156,17 @@ std::unique_ptr<ContactFormulation> createCommonPlaneForRuleGenerator( CouplingS
                                                                        PairRuleGenerator rule_generator, RealT penalty )
 {
   auto pair_builder = makePairListBuilder<Exec>( *cs );
+  std::optional<TimestepSettings> timestep_settings;
+  if ( cs->getParameters().enable_timestep_vote ) {
+    timestep_settings = detail::makeTimestepSettings( *cs );
+  }
   if ( cs->getParameters().common_plane_compute_jacobian ) {
 #ifdef TRIBOL_USE_ENZYME
     return std::make_unique<
         CommonPlaneFormulation<Exec, PairRuleGenerator, CommonPlaneGap, ResidualAndJacobian, ResidualBasis>>(
         std::move( rule_generator ), penalty, CommonPlaneGap{},
-        ResidualAndJacobian{ *cs->getMfemMeshData(), *cs->getMfemJacobianData() }, std::move( pair_builder ) );
+        ResidualAndJacobian{ *cs->getMfemMeshData(), *cs->getMfemJacobianData() }, std::move( pair_builder ),
+        timestep_settings );
 #else
     SLIC_ERROR_ROOT( "Common Plane Jacobian calculation requires Enzyme." );
     return nullptr;
@@ -169,7 +174,7 @@ std::unique_ptr<ContactFormulation> createCommonPlaneForRuleGenerator( CouplingS
   }
   return std::make_unique<CommonPlaneFormulation<Exec, PairRuleGenerator, CommonPlaneGap, ResidualOnly, ResidualBasis>>(
       std::move( rule_generator ), penalty, CommonPlaneGap{}, ResidualOnly{ *cs->getMfemMeshData() },
-      std::move( pair_builder ) );
+      std::move( pair_builder ), timestep_settings );
 }
 
 /**

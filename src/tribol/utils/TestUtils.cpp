@@ -1085,7 +1085,8 @@ int TestMesh::tribolSetupAndUpdate( ContactMethod method, EnforcementMethod enfo
 
   enableTimestepVote( csIndex, params.enable_timestep_vote );
   setTimestepPenFrac( csIndex, params.timestep_pen_frac );
-  setTimestepScale( csIndex, params.timestep_scale );
+  setTimestepCriteria( csIndex, params.timestep_criteria );
+  setExplicitIntegratorStabilityFactor( csIndex, params.explicit_integrator_stability_factor );
 
   // if enforcement is penalty, register penalty parameters
   if ( enforcement == PENALTY ) {

@@ -14,6 +14,7 @@
 // C++ includes
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -855,6 +856,25 @@ class MfemMeshData {
    */
   std::vector<const RealT*> GetRedecompVelocityPtrs() const { return velocity_->GetRedecompFieldPtrs(); }
 
+  /** @brief Store contact CFL data in local parent boundary order.
+   * @param boundary Entries transferred into this object, including unused boundary elements.
+   */
+  void SetContactCfl( std::vector<ContactCflElement> boundary )
+  {
+    cfl_boundary_ = std::move( boundary );
+    has_cfl_ = true;
+    cfl_changed_ = true;
+  }
+
+  /** @brief Transfer registered contact CFL data to the current Redecomp mesh when values or element maps change.
+   * @param rebuilt True when the mapping to contact elements changed.
+   * @return Views in mesh1 and mesh2 element order, valid until the next transfer.
+   */
+  std::pair<ArrayViewT<const ContactCflElement>, ArrayViewT<const ContactCflElement>> UpdateContactCfl( bool rebuilt );
+
+  /** @brief True when the host has registered boundary CFL data, including on ranks with no faces. */
+  bool HasContactCfl() const { return has_cfl_; }
+
   /**
    * @brief Clears all kinematic and rate penalty data
    */
@@ -1019,7 +1039,7 @@ class MfemMeshData {
    *
    * @return const RealT*
    */
-  const RealT* GetRedecompElemThickness1() const { return tribol_elem_thickness_1_->data(); }
+  const RealT* GetRedecompElemThickness1() const { return redecomp_thickness_->mesh1.data(); }
 
   /**
    * @brief Get a pointer to the element thickness array for the second Tribol
@@ -1027,7 +1047,7 @@ class MfemMeshData {
    *
    * @return const RealT*
    */
-  const RealT* GetRedecompElemThickness2() const { return tribol_elem_thickness_2_->data(); }
+  const RealT* GetRedecompElemThickness2() const { return redecomp_thickness_->mesh2.data(); }
 
   /**
    * @brief Get a pointer to the material modulus array for the first Tribol
@@ -1035,7 +1055,7 @@ class MfemMeshData {
    *
    * @return const RealT*
    */
-  const RealT* GetRedecompMaterialModulus1() const { return tribol_material_modulus_1_->data(); }
+  const RealT* GetRedecompMaterialModulus1() const { return redecomp_modulus_->mesh1.data(); }
 
   /**
    * @brief Get a pointer to the material modulus array for the second Tribol
@@ -1043,7 +1063,7 @@ class MfemMeshData {
    *
    * @return const RealT*
    */
-  const RealT* GetRedecompMaterialModulus2() const { return tribol_material_modulus_2_->data(); }
+  const RealT* GetRedecompMaterialModulus2() const { return redecomp_modulus_->mesh2.data(); }
 
   /**
    * @brief Get the map from Tribol registered mesh 1 element indices to
@@ -1192,9 +1212,25 @@ class MfemMeshData {
   bool IsLORFieldTransferEnabled() const { return transfers_fields_through_lor_; }
 
   /**
+   * @brief Determine if element thicknesses have been computed
+   *
+   * @return true: Element thicknesses have been computed
+   * @return false: Element thicknesses have not been computed
+   */
+  bool HasElemThickness() const { return elem_thickness_ != nullptr; }
+
+  /**
    * @brief Computes element thicknesses for volume elements attached to the contact surface
    */
   void ComputeElementThicknesses();
+
+  /**
+   * @brief Determine if material moduli have been set
+   *
+   * @return true: Material moduli have been set
+   * @return false: Material moduli have not been set
+   */
+  bool HasMaterialModulus() const { return material_modulus_ != nullptr; }
 
   /**
    * @brief Compute material modulus field at each element
@@ -1224,6 +1260,22 @@ class MfemMeshData {
   void SetRedecompTriggerDisplacement( RealT val ) { redecomp_trigger_displacement_ = val; }
 
  private:
+  /** @brief Owns one scalar per surface element in each registered mesh. */
+  struct ElementFields {
+    ArrayT<RealT> mesh1;  ///< Values in mesh1 element order.
+    ArrayT<RealT> mesh2;  ///< Values in mesh2 element order.
+  };
+
+  /**
+   * @brief Redistribute a scalar element field and gather its values in coupling-scheme mesh order.
+   * @param field One scalar per element on the submesh or LOR mesh used to build the current Redecomp mesh.
+   * @return Owning arrays for both registered meshes.
+   */
+  ElementFields transferElementField( const mfem::QuadratureFunction& field );
+
+  /** @brief Release fields and transfers that reference the current Redecomp mesh before replacing it. */
+  void clearRedecompData();
+
   /**
    * @brief Creates and stores data that changes when the RedecompMesh is updated
    */
@@ -1437,6 +1489,12 @@ class MfemMeshData {
    */
   std::unique_ptr<ParentField> velocity_;
 
+  bool has_cfl_ = false;                         ///< Set collectively even when the local boundary is empty.
+  std::vector<ContactCflElement> cfl_boundary_;  ///< Host data copied in parent boundary order.
+  bool cfl_changed_ = false;                     ///< Transfer new fields even when the decomposition is reused.
+  ArrayT<ContactCflElement> cfl_mesh1_;          ///< Owned CFL entries on mesh1.
+  ArrayT<ContactCflElement> cfl_mesh2_;          ///< Owned CFL entries on mesh2.
+
   /**
    * @brief Kinematic constant contact penalty for the first Tribol registered mesh
    */
@@ -1489,26 +1547,11 @@ class MfemMeshData {
    */
   std::unique_ptr<RealT> viscous_damping_coeff_2_;
 
-  /**
-   * @brief Stores element thicknesses for element-based penalty calculations on
-   * the submesh or the LOR mesh (if it exists); nullptr otherwise
-   */
+  /** @brief Thickness on the submesh, independent of LOR refinement. */
   std::unique_ptr<mfem::QuadratureFunction> elem_thickness_;
 
-  /**
-   * @brief Element thickness stored on the redecomp mesh
-   */
-  std::unique_ptr<mfem::QuadratureFunction> redecomp_elem_thickness_;
-
-  /**
-   * @brief Element thicknesses for the first Tribol registered mesh
-   */
-  std::unique_ptr<ArrayT<RealT>> tribol_elem_thickness_1_;
-
-  /**
-   * @brief Element thicknesses for the second Tribol registered mesh
-   */
-  std::unique_ptr<ArrayT<RealT>> tribol_elem_thickness_2_;
+  std::optional<ElementFields> redecomp_thickness_;  ///< Thickness in registered mesh order.
+  bool thickness_changed_{ false };                  ///< Whether the submesh field needs to be transferred again.
 
   /**
    * @brief Stores material moduli for element-based penalty calculations on
@@ -1516,20 +1559,8 @@ class MfemMeshData {
    */
   std::unique_ptr<mfem::QuadratureFunction> material_modulus_;
 
-  /**
-   * @brief Material modulus stored on the redecomp mesh
-   */
-  std::unique_ptr<mfem::QuadratureFunction> redecomp_material_modulus_;
-
-  /**
-   * @brief Material moduli for the first Tribol registered mesh
-   */
-  std::unique_ptr<ArrayT<RealT>> tribol_material_modulus_1_;
-
-  /**
-   * @brief Material moduli for the second Tribol registered mesh
-   */
-  std::unique_ptr<ArrayT<RealT>> tribol_material_modulus_2_;
+  std::optional<ElementFields> redecomp_modulus_;  ///< Modulus in registered mesh order.
+  bool modulus_changed_{ false };                  ///< Whether the modulus field needs to be transferred again.
 
   /**
    * @brief UpdateData object created upon call to UpdateMeshData()

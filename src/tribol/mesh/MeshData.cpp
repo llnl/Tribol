@@ -609,6 +609,7 @@ MeshData::Viewer::Viewer( MeshData& mesh )
       m_ref_position( mesh.m_ref_position ),
       m_disp( mesh.m_disp ),
       m_vel( mesh.m_vel ),
+      m_contact_cfl( mesh.m_contact_cfl ),
       m_response( mesh.m_response ),
       m_node_n( mesh.m_node_n ),
       m_connectivity( mesh.m_connectivity ),

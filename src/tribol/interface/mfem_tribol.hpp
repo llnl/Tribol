@@ -11,6 +11,7 @@
 #ifdef BUILD_REDECOMP
 
 #include "mfem.hpp"
+#include <span>
 
 #include "shared/common/ExecModel.hpp"
 #include "tribol/common/Parameters.hpp"
@@ -79,7 +80,7 @@ void registerMfemCouplingScheme( IndexT cs_id, int mesh_id_1, int mesh_id_2, con
  * or quadratic coordinates with pair-local quadrature subdivision enabled via enableQuadratureSubdivision().
  * Use getMfemContactResidual() and, when requested, getMfemDfDx() after update(), rather than getMfemResponse(). The
  * returned vector is a contact residual; its negative is the physical force returned by legacy Common Plane. Nodal
- * gaps, energy, and timestep output are unsupported.
+ * gaps and energy output are unsupported.
  */
 void setMfemUseCommonPlaneFormulation( IndexT cs_id, bool enabled, bool compute_jacobian = true );
 
@@ -106,6 +107,8 @@ void setMfemUseCommonPlaneFormulation( IndexT cs_id, bool enabled, bool compute_
  *
  * @param [in] cs_id The ID of the coupling scheme
  * @param [in] lor_factor The refinement factor of the LOR mesh
+ * @note If changing the refinement factor after registration of element material modulus, update the modulus
+ * on the new LOR mesh before calling updateMfemParallelDecomposition().
  */
 void setMfemLORFactor( IndexT cs_id, int lor_factor );
 
@@ -252,6 +255,15 @@ void updateMfemMaterialModulus( IndexT cs_id, mfem::Coefficient& modulus_coeffic
  * @param [in] v MFEM velocity ParGridFunction defined over the parent mesh
  */
 void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v );
+
+/**
+ * @brief Copy contact CFL fields on all ranks before updateMfemParallelDecomposition().
+ * @param cs_id Registered MFEM Common Plane penalty scheme.
+ * @param boundary One host entry per local parent boundary element in MFEM order. Only contact entries are used.
+ * See ContactCflElement for units and the relation to the local bulk timestep.
+ * LOR children inherit their parent values. Repeat registration and decomposition update when values change.
+ */
+void registerMfemContactCfl( IndexT cs_id, std::span<const ContactCflElement> boundary );
 
 /**
  * @brief Registers a reference coord field on a MFEM mesh-defined coupling scheme

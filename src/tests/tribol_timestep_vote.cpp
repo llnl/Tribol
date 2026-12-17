@@ -3,6 +3,7 @@
 //
 // SPDX-License-Identifier: (MIT)
 
+/** @file @brief Verify independent penetration and surface CFL votes on native Common Plane meshes. */
 // Tribol includes
 #include "tribol/interface/tribol.hpp"
 #include "tribol/utils/TestUtils.hpp"
@@ -25,6 +26,7 @@
 
 // gtest includes
 #include "gtest/gtest.h"
+#include "SlicErrorTest.hpp"
 
 // c++ includes
 #include <cmath>  // std::abs, std::cos, std::sin
@@ -34,6 +36,13 @@
 #include <fstream>
 
 using RealT = tribol::RealT;
+
+namespace {
+
+/// Isolate the gap and velocity criteria without registering surface CFL data.
+constexpr tribol::TimestepCriteria penetration_only_criteria{ .contact_cfl = false };
+
+}  // namespace
 
 /*!
  * Test fixture class with some setup necessary to test
@@ -129,12 +138,13 @@ TEST_F( CommonPlaneTest, zero_velocity_small_gap )
   parameters.dt = dt;
   parameters.enable_timestep_vote = true;
   parameters.timestep_pen_frac = 0.3;
+  parameters.timestep_criteria = penetration_only_criteria;
 
   int test_mesh_update_err = this->m_mesh.tribolSetupAndUpdate(
       tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS, tribol::NO_CASE, false, parameters );
 
   EXPECT_EQ( test_mesh_update_err, 0 );
-  EXPECT_EQ( parameters.dt, dt );
+  EXPECT_TRUE( std::isinf( parameters.dt ) );
 
   tribol::finalize();
 }
@@ -299,14 +309,15 @@ TEST_F( CommonPlaneTest, numerically_zero_velocity_small_gap )
   parameters.dt = dt;
   parameters.enable_timestep_vote = true;
   parameters.timestep_pen_frac = 0.3;
+  parameters.timestep_criteria = penetration_only_criteria;
 
   int test_mesh_update_err = this->m_mesh.tribolSetupAndUpdate(
       tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS, tribol::NO_CASE, false, parameters );
 
   EXPECT_EQ( test_mesh_update_err, 0 );
 
-  // expect no change in dt
-  EXPECT_EQ( parameters.dt, dt );
+  // expect infinite dt when no criterion votes
+  EXPECT_TRUE( std::isinf( parameters.dt ) );
 
   tribol::finalize();
 }
@@ -385,16 +396,14 @@ TEST_F( CommonPlaneTest, zero_velocity_large_gap )
   parameters.dt = dt;
   parameters.enable_timestep_vote = true;
   parameters.timestep_pen_frac = 0.3;
+  parameters.timestep_criteria = penetration_only_criteria;
 
   int test_mesh_update_err = this->m_mesh.tribolSetupAndUpdate(
       tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS, tribol::NO_CASE, false, parameters );
 
   EXPECT_EQ( test_mesh_update_err, 0 );
-  // note that with very small velocity, the dt estimate will be
-  // very large, and won't change the timestep, even if the gap is large. This
-  // allows for a soft contact response in the presence of a small velocity that
-  // won't actually correct too much interpen with a contact dt vote
-  EXPECT_EQ( parameters.dt, dt );
+  // With zero relative closing speed, no penetration criterion votes (+infinity).
+  EXPECT_TRUE( std::isinf( parameters.dt ) );
 
   tribol::finalize();
 }
@@ -472,13 +481,14 @@ TEST_F( CommonPlaneTest, large_velocity_small_gap )
   parameters.dt = dt;
   parameters.enable_timestep_vote = true;
   parameters.timestep_pen_frac = 0.3;
+  parameters.timestep_criteria = penetration_only_criteria;
 
   int test_mesh_update_err = this->m_mesh.tribolSetupAndUpdate(
       tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS, tribol::NO_CASE, false, parameters );
 
   EXPECT_EQ( test_mesh_update_err, 0 );
 
-  RealT dt_vote = parameters.timestep_pen_frac * element_thickness1 / velZ1;
+  RealT dt_vote = parameters.timestep_pen_frac * std::min( element_thickness1, element_thickness2 ) / ( velZ1 + velZ2 );
   RealT dt_tol = 1.e-8;
   EXPECT_NEAR( parameters.dt, dt_vote, dt_tol );
 
@@ -560,13 +570,14 @@ TEST_F( CommonPlaneTest, large_velocity_large_gap )
   parameters.dt = dt;
   parameters.enable_timestep_vote = true;
   parameters.timestep_pen_frac = 0.3;
+  parameters.timestep_criteria = penetration_only_criteria;
 
   int test_mesh_update_err = this->m_mesh.tribolSetupAndUpdate(
       tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS, tribol::NO_CASE, false, parameters );
 
   EXPECT_EQ( test_mesh_update_err, 0 );
 
-  RealT dt_vote = parameters.timestep_pen_frac * element_thickness1 / velZ1;
+  RealT dt_vote = parameters.timestep_pen_frac * std::min( element_thickness1, element_thickness2 ) / ( velZ1 + velZ2 );
   RealT dt_tol = 1.e-8;
   EXPECT_NEAR( parameters.dt, dt_vote, dt_tol );
 
@@ -646,14 +657,15 @@ TEST_F( CommonPlaneTest, separation_velocity_small_gap )
   parameters.dt = dt;
   parameters.enable_timestep_vote = true;
   parameters.timestep_pen_frac = 0.3;
+  parameters.timestep_criteria = penetration_only_criteria;
 
   int test_mesh_update_err = this->m_mesh.tribolSetupAndUpdate(
       tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS, tribol::NO_CASE, false, parameters );
 
   EXPECT_EQ( test_mesh_update_err, 0 );
 
-  // no change in dt because of separation velocities
-  EXPECT_EQ( parameters.dt, dt );
+  // infinite dt because separation velocities trigger no criterion
+  EXPECT_TRUE( std::isinf( parameters.dt ) );
 
   tribol::finalize();
 }
@@ -732,14 +744,15 @@ TEST_F( CommonPlaneTest, large_velocity_large_separation )
   parameters.dt = dt;
   parameters.enable_timestep_vote = true;
   parameters.timestep_pen_frac = 0.3;
+  parameters.timestep_criteria = penetration_only_criteria;
 
   int test_mesh_update_err = this->m_mesh.tribolSetupAndUpdate(
       tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS, tribol::NO_CASE, false, parameters );
 
   EXPECT_EQ( test_mesh_update_err, 0 );
 
-  // no change in dt due to separation velocities
-  EXPECT_EQ( parameters.dt, dt );
+  // infinite dt because projected gap does not exceed max_delta
+  EXPECT_TRUE( std::isinf( parameters.dt ) );
 
   tribol::finalize();
 }
@@ -818,108 +831,55 @@ TEST_F( CommonPlaneTest, large_velocity_small_separation )
   parameters.dt = dt;
   parameters.enable_timestep_vote = true;
   parameters.timestep_pen_frac = 0.3;
+  parameters.timestep_criteria = penetration_only_criteria;
 
   int test_mesh_update_err = this->m_mesh.tribolSetupAndUpdate(
       tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS, tribol::NO_CASE, false, parameters );
 
   EXPECT_EQ( test_mesh_update_err, 0 );
-  RealT dt_vote = parameters.timestep_pen_frac * element_thickness1 / velZ1;
+  RealT dt_vote = parameters.timestep_pen_frac * std::min( element_thickness1, element_thickness2 ) / ( velZ1 + velZ2 );
   RealT dt_tol = 1.e-8;
   EXPECT_NEAR( parameters.dt, dt_vote, dt_tol );
 
   tribol::finalize();
 }
-
-TEST_F( CommonPlaneTest, large_velocity_small_separation_set_alpha )
+// Nonmatching quadrilateral patches should give the same limit as a single full face at uniform stiffness.
+TEST_F( CommonPlaneTest, native_contact_cfl )
 {
-  // this test checks the two blocks with a small initial separation
-  // and a large velocity. This should trigger a velocity projection
-  // timestep vote with the face pairs marked as contact candidates
-  this->m_mesh.mortarMeshId = 0;
-  this->m_mesh.nonmortarMeshId = 1;
-
-  int nMortarElems = 4;
-  int nElemsXM = nMortarElems;
-  int nElemsYM = nMortarElems;
-  int nElemsZM = nMortarElems;
-
-  int nNonmortarElems = 4;
-  int nElemsXS = nNonmortarElems;
-  int nElemsYS = nNonmortarElems;
-  int nElemsZS = nNonmortarElems;
-
-  // mesh bounding box with initial separation
-  RealT x_min1 = 0.;
-  RealT y_min1 = 0.;
-  RealT z_min1 = 0.;
-  RealT x_max1 = 1.;
-  RealT y_max1 = 1.;
-  RealT z_max1 = 1.;
-
-  RealT x_min2 = 0.;
-  RealT y_min2 = 0.;
-  RealT z_min2 = 1.0001;
-  RealT x_max2 = 1.;
-  RealT y_max2 = 1.;
-  RealT z_max2 = 2.0001;
-
-  // compute element thickness for each block
-  RealT element_thickness1 = ( z_max1 - z_min1 ) / nElemsZM;
-  RealT element_thickness2 = ( z_max2 - z_min2 ) / nElemsZS;
-
-  // setup mesh
-  this->m_mesh.setupContactMeshHex( nElemsXM, nElemsYM, nElemsZM, x_min1, y_min1, z_min1, x_max1, y_max1, z_max1,
-                                    nElemsXS, nElemsYS, nElemsZS, x_min2, y_min2, z_min2, x_max2, y_max2, z_max2, 0.,
-                                    0. );
-
-  // specify dt and component velocities for each block.
-  // Large velocity in the z-direction will incite a change in the
-  // timestep. This velocity is computed on the high side using the
-  // hardcoded rule that one face cannot interpen the other
-  // exceeding 30% of the other's element thickness.
-  RealT dt = 1.0;
-  RealT bulk_mod1 = 1.0;
-  RealT bulk_mod2 = 1.0;
-  RealT vel_factor = 1.e6;
-  RealT velX1 = 0.;
-  RealT velY1 = 0.;
-  RealT velZ1 = vel_factor * 0.3 * element_thickness1 / dt;
-  RealT velX2 = 0.;
-  RealT velY2 = 0.;
-  RealT velZ2 = vel_factor * 0.3 * element_thickness2 / dt;
-
-  this->m_mesh.allocateAndSetVelocities( m_mesh.mortarMeshId, velX1, velY1, velZ1 );
-  this->m_mesh.allocateAndSetVelocities( m_mesh.nonmortarMeshId, velX2, velY2, -velZ2 );
-
-  // allocate and set element thickness and bulk modulus
-  this->m_mesh.allocateAndSetElementThickness( m_mesh.mortarMeshId, element_thickness1 );
-  this->m_mesh.allocateAndSetBulkModulus( m_mesh.mortarMeshId, bulk_mod1 );
-  this->m_mesh.allocateAndSetElementThickness( m_mesh.nonmortarMeshId, element_thickness2 );
-  this->m_mesh.allocateAndSetBulkModulus( m_mesh.nonmortarMeshId, bulk_mod2 );
-
-  // call tribol setup and update
-  tribol::TestControlParameters parameters;
-  parameters.penalty_ratio = true;
-  parameters.const_penalty = 0.75;
-  parameters.dt = dt;
-  parameters.enable_timestep_vote = true;
-  parameters.timestep_pen_frac = 0.3;
-  parameters.timestep_scale = 0.5;
-
-  int test_mesh_update_err = this->m_mesh.tribolSetupAndUpdate(
-      tribol::COMMON_PLANE, tribol::PENALTY, tribol::FRICTIONLESS, tribol::NO_CASE, false, parameters );
-
-  EXPECT_EQ( test_mesh_update_err, 0 );
-  RealT dt_vote = parameters.timestep_scale * parameters.timestep_pen_frac * element_thickness1 / velZ1;
-  RealT dt_tol = 1.e-8;
-  EXPECT_NEAR( parameters.dt, dt_vote, dt_tol );
-
-  tribol::finalize();
+  using namespace tribol;
+  m_mesh.mortarMeshId = 0;
+  m_mesh.nonmortarMeshId = 1;
+  m_mesh.setupContactMeshHex( 2, 2, 1, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 3, 3, 1, 0.0, 0.0, 0.99, 1.0, 1.0, 2.0, 0.0, 0.0 );
+  TestControlParameters parameters;
+  parameters.const_penalty = 8.0;
+  parameters.penalty_ratio = false;
+  parameters.dt = 1.0;
+  ASSERT_EQ( m_mesh.tribolSetupAndUpdate( COMMON_PLANE, PENALTY, FRICTIONLESS, NO_CASE, false, parameters ), 0 );
+  ArrayT<ContactCflElement> lower( m_mesh.numMortarFaces );
+  ArrayT<ContactCflElement> upper( m_mesh.numNonmortarFaces );
+  lower.fill( { 4.0, 9.0 } );
+  upper.fill( { 2.0 } );
+  registerContactCfl( 0, lower.view() );
+  registerContactCfl( 1, upper.view() );
+  setTimestepCriteria( 0, { .current_gap = false, .velocity_projection = false } );
+  enableTimestepVote( 0, true );
+  RealT dt = 0.1;
+  EXPECT_EQ( update( 2, 0.0, dt ), 0 );
+  EXPECT_NEAR( dt, 2.0 / std::sqrt( 4.0 * 6.0 + 9.0 ), 1.0e-12 );
+  // Registration references the original arrays. A negative trace coefficient must fail the next update.
+  lower.fill( { -1.0 } );
+  const bool abort = axom::slic::isAbortOnErrorsEnabled();
+  axom::slic::disableAbortOnError();
+  EXPECT_NE( update( 3, 0.0, dt ), 0 );
+  axom::slic::setAbortOnError( abort );
+  finalize();
 }
 
 int main( int argc, char* argv[] )
 {
   int result = 0;
+
+  tribol::SimpleMPIWrapper mpi( argc, argv );
 
   ::testing::InitGoogleTest( &argc, argv );
 

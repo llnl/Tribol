@@ -8,6 +8,11 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
 ## [Unreleased] - Release date YYYY-MM-DD
 
 ### Added
+- Added a local contact CFL estimate for undamped frictionless Common Plane penalty contact.
+  Use `registerContactCfl()` or `registerMfemContactCfl()` to supply a trace coefficient and optional local bulk
+  frequency squared per surface element. Both legacy and composed formulations combine frequencies on active pairs.
+  Select criteria through `setTimestepCriteria()`. Direct formulation callers can request a vote through
+  `ContactFormulationInputs::compute_time_step` and `dt` and read `ContactFormulationResult::time_step`.
 - Added opt-in quadratic Lagrange edge support to composed 2D MFEM frictionless penalty Common Plane contact through
   `enableQuadratureSubdivision()`. The API accepts one to four uniform subelements per edge and defaults to two. While
   enabled, Common Plane bypasses LOR field transfer, assembles residuals and Enzyme coordinate Jacobians directly on the
@@ -20,6 +25,15 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
 ### Fixed
 
 ### Changed
+- **Breaking changes to Common Plane timestep voting**:
+  - Removed `setTimestepScale()` and `Parameters::timestep_scale`; callers should apply any safety factor to the
+    returned timestep directly, or set the explicit CFL stability factor via `setExplicitIntegratorStabilityFactor()`.
+  - Enabling voting includes contact CFL by default. Register the surface fields on both meshes or set
+    `TimestepCriteria::contact_cfl` to false for penetration votes alone.
+  - Current-gap and velocity-projection timestep criteria now use the frame-invariant relative closing velocity along
+    the contact normal and the minimum element thickness of the contacting pair rather than per-side velocities and
+    normals. Stationary or separating pairs give no penetration vote. With voting enabled, `update()` returns the
+    minimum vote across schemes, or positive infinity if none vote. A vote can exceed the incoming timestep.
 - Quadratic Common Plane subdivision now evaluates paired points on the curved parent edges along each linearized
   subelement pair's common-plane normal while retaining the subelement rule's physical weights. Refined search defers
   higher-order edge orientation and overlap decisions to this pair-local quadrature.
