@@ -83,8 +83,8 @@ std::array<AssembledField, NumFields> assembleNodalValuesAndJacobians(
     }
   } );
   return [&]<std::size_t... Field>( std::index_sequence<Field...> ) {
-    return std::array<AssembledField, NumFields>{
-        AssembledField{ vectors[Field].assemble( Exec ), matrices[Field].assemble() }... };
+    return std::array<AssembledField, NumFields>{ AssembledField{
+        vectors[Field].assemble( Exec, &jacobian_data.SubmeshPath() ), matrices[Field].assemble() }... };
   }( std::make_index_sequence<NumFields>{} );
 }
 
@@ -126,8 +126,8 @@ ContactFormulationResult assembleResidualAndJacobian( const ArrayT<InterfacePair
     matrix_view.packPair( pair_index, pair, read_jacobian );
   } );
   ContactFormulationResult result;
-  result.residual.reset( residual.assemble( Exec ).release() );
-  result.df_dx.reset( jacobian.assemble().release() );
+  result.residual = residual.assemble( Exec, &jacobian_data.ParentPath() );
+  result.df_dx = jacobian.assemble();
   return result;
 }
 
@@ -164,7 +164,7 @@ struct ResidualOnly {
     assembler.addPairs<Exec, PairFunction::size_coords, 2>(
         pairs, [=] TRIBOL_HOST_DEVICE( IndexT pair, IndexT row ) { return all_pair_values_view.value( pair, row ); } );
     ContactFormulationResult result;
-    result.residual.reset( assembler.assemble( Exec ).release() );
+    result.residual = assembler.assemble( Exec );
     return result;
   }
 
@@ -275,7 +275,7 @@ ContactFormulationResult assembleEnergyResidualAndJacobian( const ArrayT<Interfa
       } );
   result.energy = GlobalScalarAssembler::sum<Exec>(
       pairs.size(), [=] TRIBOL_HOST_DEVICE( IndexT pair ) { return all_pair_values_view.value( pair ); },
-      result.residual->GetComm() );
+      result.residual->comm() );
   return result;
 }
 #endif  // TRIBOL_USE_ENZYME

@@ -34,29 +34,77 @@ namespace shared {
 
 #ifdef TRIBOL_USE_MPI
 
+/** @return Memory space selected by MFEM for the current HYPRE policy. */
+MemorySpace activeHypreMemorySpace();
+
 class ParSparseMat;
 class ConstParSparseMatView;
 class ParSparseMatView;
 class ParVector;
+struct ScaledVector;
 class ConstParVectorView;
 class ParVectorView;
 
 /**
- * @brief Return the HYPRE memory space supported for one Tribol execution mode.
- * @param execution_mode Concrete host or device execution mode.
- * @return Device for GPU execution when HYPRE has GPU support, otherwise Host.
+ * @brief Select the loop backend for entries stored in HYPRE vectors.
+ * @param execution_mode Concrete execution mode used to evaluate pairs.
+ * @return The requested backend, or Sequential for GPU pair evaluation with host-only HYPRE storage.
+ */
+constexpr ExecutionMode hypreExecutionMode( ExecutionMode execution_mode )
+{
+#if !TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+#ifdef TRIBOL_USE_CUDA
+  if ( execution_mode == ExecutionMode::Cuda ) {
+    return ExecutionMode::Sequential;
+  }
+#endif
+#ifdef TRIBOL_USE_HIP
+  if ( execution_mode == ExecutionMode::Hip ) {
+    return ExecutionMode::Sequential;
+  }
+#endif
+#endif
+  return execution_mode;
+}
+
+/**
+ * @brief Return the memory space used by HYPRE for a given execution mode.
+ * @param execution_mode Concrete execution mode used to evaluate pairs.
+ * @return Device for GPU execution with HYPRE device support and Umpire, otherwise Host.
  */
 inline MemorySpace hypreMemorySpaceForExecution( ExecutionMode execution_mode )
 {
-#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
-  return memorySpaceForExecution( execution_mode );
-#else
-  static_cast<void>( execution_mode );
-  return MemorySpace::Host;
-#endif
+  return memorySpaceForExecution( hypreExecutionMode( execution_mode ) );
 }
 
 namespace detail {
+
+/// Distribution of matrix rows, columns or vector entries. Offsets remain owned by HYPRE.
+struct HyprePartition {
+  MPI_Comm comm;               ///< Communicator whose rank order defines the distribution.
+  HYPRE_BigInt size;           ///< Global entry count.
+  const HYPRE_BigInt* starts;  ///< Local interval or all rank offsets, according to the HYPRE build.
+
+  /// Compare rank order, global sizes and this rank's interval without performing a collective.
+  bool operator==( const HyprePartition& other ) const
+  {
+    if ( size != other.size ) {
+      return false;
+    }
+    if ( comm != other.comm ) {
+      int relationship;
+      MPI_Comm_compare( comm, other.comm, &relationship );
+      if ( relationship != MPI_IDENT && relationship != MPI_CONGRUENT ) {
+        return false;
+      }
+    }
+    int rank = 0;
+    if ( !HYPRE_AssumedPartitionCheck() ) {
+      MPI_Comm_rank( comm, &rank );
+    }
+    return starts[rank] == other.starts[rank] && starts[rank + 1] == other.starts[rank + 1];
+  }
+};
 
 class HypreMemory {
  private:
@@ -93,6 +141,12 @@ class HypreMemory {
 
   static MemorySpace fromLocation( HYPRE_MemoryLocation memory_location )
   {
+    // In a host-only HYPRE build, even a logical device allocation uses host storage.
+#if defined( HYPRE_USING_HOST_MEMORY )
+    if ( memory_location == HYPRE_MEMORY_DEVICE ) {
+      return MemorySpace::Host;
+    }
+#endif
     if ( memory_location == HYPRE_MEMORY_HOST ) {
       return MemorySpace::Host;
     }
@@ -117,6 +171,7 @@ class HypreMemory {
 #endif
   }
 
+  /// Restore HYPRE's process-wide settings on exit. Callers must serialize policy changes.
   class ScopedActivation {
    public:
     explicit ScopedActivation( MemorySpace memory_space ) : ScopedActivation( location( memory_space ) ) {}
@@ -125,28 +180,42 @@ class HypreMemory {
     {
       HYPRE_GetMemoryLocation( &previous_memory_location_ );
       HYPRE_GetExecutionPolicy( &previous_execution_policy_ );
-      HYPRE_SetMemoryLocation( memory_location );
-      HYPRE_SetExecutionPolicy( executionPolicy( memory_location ) );
+      changed_location_ = previous_memory_location_ != memory_location;
+      changed_policy_ = previous_execution_policy_ != executionPolicy( memory_location );
+      if ( changed_location_ ) {
+        HYPRE_SetMemoryLocation( memory_location );
+      }
+      if ( changed_policy_ ) {
+        HYPRE_SetExecutionPolicy( executionPolicy( memory_location ) );
+      }
     }
 
     ~ScopedActivation()
     {
-      HYPRE_SetExecutionPolicy( previous_execution_policy_ );
-      HYPRE_SetMemoryLocation( previous_memory_location_ );
+      if ( changed_policy_ ) {
+        HYPRE_SetExecutionPolicy( previous_execution_policy_ );
+      }
+      if ( changed_location_ ) {
+        HYPRE_SetMemoryLocation( previous_memory_location_ );
+      }
     }
 
     ScopedActivation( const ScopedActivation& ) = delete;
     ScopedActivation& operator=( const ScopedActivation& ) = delete;
 
    private:
+    bool changed_location_;
+    bool changed_policy_;
     HYPRE_MemoryLocation previous_memory_location_{};
     HYPRE_ExecutionPolicy previous_execution_policy_{};
   };
 
+  friend auto ::shared::activeHypreMemorySpace() -> MemorySpace;
   friend class ::shared::ParSparseMat;
   friend class ::shared::ConstParSparseMatView;
   friend class ::shared::ParSparseMatView;
   friend class ::shared::ParVector;
+  friend struct ::shared::ScaledVector;
   friend class ::shared::ConstParVectorView;
   friend class ::shared::ParVectorView;
 };

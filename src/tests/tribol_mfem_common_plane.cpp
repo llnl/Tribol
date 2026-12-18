@@ -241,7 +241,7 @@ class MfemCommonPlaneTest : public testing::TestWithParam<MfemCommonPlaneParamet
       op.f_ext = 0.0;
       if ( uses_contact_formulation ) {
         auto contact_residual = tribol::getMfemContactResidual( coupling_scheme_id );
-        par_fe_space.GetProlongationMatrix()->Mult( contact_residual, op.f_ext );
+        par_fe_space.GetProlongationMatrix()->Mult( contact_residual.localValues(), op.f_ext );
         // The formulation returns a residual contribution, while ExplicitMechanics expects the physical contact force.
         op.f_ext *= -1.0;
       } else {

@@ -6,6 +6,7 @@
 ## list of headers
 set(shared_headers
 
+    common/ArrayTypes.hpp
     common/BasicTypes.hpp
     common/ExecModel.hpp
     infrastructure/Profiling.hpp

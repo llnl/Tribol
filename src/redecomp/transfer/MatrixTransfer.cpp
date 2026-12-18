@@ -38,19 +38,19 @@ shared::ParSparseMat AssembleTrueMatrix( shared::ParSparseMat matrix, mfem::Hypr
   auto result = [&]() {
     // RAP executes and creates its result in the middle matrix's memory space.
     if ( test_in_rap_memory && trial_in_rap_memory ) {
-      return shared::ParSparseMat::rap( test_view, matrix, trial_view );
+      return transpose( test_view ) * matrix * trial_view;
     }
     if ( !test_in_rap_memory && !trial_in_rap_memory ) {
       auto test_copy = test_view.cloneTo( rap_memory_space );
       auto trial_copy = trial_view.cloneTo( rap_memory_space );
-      return shared::ParSparseMat::rap( test_copy, matrix, trial_copy );
+      return transpose( test_copy ) * matrix * trial_copy;
     }
     if ( !test_in_rap_memory ) {
       auto test_copy = test_view.cloneTo( rap_memory_space );
-      return shared::ParSparseMat::rap( test_copy, matrix, trial_view );
+      return transpose( test_copy ) * matrix * trial_view;
     }
     auto trial_copy = trial_view.cloneTo( rap_memory_space );
-    return shared::ParSparseMat::rap( test_view, matrix, trial_copy );
+    return transpose( test_view ) * matrix * trial_copy;
   }();
   if ( result.memorySpace() == destination_memory_space ) {
     return result;

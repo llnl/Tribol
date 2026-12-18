@@ -26,10 +26,37 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
   elements.
 
 ### Fixed
+- Fixed `getMfemBlockJacobian()` to copy assembled blocks into the caller's active HYPRE memory space, fixed memory
+  detection when wrapping MFEM parallel vectors and matrices in host-only HYPRE builds, and ensured cloned parallel
+  vectors own their storage and matrix updates invalidate cached transposes.
 - Common Plane calculates element penalties as springs in series using the measured thicknesses. The calculation
   accepts positive finite thickness without adding a length offset.
 
 ### Changed
+- **Breaking changes to MFEM contact getters and multiplier input**:
+  - `getMfemContactResidual()` now returns a read-only `shared::ConstParVectorView`, and `getMfemContactGap()`,
+    `getMfemContactPressure()`, `getMfemDfDx()`, `getMfemDfDp()`, `getMfemWeightedGapJacobian()`, and
+    `getMfemContactPressureJacobian()` return optional read-only views (`std::optional<shared::ConstParVectorView>` or
+    `std::optional<shared::ConstParSparseMatView>`) instead of deep-copying on every call. An empty optional indicates
+    the output was not calculated. Views remain valid until the next `update()`, formulation replacement, or scheme
+    destruction.
+  - Removed the `destination_memory_space` getter overloads. Use `view.cloneTo(memory_space)` for an independent Tribol
+    copy, `view.copyToMfem()` for an independent MFEM object in the caller's active HYPRE memory space, or
+    `view.localValues()` and `(matrix * x).evalTo(y)` to work directly with existing MFEM vectors.
+  - Separated Lagrange multiplier input from pressure output: set nodal multipliers before `update()` via
+    `getMfemContactMultiplier(cs_id)` (e.g., `.copyFrom(values)` or `.fill(value)`), while `getMfemContactPressure()`
+    returns a read-only view of the calculated penalty pressure or the multipliers used in the last update.
+  - Direct `ContactFormulation` callers now receive optional `shared::ParVector` and `shared::ParSparseMat` owners in
+    `ContactFormulationResult` and pass a `shared::ConstParVectorView` in `ContactFormulationInputs::multiplier`.
+- **Parallel algebra and assembly updates**:
+  - Reworked `shared::ParVector` and `shared::ParSparseMat` into separate owning types and lightweight views (removing
+    public `get()` and `operator->()`), with deferred matrix-vector and diagonal-scaling expressions and reused transfer
+    operators. This eliminates redundant copies and temporary diagonal sparse matrices, speeding up contact residual,
+    matvec, and nodal Energy Mortar Jacobian calculations.
+  - For callers using `shared::ParVector` or `shared::ParSparseMat` directly: `A * x` defers evaluation (assign to
+    `shared::ParVector` or call `.eval()` / `.evalTo(y)`), `min()` and `max()` now reduce across all ranks (use
+    `localMin()` / `localMax()` for rank-local values), and local entries are accessed through `read()`, `write()`, and
+    `readWrite()`.
 - **Breaking changes to Common Plane timestep voting**:
   - Removed `setTimestepScale()` and `Parameters::timestep_scale`; callers should apply any safety factor to the
     returned timestep directly, or set the explicit CFL stability factor via `setExplicitIntegratorStabilityFactor()`.

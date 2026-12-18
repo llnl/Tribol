@@ -9,6 +9,7 @@
 #include "shared/config.hpp"
 
 #include <memory>
+#include <optional>
 #include <type_traits>
 #include <utility>
 
@@ -22,39 +23,40 @@ namespace shared {
 
 #ifdef TRIBOL_USE_MPI
 
+class MatVecProduct;
+struct Diagonal;
+struct DiagonalProduct;
+struct MatrixAction;
+struct MatrixProduct;
 class ParSparseMat;
 class ParSparseMatView;
 
 /**
  * @brief Immutable, non-owning parallel sparse-matrix access using its detected memory space.
  *
- * Borrowing never moves matrix data. Algebra validates both operands and never migrates either one implicitly.
+ * Creating a view never moves matrix data. Algebra validates both operands and never migrates either one implicitly.
  */
 class ConstParSparseMatView {
  public:
   /**
    * @brief Wrap an immutable MFEM parallel matrix using its current residency.
-   * @param matrix Matrix to borrow without moving its data.
+   * @param matrix Matrix to reference without moving its data.
    */
   explicit ConstParSparseMatView( const mfem::HypreParMatrix& matrix );
 
-  /** @brief Preserve borrowed matrix ownership when the view is destroyed. */
-  virtual ~ConstParSparseMatView() = default;
+  ConstParSparseMatView( const mfem::HypreParMatrix&& ) = delete;
 
-  /**
-   * @brief Access the wrapped MFEM matrix directly.
-   *
-   * This accessor does not configure HYPRE's active memory space. Operations that access matrix entries must use
-   * memorySpace(), and the matrix must remain in that memory space while this view is in use.
-   * @return Read-only access to the borrowed MFEM matrix.
-   */
-  const mfem::HypreParMatrix& get() const { return *mat_; }
-  /** @copydoc get() */
-  const mfem::HypreParMatrix* operator->() const { return mat_; }
+  /** @return A vector with the domain partition of this matrix. */
+  ParVector domainVector() const { return ParVector( memory_space_, *mat_, 0 ); }
+  /** @return A vector with the range partition of this matrix. */
+  ParVector rangeVector() const { return ParVector( memory_space_, *mat_, 1 ); }
+
   /** @return Number of locally owned matrix rows. */
   int height() const { return mat_->Height(); }
   /** @return Number of locally stored matrix columns. */
   int width() const { return mat_->Width(); }
+  /** @return Global number of nonzero entries. */
+  HYPRE_BigInt nonzeros() const { return mat_->NNZ(); }
 
   /** @return Concrete memory space of the wrapped matrix. */
   MemorySpace memorySpace() const { return memory_space_; }
@@ -83,28 +85,8 @@ class ConstParSparseMatView {
    * @return Matrix product lhs * rhs.
    */
   friend ParSparseMat operator*( const ConstParSparseMatView& lhs, const ConstParSparseMatView& rhs );
-  /**
-   * @param vector Right vector in the same memory space.
-   * @return Matrix-vector product.
-   */
-  ParVector operator*( const ConstParVectorView& vector ) const;
-  /**
-   * @param vector Left vector in the same memory space as mat.
-   * @param mat Matrix applied through its transpose.
-   * @return Transposed matrix-vector product.
-   */
-  friend ParVector operator*( const ConstParVectorView& vector, const ConstParSparseMatView& mat );
-  /**
-   * @param scalar Scale factor.
-   * @param mat Matrix to scale.
-   * @return Owned scaled matrix with mat's policy.
-   */
-  friend ParSparseMat operator*( RealT scalar, const ConstParSparseMatView& mat );
-
   /** @return Owned transpose in this view's memory space. */
   ParSparseMat transpose() const;
-  /** @return Product of the matrix transpose and the matrix. */
-  ParSparseMat square() const;
   /**
    * @brief Deep-copy this matrix to another memory space.
    *
@@ -116,6 +98,9 @@ class ConstParSparseMatView {
    */
   ParSparseMat cloneTo( MemorySpace memory_space ) const;
 
+  /** @return An independent MFEM matrix in the caller's active HYPRE memory space. */
+  std::unique_ptr<mfem::HypreParMatrix> copyToMfem() const;
+
   /**
    * @brief Identify the memory space of an existing MFEM HYPRE matrix without moving its data.
    * @param matrix Matrix whose concrete HYPRE memory location is already established.
@@ -123,24 +108,15 @@ class ConstParSparseMatView {
    */
   static MemorySpace memorySpaceOf( const mfem::HypreParMatrix& matrix );
 
-  /**
-   * @brief Apply the matrix to MFEM vectors in this matrix's memory space.
-   * @param input Input vector readable in this matrix's memory space.
-   * @param output Output vector writable in this matrix's memory space.
-   */
-  void mult( const mfem::Vector& input, mfem::Vector& output ) const;
-  /**
-   * @brief Apply the matrix transpose to MFEM vectors in this matrix's memory space.
-   * @param input Input vector readable in this matrix's memory space.
-   * @param output Output vector writable in this matrix's memory space.
-   */
-  void multTranspose( const mfem::Vector& input, mfem::Vector& output ) const;
-  /**
-   * @brief Form the Galerkin product with this matrix and a prolongation matrix.
-   * @param prolongation Prolongation matrix in this view's memory space.
-   * @return Product prolongation^T * this * prolongation.
-   */
-  ParSparseMat rap( const ConstParSparseMatView& prolongation ) const;
+ private:
+  friend struct MatrixProduct;
+  friend struct MatrixAction;
+
+  friend ParVector rowSums( ConstParSparseMatView );
+  friend ParVector diagonal( ConstParSparseMatView );
+  /// Sum each local CSR row, optionally including only entries on the global diagonal.
+  /// @param diagonal_only If true, sum only entries on the diagonal.
+  ParVector reduceRows( bool diagonal_only ) const;
   /**
    * @brief Form a Galerkin product.
    * @param matrix Middle matrix.
@@ -159,24 +135,6 @@ class ConstParSparseMatView {
                            const ConstParSparseMatView& prolongation );
 
   /**
-   * @brief Form a Galerkin product whose middle operator is a diagonal vector.
-   * @param diagonal Local diagonal values in the same memory space as prolongation.
-   * @param prolongation Prolongation matrix whose rows match diagonal.
-   * @return Product prolongation^T * diagonal * prolongation.
-   */
-  static ParSparseMat weightedRap( const ConstParVectorView& diagonal, const ConstParSparseMatView& prolongation );
-  /**
-   * @brief Form a weighted product with distinct left and right transfer matrices.
-   * @param restriction_transpose Left transfer matrix whose rows match diagonal.
-   * @param diagonal Local diagonal values in the same memory space as both matrices.
-   * @param prolongation Right transfer matrix whose rows match diagonal.
-   * @return Product restriction_transpose^T * diagonal * prolongation.
-   */
-  static ParSparseMat weightedRap( const ConstParSparseMatView& restriction_transpose,
-                                   const ConstParVectorView& diagonal, const ConstParSparseMatView& prolongation );
-
- protected:
-  /**
    * @brief Read the actual memory location stored in a HYPRE matrix.
    * @param mat Matrix to inspect.
    * @return HYPRE host, device, or undefined memory location.
@@ -194,6 +152,10 @@ class ConstParSparseMatView {
    * @param vector Vector in a matrix-vector operation.
    */
   void validateMatchingMemorySpace( const ConstParVectorView& vector ) const;
+  /// Distribution of the output entries of A*x.
+  detail::HyprePartition rows() const { return { mat_->GetComm(), mat_->GetGlobalNumRows(), mat_->GetRowStarts() }; }
+  /// Distribution of the input entries of A*x.
+  detail::HyprePartition columns() const { return { mat_->GetComm(), mat_->GetGlobalNumCols(), mat_->GetColStarts() }; }
 
   /**
    * @brief Form a weighted sum in the common operand memory space.
@@ -214,7 +176,6 @@ class ConstParSparseMatView {
    *
    * This function makes the result self-contained and assigns ownership according to the allocator that must release
    * each array:
-   * - Row and column partition arrays are copied.
    * - Diagonal and off-diagonal CSR arrays remain HYPRE-owned.
    * - The off-diagonal column map is made MFEM-owned, copying it with MFEM's host allocator when necessary.
    * - Optional HYPRE row-nonzero metadata is removed.
@@ -247,11 +208,7 @@ class ConstParSparseMatView {
   static auto invokeWithHypreMemorySpace( MemorySpace memory_space, Function&& function )
   {
     detail::HypreMemory::ScopedActivation scoped_memory( memory_space );
-    if constexpr ( std::is_same_v<decltype( function() ), void> ) {
-      function();
-    } else {
-      return function();
-    }
+    return function();
   }
 
   /**
@@ -295,40 +252,45 @@ class ConstParSparseMatView {
         memory_space, [&]() { return std::make_unique<mfem::HypreParMatrix>( std::forward<Args>( args )... ); } );
   }
 
-  /// Borrowed matrix used for all view operations.
+  /// Referenced matrix used for all view operations.
   const mfem::HypreParMatrix* mat_;
   /// Memory space containing the matrix's numerical data.
   MemorySpace memory_space_;
 
- private:
   /**
-   * @brief Build wrapper-owned objects with an already established memory space.
-   * @param mat Matrix to wrap, or null while an owning wrapper constructs its matrix.
+   * @brief Reference an object with an already established memory space.
+   * @param mat Matrix to reference.
    * @param memory_space Memory space selected by the owning wrapper.
    */
   ConstParSparseMatView( const mfem::HypreParMatrix* mat, MemorySpace memory_space );
 
+  friend class MatVecProduct;
   friend class ParSparseMatView;
   friend class ParSparseMat;
 };
 
 /** @brief Mutable, non-owning parallel sparse-matrix access. */
-class ParSparseMatView : public ConstParSparseMatView {
+class ParSparseMatView {
  public:
   /**
    * @brief Wrap a mutable MFEM parallel matrix using its current residency.
-   * @param matrix Matrix to borrow without moving its data.
+   * @param matrix Matrix to reference without moving its data.
    */
   explicit ParSparseMatView( mfem::HypreParMatrix& matrix );
+  /// Read-only access to the same entries.
+  operator ConstParSparseMatView() const { return asConst(); }
+  /// Return a read-only view without moving entries.
+  ConstParSparseMatView asConst() const { return ConstParSparseMatView( mat_, memory_space_ ); }
 
-  /** @return Mutable access to the borrowed MFEM matrix. */
-  mfem::HypreParMatrix& get() { return *const_cast<mfem::HypreParMatrix*>( mat_ ); }
-  /** @copydoc ConstParSparseMatView::get() */
-  const mfem::HypreParMatrix& get() const { return *mat_; }
-  /** @copydoc get() */
-  mfem::HypreParMatrix* operator->() { return const_cast<mfem::HypreParMatrix*>( mat_ ); }
-  /** @copydoc ConstParSparseMatView::get() */
-  const mfem::HypreParMatrix* operator->() const { return mat_; }
+  /// Scale the coefficients in place, preserving the sparsity pattern.
+  void scaleInPlace( RealT scalar );
+
+  /** @brief Keep the partition arrays valid after the original arrays are destroyed. */
+  void copyPartition()
+  {
+    get().CopyRowStarts();
+    get().CopyColStarts();
+  }
 
   /**
    * @brief Eliminate local matrix rows in place.
@@ -348,11 +310,47 @@ class ParSparseMatView : public ConstParSparseMatView {
    */
   ParSparseMat eliminateCols( const mfem::Array<int>& cols );
 
- private:
-  /** @brief Build an owning wrapper whose matrix residency is already known. */
-  ParSparseMatView( mfem::HypreParMatrix* mat, MemorySpace memory_space );
+  /// Identify the storage of an existing MFEM object.
+  static MemorySpace memorySpaceOf( const mfem::HypreParMatrix& object )
+  {
+    return ConstParSparseMatView::memorySpaceOf( object );
+  }
+  /** @copydoc ConstParSparseMatView::height */
+  int height() const { return asConst().height(); }
+  /** @copydoc ConstParSparseMatView::width */
+  int width() const { return asConst().width(); }
+  /** @copydoc ConstParSparseMatView::nonzeros */
+  HYPRE_BigInt nonzeros() const { return asConst().nonzeros(); }
+  /** @copydoc ConstParSparseMatView::domainVector */
+  ParVector domainVector() const { return asConst().domainVector(); }
+  /** @copydoc ConstParSparseMatView::rangeVector */
+  ParVector rangeVector() const { return asConst().rangeVector(); }
+  /** @copydoc ConstParSparseMatView::transpose */
+  ParSparseMat transpose() const;
+  /** @copydoc ConstParSparseMatView::copyToMfem */
+  std::unique_ptr<mfem::HypreParMatrix> copyToMfem() const { return asConst().copyToMfem(); }
+  /** @copydoc ConstParSparseMatView::memorySpace */
+  MemorySpace memorySpace() const { return memory_space_; }
+  /** @copydoc ConstParSparseMatView::cloneTo */
+  ParSparseMat cloneTo( MemorySpace memory_space ) const;
+  /** @copydoc ConstParSparseMatView::operator* */
+  ParSparseMat operator*( RealT scalar ) const;
 
+ private:
   friend class ParSparseMat;
+  friend struct DiagonalProduct;
+  /// Apply left and right factors together. A null factor represents the identity.
+  /// @param left Row factors or null for no row scaling.
+  /// @param right Column factors or null for no column scaling.
+  void scaleDiagonal( const ConstParVectorView* left, const ConstParVectorView* right );
+  friend class MatVecProduct;
+  mfem::HypreParMatrix& get() const { return *mat_; }
+  ParSparseMatView( mfem::HypreParMatrix* mat, MemorySpace space ) : mat_( mat ), memory_space_( space )
+  {
+    SLIC_ERROR_IF( !mat_, "Cannot view an empty or released ParSparseMat." );
+  }
+  mfem::HypreParMatrix* mat_;  ///< Referenced object, owned by the caller.
+  MemorySpace memory_space_;   ///< Location of its numerical data.
 };
 
 /**
@@ -362,14 +360,30 @@ class ParSparseMatView : public ConstParSparseMatView {
  * partition arrays are copied into host-owned storage so their lifetime is independent of the MFEM finite-element
  * space used to construct the matrix.
  */
-class ParSparseMat : public ParSparseMatView {
+class ParSparseMat {
  public:
+  /// Views reference the MFEM object until it is destroyed, released or replaced.
+  /// A moved-from or released owner supports assignment, destruction and repeated release.
+  ParSparseMatView view() & { return ParSparseMatView( owned_mat_.get(), memory_space_ ); }
+  ConstParSparseMatView view() const& { return ConstParSparseMatView( owned_mat_.get(), memory_space_ ); }
+  ConstParSparseMatView view() const&& = delete;
+  operator ParSparseMatView() & { return view(); }
+  operator ConstParSparseMatView() const& { return view(); }
+  operator ConstParSparseMatView() const&& = delete;
+
   /** @brief Destroy the owned matrix under its actual HYPRE memory location. */
-  ~ParSparseMat() override;
+  ~ParSparseMat();
+  /// Multiply all entries by the scalar without changing the sparsity pattern.
+  ParSparseMat& operator*=( RealT scalar )
+  {
+    view().scaleInPlace( scalar );
+    return *this;
+  }
 
   /**
    * @brief Take ownership of an MFEM matrix using its current residency.
-   * @param mat Matrix whose ownership is transferred.
+   * @param mat Matrix whose ownership is transferred. It must own its HYPRE matrix and numerical arrays.
+   * Use a view for externally managed storage.
    */
   explicit ParSparseMat( mfem::HypreParMatrix* mat );
 
@@ -436,13 +450,24 @@ class ParSparseMat : public ParSparseMatView {
   /** @brief Owning parallel matrices cannot be copy-assigned implicitly. */
   ParSparseMat& operator=( const ParSparseMat& ) = delete;
 
-  /** @return Owned MFEM matrix pointer after transferring responsibility to the caller. */
+  /**
+   * @brief Transfer the matrix to the caller in MFEM's active HYPRE memory space.
+   * @return Caller-owned pointer, or null if empty. Copies only when the memory space changes.
+   */
   mfem::HypreParMatrix* release();
+  /**
+   * @brief Transfer the matrix for use under an explicitly selected HYPRE memory policy.
+   * @param destination Memory space the caller will activate when using the matrix.
+   * @return Caller-owned pointer, or null if empty. Copies only when the memory space changes.
+   */
+  mfem::HypreParMatrix* release( MemorySpace destination );
   /**
    * @param other Matrix in the same memory space.
    * @return This matrix after addition.
    */
   ParSparseMat& operator+=( const ConstParSparseMatView& other );
+  /// Consume a temporary sparse matrix during addition.
+  ParSparseMat& operator+=( ParSparseMat&& other ) { return *this += other; }
   /**
    * @param other Matrix in the same memory space.
    * @return This matrix after subtraction.
@@ -453,6 +478,14 @@ class ParSparseMat : public ParSparseMatView {
    * @return This matrix after multiplication.
    */
   ParSparseMat& operator*=( const ConstParSparseMatView& other );
+  /// Accumulate @p other with its coefficient in the sparse addition.
+  ParSparseMat& operator+=( MatrixAction other );
+  /// Subtract @p other with its coefficient in the sparse addition.
+  ParSparseMat& operator-=( MatrixAction other );
+  /// Consume @p other before its storage expires.
+  ParSparseMat& operator-=( ParSparseMat&& other ) { return *this -= other; }
+  /// Multiply by @p other before its storage expires.
+  ParSparseMat& operator*=( ParSparseMat&& other ) { return *this *= other; }
 
   /**
    * @brief Build a distributed diagonal matrix from one value and selected local rows.
@@ -496,11 +529,54 @@ class ParSparseMat : public ParSparseMatView {
   static ParSparseMat diagonalMatrix( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size,
                                       HYPRE_BigInt* row_starts, const mfem::Vector& diagonal_values );
 
- private:
-  /** @brief Take ownership of an internally created matrix whose residency is already known. */
-  ParSparseMat( MemorySpace memory_space, mfem::HypreParMatrix* mat );
+  /// Identify the storage of an existing MFEM object.
+  static MemorySpace memorySpaceOf( const mfem::HypreParMatrix& object )
+  {
+    return ConstParSparseMatView::memorySpaceOf( object );
+  }
+  /** @copydoc ConstParSparseMatView::height */
+  int height() const { return view().height(); }
+  /** @copydoc ConstParSparseMatView::width */
+  int width() const { return view().width(); }
+  /** @copydoc ConstParSparseMatView::nonzeros */
+  HYPRE_BigInt nonzeros() const { return view().nonzeros(); }
+  /** @copydoc ConstParSparseMatView::domainVector */
+  ParVector domainVector() const { return view().domainVector(); }
+  /** @copydoc ConstParSparseMatView::rangeVector */
+  ParVector rangeVector() const { return view().rangeVector(); }
+  /** @copydoc ConstParSparseMatView::transpose */
+  ParSparseMat transpose() const { return view().transpose(); }
+  /** @copydoc ConstParSparseMatView::copyToMfem */
+  std::unique_ptr<mfem::HypreParMatrix> copyToMfem() const { return view().copyToMfem(); }
+  /** @copydoc ConstParSparseMatView::memorySpace */
+  MemorySpace memorySpace() const { return memory_space_; }
+  /** @copydoc ConstParSparseMatView::cloneTo */
+  ParSparseMat cloneTo( MemorySpace memory_space ) const { return view().cloneTo( memory_space ); }
+  /** @copydoc ConstParSparseMatView::operator* */
+  ParSparseMat operator*( RealT scalar ) const { return view().operator*( scalar ); }
+  /** @copydoc ParSparseMatView::copyPartition */
+  void copyPartition() { view().copyPartition(); }
+  /** @copydoc ParSparseMatView::eliminateRows */
+  void eliminateRows( const mfem::Array<int>& rows ) { view().eliminateRows( rows ); }
+  /** @copydoc ParSparseMatView::eliminateRowsCols */
+  ParSparseMat eliminateRowsCols( const mfem::Array<int>& rows_cols ) { return view().eliminateRowsCols( rows_cols ); }
+  /** @copydoc ParSparseMatView::eliminateCols */
+  ParSparseMat eliminateCols( const mfem::Array<int>& cols ) { return view().eliminateCols( cols ); }
+  /// Reuse coefficients for self-scaling and copy otherwise.
+  /// @param product Matrix with deferred diagonal scaling.
+  ParSparseMat& operator=( const DiagonalProduct& product );
+  /// Scale columns in place.
+  /// @param factors One factor per column.
+  ParSparseMat& operator*=( Diagonal factors );
+  /// Divide coefficients by a nonzero scalar.
+  /// @param divisor Nonzero scalar. Zero reports a SLIC error.
+  ParSparseMat& operator/=( RealT divisor );
 
-  /** @copydoc ParSparseMat(MemorySpace,mfem::HypreParMatrix*) */
+ private:
+  friend class MatVecProduct;
+  MemorySpace memory_space_;  ///< Location of the owned numerical data.
+
+  /** @brief Take ownership of an internally created matrix whose residency is already known. */
   ParSparseMat( MemorySpace memory_space, std::unique_ptr<mfem::HypreParMatrix> mat );
 
   friend class ConstParSparseMatView;
@@ -515,6 +591,359 @@ class ParSparseMat : public ParSparseMatView {
   /// Owning storage for the wrapped parallel matrix.
   std::unique_ptr<mfem::HypreParMatrix> owned_mat_;
 };
+
+inline ParSparseMat ParSparseMatView::transpose() const { return asConst().transpose(); }
+inline ParSparseMat ParSparseMatView::cloneTo( MemorySpace memory_space ) const
+{
+  return asConst().cloneTo( memory_space );
+}
+inline ParSparseMat ParSparseMatView::operator*( RealT scalar ) const { return asConst().operator*( scalar ); }
+
+ParSparseMat operator+( const ConstParSparseMatView& lhs, const ConstParSparseMatView& rhs );
+ParSparseMat operator-( const ConstParSparseMatView& lhs, const ConstParSparseMatView& rhs );
+ParSparseMat operator*( const ConstParSparseMatView& lhs, const ConstParSparseMatView& rhs );
+/// Subtract from a temporary before its entries are destroyed.
+inline ParSparseMat operator-( ParSparseMat&& lhs, ConstParSparseMatView rhs ) { return lhs - rhs; }
+/// Eager matrix products can consume intermediate matrices before their lifetime ends.
+ParSparseMat operator*( ParSparseMat&& lhs, ConstParSparseMatView rhs );
+ParSparseMat operator*( ConstParSparseMatView lhs, ParSparseMat&& rhs );
+ParSparseMat operator*( ParSparseMat&& lhs, ParSparseMat&& rhs );
+
+/**
+ * @brief A scaled matrix or transpose used without constructing a new sparse matrix.
+ * The referenced matrix must remain alive and unchanged in shape until evaluation.
+ */
+struct MatrixAction {
+  ConstParSparseMatView matrix;  ///< Original operator.
+  bool transposed;               ///< Apply the transpose when true.
+  RealT scale;                   ///< Factor applied during multiplication.
+
+  /// Combine sparse coefficients in a single addition.
+  /// @param rhs Right operand with compatible partitions.
+  ParSparseMat plus( MatrixAction rhs ) const;
+  /// Explicitly allocate the scaled or transposed matrix.
+  ParSparseMat eval() const;
+  /// Materialize when an owning matrix is requested.
+  operator ParSparseMat() const { return eval(); }
+};
+
+/// Apply a transpose without storing it. Use A.transpose() for an independent sparse matrix.
+inline MatrixAction transpose( ConstParSparseMatView matrix ) { return { matrix, true, 1.0 }; }
+/// Defer scaling until the operator is applied.
+inline MatrixAction operator*( RealT scale, ConstParSparseMatView matrix ) { return { matrix, false, scale }; }
+/// Combine scalar factors before multiplication.
+inline MatrixAction operator*( RealT scale, MatrixAction action )
+{
+  action.scale *= scale;
+  return action;
+}
+
+/// Sum all entries in each row without exchanging vector entries.
+/// @param matrix Distributed input matrix.
+inline ParVector rowSums( ConstParSparseMatView matrix ) { return matrix.reduceRows( false ); }
+/// Extract the diagonal for matching partitions. Missing entries give zero.
+/// @param matrix Distributed input matrix.
+inline ParVector diagonal( ConstParSparseMatView matrix ) { return matrix.reduceRows( true ); }
+/// Combine scaled sparse matrices.
+/// @param a Matrix operand.
+/// @param b Second matrix operand.
+inline ParSparseMat operator+( MatrixAction a, MatrixAction b ) { return a.plus( b ); }
+/// Subtract scaled sparse matrices.
+/// @param a Matrix operand.
+/// @param b Second matrix operand.
+inline ParSparseMat operator-( MatrixAction a, MatrixAction b ) { return a.plus( -1.0 * b ); }
+/// Combine a scaled matrix and an unscaled matrix with one sparse addition.
+/// @param a Matrix operand.
+/// @param b Second matrix operand.
+inline ParSparseMat operator+( MatrixAction a, ConstParSparseMatView b ) { return a.plus( { b, false, 1.0 } ); }
+/// Add a scaled matrix to an unscaled matrix.
+/// @param a Matrix operand.
+/// @param b Second matrix operand.
+inline ParSparseMat operator+( ConstParSparseMatView a, MatrixAction b ) { return b + a; }
+/// Subtract an unscaled matrix.
+/// @param a Matrix operand.
+/// @param b Second matrix operand.
+inline ParSparseMat operator-( MatrixAction a, ConstParSparseMatView b ) { return a.plus( { b, false, -1.0 } ); }
+/// Subtract a scaled matrix.
+/// @param a Matrix operand.
+/// @param b Second matrix operand.
+inline ParSparseMat operator-( ConstParSparseMatView a, MatrixAction b ) { return ( -1.0 * b ) + a; }
+/// Negate a sparse operator.
+/// @param a Matrix operand.
+inline ParSparseMat operator-( ConstParSparseMatView a ) { return a * ( -1.0 ); }
+/// Divide a sparse operator by a nonzero scalar.
+/// @param matrix Distributed input matrix.
+/// @param divisor Nonzero scalar. Zero reports a SLIC error.
+ParSparseMat operator/( ConstParSparseMatView matrix, RealT divisor );
+
+/// A diagonal operator referencing a distributed vector.
+struct Diagonal {
+  ConstParVectorView values;  ///< Factors in global row order.
+};
+/// Reference diagonal entries without allocating CSR storage.
+/// @param d Vector whose entries define the diagonal.
+inline Diagonal diag( ConstParVectorView d ) { return { d }; }
+/// Keep temporary entries in a named vector before referencing them in a diagonal operator.
+Diagonal diag( const ParVector&& ) = delete;
+/// Apply a diagonal operator pointwise.
+/// @param d Diagonal factors.
+/// @param x Input vector.
+inline ParVector operator*( Diagonal d, ConstParVectorView x ) { return d.values.multiply( x ); }
+
+/// Defer diagonal scaling so two factors can share a copy and self-assignment can reuse storage.
+struct DiagonalProduct {
+  MatrixAction action;                            ///< Matrix to scale.
+  std::optional<ConstParVectorView> left, right;  ///< Row and column factors.
+  /// Materialize a scaled copy.
+  ParSparseMat eval() const;
+  /// Evaluate on conversion to an owner.
+  operator ParSparseMat() const { return eval(); }
+  /// Scale the right operand first for a weighted triple product.
+  /// @param rhs Right operand with compatible partitions.
+  ParSparseMat operator*( ConstParSparseMatView rhs ) const;
+
+ private:
+  friend class ParSparseMat;
+  /// Apply both factors to @p result once the matrix has the requested orientation.
+  /// @param result Matrix to scale in place.
+  void scale( ParSparseMat& result ) const;
+};
+/// Scale rows.
+/// @param d Diagonal factors.
+/// @param a Matrix operand.
+inline DiagonalProduct operator*( Diagonal d, ConstParSparseMatView a ) { return { { a, false, 1.0 }, d.values, {} }; }
+/// Scale columns.
+/// @param a Matrix operand.
+/// @param d Diagonal factors.
+inline DiagonalProduct operator*( ConstParSparseMatView a, Diagonal d ) { return { { a, false, 1.0 }, {}, d.values }; }
+/// Defer a weighted transpose product.
+/// @param a Matrix operand.
+/// @param d Diagonal factors.
+inline DiagonalProduct operator*( MatrixAction a, Diagonal d ) { return { a, {}, d.values }; }
+/// Combine column scaling with row scaling.
+/// @param product Matrix with deferred diagonal scaling.
+/// @param d Diagonal factors.
+DiagonalProduct operator*( DiagonalProduct product, Diagonal d );
+
+/// Hold a left matrix action and middle matrix until a possible third operand is known.
+struct MatrixProduct {
+  MatrixAction lhs;              ///< Scaled or transposed first operand.
+  ConstParSparseMatView middle;  ///< Second operand.
+  /// Evaluate the two factors.
+  ParSparseMat eval() const;
+  /// Materialize on conversion to an owner.
+  operator ParSparseMat() const { return eval(); }
+  /// Evaluate a Galerkin product when the first factor is transposed.
+  /// @param rhs Right operand with compatible partitions.
+  ParSparseMat operator*( ConstParSparseMatView rhs ) const;
+};
+/// Defer evaluation of two factors to recognize a triple product.
+/// @param a Matrix operand.
+/// @param b Second matrix operand.
+inline MatrixProduct operator*( MatrixAction a, ConstParSparseMatView b ) { return { a, b }; }
+
+/**
+ * @brief Lazy scaled matrix-vector product. Operand values are read at evaluation time.
+ *
+ * Keep the matrix and vector alive until evaluation. Use eval() or initialize a ParVector to retain a snapshot.
+ * Evaluation is collective on the matrix communicator. Local MFEM inputs must follow the matrix partition.
+ */
+class MatVecProduct {
+ public:
+  /// Bind an input with a distributed partition.
+  /// @param action Matrix, orientation and coefficient.
+  /// @param input Distributed entries referenced until evaluation.
+  MatVecProduct( MatrixAction action, ConstParVectorView input );
+  /// Bind local entries in the matrix domain (range for a transpose).
+  /// @param action Matrix, orientation and coefficient.
+  /// @param input Local entries referenced until evaluation.
+  MatVecProduct( MatrixAction action, const mfem::Vector& input );
+  MatVecProduct( MatrixAction, const mfem::Vector&& ) = delete;
+  /// Validate the distributed input layout.
+  /// @param input Distributed entries referenced until evaluation.
+  /// @param action Matrix and orientation defining the expected partition.
+  MatVecProduct( MatrixAction action, const mfem::HypreParVector& input )
+      : MatVecProduct( action, ConstParVectorView( input ) )
+  {
+  }
+  MatVecProduct( MatrixAction, const mfem::HypreParVector&& ) = delete;
+  /// Compute an independent result.
+  ParVector eval() const;
+  /// Write into preallocated MFEM storage. Distinct MFEM vectors must not overlap.
+  void evalTo( mfem::Vector& output ) const;
+  /// Check the partition and memory space of @p output before writing its entries.
+  void evalTo( mfem::HypreParVector& output ) const;
+  /// Combine a scalar with the coefficient used by MFEM.
+  friend MatVecProduct operator*( RealT scale, MatVecProduct product )
+  {
+    product.action_.scale *= scale;
+    return product;
+  }
+
+ private:
+  friend class ParVector;
+  /// Return whether output has the matrix output partition and memory space.
+  bool compatible( ConstParVectorView output ) const;
+  /// Apply output = alpha * product + beta * output, protecting self-assignment.
+  void apply( mfem::Vector& output, RealT alpha, RealT beta ) const;
+  MatrixAction action_;        ///< Matrix, orientation and coefficient.
+  const mfem::Vector* input_;  ///< Entries referenced until evaluation.
+};
+
+/// Bind a matrix and a distributed vector for deferred multiplication.
+inline MatVecProduct operator*( ConstParSparseMatView matrix, ConstParVectorView input )
+{
+  return { { matrix, false, 1.0 }, input };
+}
+/// Bind a scaled or transposed matrix to a distributed vector.
+inline MatVecProduct operator*( MatrixAction action, ConstParVectorView input ) { return { action, input }; }
+/// Bind local MFEM entries to an operator.
+inline MatVecProduct operator*( ConstParSparseMatView matrix, const mfem::Vector& input )
+{
+  return { { matrix, false, 1.0 }, input };
+}
+/// Bind local MFEM entries to a scaled or transposed operator.
+inline MatVecProduct operator*( MatrixAction action, const mfem::Vector& input ) { return { action, input }; }
+MatVecProduct operator*( ConstParSparseMatView, const mfem::Vector&& ) = delete;
+MatVecProduct operator*( MatrixAction, const mfem::Vector&& ) = delete;
+
+/// Bind distributed @p input to @p matrix without losing the partition through a base conversion.
+inline MatVecProduct operator*( ConstParSparseMatView matrix, const mfem::HypreParVector& input )
+{
+  return matrix * ConstParVectorView( input );
+}
+/// Apply @p action with the distributed partition of @p input.
+inline MatVecProduct operator*( MatrixAction action, const mfem::HypreParVector& input ) { return { action, input }; }
+MatVecProduct operator*( ConstParSparseMatView, const mfem::HypreParVector&& ) = delete;
+MatVecProduct operator*( MatrixAction, const mfem::HypreParVector&& ) = delete;
+/// Fold the coefficient of @p input into @p matrix.
+inline MatVecProduct operator*( ConstParSparseMatView matrix, ScaledVector input )
+{
+  return ( input.scale * matrix ) * input.vector;
+}
+/// Fold the coefficient of @p input into @p action.
+inline MatVecProduct operator*( MatrixAction action, ScaledVector input )
+{
+  return ( input.scale * action ) * input.vector;
+}
+
+/// Evaluate a nested product before its intermediate vector expires.
+/// @param a Matrix operand.
+/// @param x Input vector.
+inline ParVector operator*( MatrixAction a, ParVector&& x ) { return ( a * x ).eval(); }
+/// Apply a matrix to a temporary vector immediately.
+/// @param a Matrix operand.
+/// @param x Input vector.
+inline ParVector operator*( ConstParSparseMatView a, ParVector&& x ) { return ( a * x ).eval(); }
+/// Apply the inner operator first without constructing a sparse matrix product.
+/// @param a Matrix operand.
+/// @param x Product to evaluate first.
+inline ParVector operator*( MatrixAction a, const MatVecProduct& x ) { return a * x.eval(); }
+/// Apply a matrix to a deferred product.
+/// @param a Matrix operand.
+/// @param x Product to evaluate first.
+inline ParVector operator*( ConstParSparseMatView a, const MatVecProduct& x ) { return a * x.eval(); }
+
+/// Deferred product plus a multiple of a vector, for direct accumulation into that vector.
+struct MatVecUpdate {
+  MatVecProduct product;  ///< Scaled matrix action.
+  ScaledVector addend;    ///< Vector and its coefficient.
+  /// Materialize an independent result.
+  ParVector eval() const;
+  /// Evaluate on conversion to an owner.
+  operator ParVector() const { return eval(); }
+};
+/// Defer a scaled update until the destination is known.
+/// @param p Matrix-vector product.
+/// @param v Vector and its coefficient.
+inline MatVecUpdate operator+( MatVecProduct p, ScaledVector v ) { return { p, v }; }
+/// Add the product to a scaled vector.
+/// @param v Vector and its coefficient.
+/// @param p Matrix-vector product.
+inline MatVecUpdate operator+( ScaledVector v, MatVecProduct p ) { return { p, v }; }
+/// Subtract a scaled vector.
+/// @param p Matrix-vector product.
+/// @param v Vector and its coefficient.
+inline MatVecUpdate operator-( MatVecProduct p, ScaledVector v ) { return { p, { -v.scale, v.vector } }; }
+/// Subtract a product.
+/// @param v Vector and its coefficient.
+/// @param p Matrix-vector product.
+inline MatVecUpdate operator-( ScaledVector v, MatVecProduct p ) { return { -1.0 * p, v }; }
+
+/// Evaluate two products into a single result vector.
+ParVector operator+( const MatVecProduct& lhs, const MatVecProduct& rhs );
+/// Subtract two products using one result vector.
+ParVector operator-( const MatVecProduct& lhs, const MatVecProduct& rhs );
+/// Accumulate the product into an independent copy of the addend.
+ParVector operator+( const MatVecProduct& lhs, ConstParVectorView rhs );
+/// Add a product to a vector.
+ParVector operator+( ConstParVectorView lhs, const MatVecProduct& rhs );
+/// Subtract a product from a vector.
+ParVector operator-( ConstParVectorView lhs, const MatVecProduct& rhs );
+/// Subtract a vector from a product.
+ParVector operator-( const MatVecProduct& lhs, ConstParVectorView rhs );
+
+// Operations on temporary owners finish before the owners expire.
+/// Add @p a and @p b.
+inline ParSparseMat operator+( ParSparseMat&& a, ConstParSparseMatView b ) { return a + b; }
+/// Add @p a and @p b.
+inline ParSparseMat operator+( ConstParSparseMatView a, ParSparseMat&& b ) { return a + b; }
+/// Add @p a and @p b.
+inline ParSparseMat operator+( ParSparseMat&& a, ParSparseMat&& b ) { return a + b; }
+/// Subtract @p b from @p a.
+inline ParSparseMat operator-( ConstParSparseMatView a, ParSparseMat&& b ) { return a - b; }
+/// Subtract @p b from @p a.
+inline ParSparseMat operator-( ParSparseMat&& a, ParSparseMat&& b ) { return a - b; }
+/// Scale @p a by @p factor in place.
+inline ParSparseMat operator*( RealT factor, ParSparseMat&& a )
+{
+  a *= factor;
+  return std::move( a );
+}
+/// Negate @p a in place.
+inline ParSparseMat operator-( ParSparseMat&& a ) { return -1.0 * std::move( a ); }
+/// Divide @p a by @p divisor in place.
+inline ParSparseMat operator/( ParSparseMat&& a, RealT divisor )
+{
+  a /= divisor;
+  return std::move( a );
+}
+/// Scale rows of @p a by @p d.
+inline ParSparseMat operator*( Diagonal d, ParSparseMat&& a )
+{
+  a = d * a;
+  return std::move( a );
+}
+/// Scale columns of @p a by @p d.
+inline ParSparseMat operator*( ParSparseMat&& a, Diagonal d )
+{
+  a *= d;
+  return std::move( a );
+}
+/// Apply @p d to rows of @p action.
+inline DiagonalProduct operator*( Diagonal d, MatrixAction action ) { return { action, d.values, {} }; }
+/// Sum rows of @p a.
+inline ParVector rowSums( ParSparseMat&& a ) { return rowSums( a ); }
+/// Extract the diagonal of @p a.
+inline ParVector diagonal( ParSparseMat&& a ) { return diagonal( a ); }
+/// Apply temporary @p a immediately to @p x.
+inline ParVector operator*( ParSparseMat&& a, ConstParVectorView x ) { return ( a * x ).eval(); }
+/// Apply temporary @p a immediately to temporary @p x.
+inline ParVector operator*( ParSparseMat&& a, ParVector&& x ) { return ( a * x ).eval(); }
+/// Add @p product directly into @p y.
+inline ParVector operator+( ParVector&& y, const MatVecProduct& product )
+{
+  y += product;
+  return std::move( y );
+}
+/// Accumulate @p product in @p y.
+inline ParVector operator+( const MatVecProduct& product, ParVector&& y ) { return std::move( y ) + product; }
+/// Subtract @p product from @p y.
+inline ParVector operator-( ParVector&& y, const MatVecProduct& product )
+{
+  y -= product;
+  return std::move( y );
+}
 
 #endif  // TRIBOL_USE_MPI
 

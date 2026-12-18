@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <vector>
 
 // MFEM includes
@@ -2106,12 +2107,13 @@ class JacobianAssembler {
  public:
   /**
    * @brief Construct a composition utility with explicit row/col transfer chains
+   * @pre Both operator arrays must remain valid for the lifetime of the assembler.
    * @param row_transfer_ops Operators mapping solver row true DOFs to surface DOFs.
    * @param col_transfer_ops Operators mapping solver column true DOFs to surface DOFs.
    * @param memory_space Common memory space for all operators and intermediate matrices.
    */
-  JacobianAssembler( std::vector<shared::ParSparseMatView> row_transfer_ops,
-                     std::vector<shared::ParSparseMatView> col_transfer_ops, shared::MemorySpace memory_space );
+  JacobianAssembler( std::span<const shared::ParSparseMat> row_transfer_ops,
+                     std::span<const shared::ParSparseMat> col_transfer_ops, shared::MemorySpace memory_space );
 
   /**
    * @brief Assemble the solver-visible Jacobian by composing the provided lor/submesh Jacobian
@@ -2122,9 +2124,9 @@ class JacobianAssembler {
 
  private:
   /// Transfer operators mapping solver row true DOFs into the Jacobian's row DOF space
-  std::vector<shared::ParSparseMatView> row_transfer_ops_;
+  std::span<const shared::ParSparseMat> row_transfer_ops_;
   /// Transfer operators mapping solver col true DOFs into the Jacobian's col DOF space
-  std::vector<shared::ParSparseMatView> col_transfer_ops_;
+  std::span<const shared::ParSparseMat> col_transfer_ops_;
   /// Common memory space required by the input matrix and every retained transfer operator.
   shared::MemorySpace memory_space_;
 };
@@ -2160,10 +2162,8 @@ struct MfemJacobianPath {
   /// Surface FE space that the intermediate redecomp-to-surface Jacobian is assembled on
   const mfem::ParFiniteElementSpace* surface_fes{ nullptr };
 
-  /// Owned assembled operators that appear in @ref ops
-  std::vector<std::unique_ptr<shared::ParSparseMat>> owned_ops;
-  /// Operator chain mapping final true dofs into surface dofs
-  std::vector<shared::ParSparseMatView> ops;
+  /// Owned operators mapping final true DOFs into surface DOFs in application order.
+  std::vector<shared::ParSparseMat> ops;
 };
 
 /**

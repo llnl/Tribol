@@ -12,6 +12,8 @@
 
 #include "mfem.hpp"
 #include <span>
+#include <optional>
+#include "shared/math/ParSparseMat.hpp"
 
 #include "shared/common/ExecModel.hpp"
 #include "tribol/common/Parameters.hpp"
@@ -57,7 +59,7 @@ namespace tribol {
  * Quadrature-point ENERGY_MORTAR uses parent-only Jacobian transfer. Nodal enforcement also creates a scalar submesh
  * space and transfer operators for nodal assembly. Setters that change formulation construction invalidate the current
  * formulation, and the next update() rebuilds it from the completed configuration. Nodal LM callers can prepare and
- * access the multiplier input before that first update().
+ * access the multiplier input through getMfemContactMultiplier() before that first update().
  */
 void registerMfemCouplingScheme( IndexT cs_id, int mesh_id_1, int mesh_id_2, const mfem::ParMesh& mesh,
                                  const mfem::ParGridFunction& current_coords, std::set<int> b_attributes_1,
@@ -299,28 +301,16 @@ void registerMfemReferenceCoords( IndexT cs_id, const mfem::ParGridFunction& ref
 void getMfemResponse( IndexT cs_id, mfem::Vector& r );
 
 /**
- * @brief Return the assembled contact residual on parent true DOFs
+ * @brief View the assembled contact residual on parent true DOFs.
  *
- * @note Values on shared DOFs are already consistent across ranks. For the Common Plane formulation, the negative of
- * this residual is the physical force returned by the legacy getMfemResponse() path.
- * @note The returned deep copy uses the formulation result's native HYPRE policy.
- *
- * @pre Coupling scheme cs_id must be registered using registerMfemCouplingScheme()
- * @pre Redecomp mesh must be created and up to date by calling updateMfemParallelDecomposition()
- * @pre Tribol data must be up to date for current geometry by calling update()
- *
- * @param [in] cs_id The ID of the coupling scheme with the MFEM mesh
- * @return mfem::HypreParVector True-dof contact residual vector (returned by value) on the parent mesh
+ * For Common Plane, the negative residual is the physical force returned by the legacy getMfemResponse() path.
+ * The view expires on the next update(), formulation replacement or scheme destruction. Use cloneTo() to retain
+ * an independent result in a selected memory space or copyToMfem() to obtain an independent MFEM vector.
+ * @param cs_id Registered coupling scheme with a contact formulation.
+ * @return Read-only residual view. Reports a SLIC error if no residual is available.
+ * @throws std::logic_error If the request is invalid and the SLIC error handler returns.
  */
-mfem::HypreParVector getMfemContactResidual( IndexT cs_id );
-
-/**
- * @brief Return an independent contact residual copy in a requested HYPRE policy.
- * @param cs_id Coupling scheme id with a registered MFEM mesh.
- * @param destination_memory_space Memory space for the returned vector's numerical data.
- * @return Caller-owned true-dof contact residual.
- */
-mfem::HypreParVector getMfemContactResidual( IndexT cs_id, shared::MemorySpace destination_memory_space );
+shared::ConstParVectorView getMfemContactResidual( IndexT cs_id );
 
 /**
  * @brief Get assembled contact contributions for the Jacobian matrix
@@ -354,76 +344,37 @@ mfem::HypreParVector getMfemContactResidual( IndexT cs_id, shared::MemorySpace d
 std::unique_ptr<mfem::BlockOperator> getMfemBlockJacobian( IndexT cs_id );
 
 /**
- * @brief Get the derivative of the residual with respect to displacement
- *
- * Returns a deep copy of the latest result; the coupling scheme keeps its copy, so repeated calls and calls to the
- * other Jacobian getters return the same values. The copy uses the result's native HYPRE policy. Returns null if it
- * was not calculated.
- *
- * @param cs_id Coupling scheme id with a registered MFEM mesh
- * @return Unique pointer to MFEM HypreParMatrix
+ * @brief View the residual derivative with respect to coordinates.
+ * @param cs_id Registered coupling scheme with a contact formulation.
+ * @return Read-only view, or an empty optional if this output was not calculated. The view expires on the next
+ * update(), formulation replacement or scheme destruction. Use cloneTo() or copyToMfem() to retain a copy.
  */
-std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id );
+std::optional<shared::ConstParSparseMatView> getMfemDfDx( IndexT cs_id );
 
 /**
- * @brief Return an independent residual-displacement Jacobian copy in a requested HYPRE policy.
- * @param cs_id Coupling scheme id with a registered MFEM mesh.
- * @param destination_memory_space Memory space for the returned matrix's numerical data.
- * @return Caller-owned matrix, or null when the result was not calculated.
+ * @brief View the residual derivative with respect to multipliers.
+ * @param cs_id Registered coupling scheme with a contact formulation.
+ * @return Read-only view, or an empty optional if this output was not calculated. The view expires on the next
+ * update(), formulation replacement or scheme destruction. Use cloneTo() or copyToMfem() to retain a copy.
  */
-std::unique_ptr<mfem::HypreParMatrix> getMfemDfDx( IndexT cs_id, shared::MemorySpace destination_memory_space );
+std::optional<shared::ConstParSparseMatView> getMfemDfDp( IndexT cs_id );
 
 /**
- * @brief Get the derivative of the residual with respect to pressure
- *
- * Returns a deep copy of the latest result; the coupling scheme keeps its copy, so repeated calls and calls to the
- * other Jacobian getters return the same values. The copy uses the result's native HYPRE policy. Returns null if it
- * was not calculated.
- *
- * @param cs_id Coupling scheme id with a registered MFEM mesh
- * @return Unique pointer to MFEM HypreParMatrix
+ * @brief View the weighted-gap coordinate Jacobian.
+ * Penalty enforcement zeros opening rows and leaves the gap unnormalized.
+ * @param cs_id Registered coupling scheme with a contact formulation.
+ * @return Read-only view, or an empty optional if this output was not calculated. The view expires on the next
+ * update(), formulation replacement or scheme destruction. Use cloneTo() or copyToMfem() to retain a copy.
  */
-std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id );
+std::optional<shared::ConstParSparseMatView> getMfemWeightedGapJacobian( IndexT cs_id );
 
 /**
- * @brief Return an independent residual-pressure Jacobian copy in a requested HYPRE policy.
- * @param cs_id Coupling scheme id with a registered MFEM mesh.
- * @param destination_memory_space Memory space for the returned matrix's numerical data.
- * @return Caller-owned matrix, or null when the result was not calculated.
+ * @brief View the penalty pressure derivative with respect to coordinates.
+ * @param cs_id Registered coupling scheme with a contact formulation.
+ * @return Read-only view, or an empty optional if this output was not calculated. The view expires on the next
+ * update(), formulation replacement or scheme destruction. Use cloneTo() or copyToMfem() to retain a copy.
  */
-std::unique_ptr<mfem::HypreParMatrix> getMfemDfDp( IndexT cs_id, shared::MemorySpace destination_memory_space );
-
-/**
- * @brief Get the weighted-gap coordinate Jacobian
- *
- * Penalty enforcement zeros opening rows; this is not the derivative of the normalized gap output. Returns a deep copy
- * of the latest result; the coupling scheme keeps its copy, so repeated calls and calls to the other Jacobian getters
- * return the same values. The copy uses the result's native HYPRE policy. Returns null if it was not calculated.
- *
- * @param cs_id Coupling scheme id with a registered MFEM mesh
- * @return Unique pointer to MFEM HypreParMatrix
- */
-std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id );
-
-/**
- * @brief Return an independent weighted-gap Jacobian copy in a requested HYPRE policy.
- * @param cs_id Coupling scheme id with a registered MFEM mesh.
- * @param destination_memory_space Memory space for the returned matrix's numerical data.
- * @return Caller-owned matrix, or null when the result was not calculated.
- */
-std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id,
-                                                                  shared::MemorySpace destination_memory_space );
-
-/**
- * @brief Return the derivative of nodal penalty pressure with respect to current parent-mesh coordinates.
- *
- * Open and zero-area pressure rows are zero. Returns null when the formulation did not compute nodal penalty pressure.
- * The returned matrix is an independent copy; the coupling scheme retains its result.
- *
- * @param cs_id Coupling scheme id with a registered MFEM mesh.
- * @return Caller-owned pressure-coordinate Jacobian, or null if unavailable.
- */
-std::unique_ptr<mfem::HypreParMatrix> getMfemContactPressureJacobian( IndexT cs_id );
+std::optional<shared::ConstParSparseMatView> getMfemContactPressureJacobian( IndexT cs_id );
 
 /**
  * @brief Returns a legacy-method gap vector to a given mfem::Vector
@@ -443,29 +394,13 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemContactPressureJacobian( IndexT cs_
 void getMfemGap( IndexT cs_id, mfem::Vector& g );
 
 /**
- * @brief Returns the true-dof contact gap vector
- *
- * @note Values on shared DOFs are already consistent across ranks. Nodal Energy Mortar returns normalized gaps for
- * penalty enforcement and weighted gaps for LM enforcement. Quadrature-point methods have no nodal gap output.
- * @note Reports a SLIC error if the latest calculation did not provide nodal gaps.
- * @note The returned deep copy uses the formulation result's native HYPRE policy.
- *
- * @pre Coupling scheme cs_id must be registered using registerMfemCouplingScheme()
- * @pre Redecomp mesh must be created and up to date by calling updateMfemParallelDecomposition()
- * @pre Tribol data must be up to date for current geometry by calling update()
- *
- * @param [in] cs_id The ID of the coupling scheme with the MFEM mesh
- * @return mfem::HypreParVector True-dof contact gap vector (returned by value) on the parent-linked boundary submesh
+ * @brief View the nodal contact gap on dual true DOFs.
+ * Energy Mortar returns normalized penalty gaps or weighted Lagrange multiplier gaps.
+ * @param cs_id Registered coupling scheme with a contact formulation.
+ * @return Read-only view, or an empty optional if this output was not calculated. The view expires on the next
+ * update(), formulation replacement or scheme destruction. Use cloneTo() or copyToMfem() to retain a copy.
  */
-mfem::HypreParVector getMfemContactGap( IndexT cs_id );
-
-/**
- * @brief Return an independent contact-gap copy in a requested HYPRE policy.
- * @param cs_id Coupling scheme id with a registered MFEM mesh.
- * @param destination_memory_space Memory space for the returned vector's numerical data.
- * @return Caller-owned true-dof contact gap.
- */
-mfem::HypreParVector getMfemContactGap( IndexT cs_id, shared::MemorySpace destination_memory_space );
+std::optional<shared::ConstParVectorView> getMfemContactGap( IndexT cs_id );
 
 /**
  * @brief Returns reference to nodal pressure vector on the submesh surface
@@ -480,28 +415,22 @@ mfem::HypreParVector getMfemContactGap( IndexT cs_id, shared::MemorySpace destin
 mfem::ParGridFunction& getMfemPressure( IndexT cs_id );
 
 /**
- * @brief Returns a reference to the true-dof contact pressure vector
- *
- * For nodal penalty enforcement, returns the pressure in the latest coupling-scheme result. For LM enforcement, the
- * first access prepares and returns the caller-supplied multiplier input for the next update(). Formulations retain
- * neither this input nor computed pressure. Quadrature-point methods have no nodal pressure.
- *
- * @note Reports a SLIC error if no nodal pressure output or multiplier input is available.
- *
- * @pre Coupling scheme cs_id must be registered using registerMfemCouplingScheme()
- *
- * @param [in] cs_id The ID of the coupling scheme with the MFEM mesh
- * @return mfem::HypreParVector& Reference to the true-dof pressure vector defined on the parent-linked boundary submesh
+ * @brief View the calculated penalty pressure or the multiplier values used in the latest assembly.
+ * Changes to the multiplier input take effect on the next update().
+ * @param cs_id Registered coupling scheme with a contact formulation.
+ * @return Read-only view, or an empty optional if this output was not calculated. The view expires on the next
+ * update(), formulation replacement or scheme destruction. Use cloneTo() or copyToMfem() to retain a copy.
  */
-mfem::HypreParVector& getMfemContactPressure( IndexT cs_id );
+std::optional<shared::ConstParVectorView> getMfemContactPressure( IndexT cs_id );
 
 /**
- * @brief Return an independent contact-pressure copy in a requested HYPRE policy.
- * @param cs_id Coupling scheme id with a registered MFEM mesh.
- * @param destination_memory_space Memory space for the returned vector's numerical data.
- * @return Caller-owned true-dof contact pressure or multiplier input.
+ * @brief Set or inspect the true-DOF multiplier input for the next nodal Energy Mortar update().
+ * @param cs_id Registered nodal Lagrange multiplier scheme. Other schemes report a SLIC error.
+ * @throws std::logic_error If the request is invalid and the SLIC error handler returns.
+ * @return Mutable view of the input, initialized to zero on first allocation. The view expires when the multiplier
+ * space is replaced or the scheme is destroyed. Use fill() for a constant or copyFrom() for local true-DOF values.
  */
-mfem::HypreParVector getMfemContactPressure( IndexT cs_id, shared::MemorySpace destination_memory_space );
+shared::ParVectorView getMfemContactMultiplier( IndexT cs_id );
 
 /**
  * @brief Updates mesh parallel decomposition and related grid functions/Jacobian when coordinates are updated

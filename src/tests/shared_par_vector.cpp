@@ -3,9 +3,14 @@
 //
 // SPDX-License-Identifier: (MIT)
 
+/** @file
+ * @brief Check view lifetimes, distributed reductions, algebra, memory placement and ownership of MFEM copies.
+ */
 #include "shared/config.hpp"
 
 #include <gtest/gtest.h>
+#include <cmath>
+#include <type_traits>
 
 #ifdef TRIBOL_USE_MPI
 #include <mpi.h>
@@ -15,6 +20,7 @@
 
 #include "shared/math/ParVector.hpp"
 #include "ScopedHypreSettings.hpp"
+#include "SlicErrorTest.hpp"
 
 namespace {
 
@@ -44,7 +50,7 @@ std::string MemorySpaceName( const testing::TestParamInfo<shared::MemorySpace>& 
 namespace {
 void setDeviceValues( shared::ParVector& vector )
 {
-  auto* values = vector.get().Write( true );
+  auto values = vector.write();
   mfem::forall( vector.size(), [=] MFEM_HOST_DEVICE( int index ) { values[index] = index + 1.0; } );
 }
 }  // namespace
@@ -72,12 +78,9 @@ class ParVectorTest : public ::testing::Test {
       row_starts[i + 1] = row_starts[i] + local_sizes[i];
     }
     if ( HYPRE_AssumedPartitionCheck() ) {
-      // if this is true, row starts should be {starting on-rank dof, last on-rank dof + 1, total dofs}
-      auto total_dofs = row_starts[num_procs];
-      row_starts.SetSize( 3 );
       row_starts[0] = row_starts[rank];
       row_starts[1] = row_starts[rank + 1];
-      row_starts[2] = total_dofs;
+      row_starts.SetSize( 2 );
     }
 
     return row_starts;
@@ -85,6 +88,31 @@ class ParVectorTest : public ::testing::Test {
 };
 
 class ParVectorMemorySpaceTest : public ParVectorTest, public ::testing::WithParamInterface<shared::MemorySpace> {};
+
+// MFEM must be able to use the released vector under the caller's policy. Matching locations preserve the object.
+TEST_P( ParVectorMemorySpaceTest, ReleaseUsesCallerMemorySpace )
+{
+  constexpr HYPRE_BigInt global_size = 10;
+  auto row_starts = GetRowStarts( MPI_COMM_WORLD, global_size );
+  const auto source = GetParam();
+  for ( const auto destination : SupportedMemorySpaces() ) {
+    test_utils::ScopedHypreSettings policy( destination );
+    shared::ParVector vector( source, MPI_COMM_WORLD, global_size, row_starts.GetData() );
+    vector.fill( 3.0 );
+    std::unique_ptr<mfem::HypreParVector> released( vector.release() );
+    ASSERT_NE( released, nullptr );
+    EXPECT_EQ( vector.release(), nullptr );
+    EXPECT_SLIC_ERROR( vector.view() );
+    EXPECT_EQ( shared::ParVector::memorySpaceOf( *released ), destination );
+    EXPECT_EQ( shared::activeHypreMemorySpace(), destination );
+    mfem::HypreParVector copy( *released );
+    EXPECT_EQ( copy.Max(), 3.0 );
+    auto* original = released.get();
+    shared::ParVector wrapped( std::move( released ) );
+    released.reset( wrapped.release() );
+    EXPECT_EQ( released.get(), original );
+  }
+}
 
 // Test Construction
 TEST_P( ParVectorMemorySpaceTest, Construction )
@@ -128,8 +156,7 @@ TEST_F( ParVectorTest, DeviceConstructionCopyAndClonePreserveMemorySpace )
 
   shared::ParVector device_vector( DeviceMemorySpace(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   EXPECT_EQ( device_vector.memorySpace(), DeviceMemorySpace() );
-  EXPECT_EQ( shared::ParVectorView::memorySpaceOf( device_vector.get() ), DeviceMemorySpace() );
-  shared::ParVectorView device_view( device_vector.get() );
+  shared::ParVectorView device_view( device_vector );
   EXPECT_EQ( device_view.memorySpace(), DeviceMemorySpace() );
 
   // Constructing a device vector must not leave later HYPRE allocations on the device.
@@ -143,23 +170,21 @@ TEST_F( ParVectorTest, DeviceConstructionCopyAndClonePreserveMemorySpace )
   setDeviceValues( device_vector );
   shared::ParVector copied_vector( device_vector );
   EXPECT_EQ( copied_vector.memorySpace(), DeviceMemorySpace() );
-  EXPECT_EQ( copied_vector.max(), device_vector.size() );
+  EXPECT_EQ( copied_vector.localMax(), device_vector.size() );
 
   shared::ParVector assigned_vector( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   assigned_vector = device_vector;
   EXPECT_EQ( assigned_vector.memorySpace(), DeviceMemorySpace() );
-  EXPECT_EQ( assigned_vector.max(), device_vector.size() );
+  EXPECT_EQ( assigned_vector.localMax(), device_vector.size() );
 
   auto host_clone = device_vector.cloneTo( HostMemorySpace() );
   EXPECT_EQ( host_clone.memorySpace(), HostMemorySpace() );
-  EXPECT_EQ( shared::ParVectorView::memorySpaceOf( device_vector.get() ), DeviceMemorySpace() );
-  EXPECT_EQ( shared::ParVectorView::memorySpaceOf( host_clone.get() ), HostMemorySpace() );
-  EXPECT_EQ( host_clone.max(), device_vector.size() );
-  const mfem::HypreParVector& const_device_vector = device_vector.get();
+  EXPECT_EQ( host_clone.localMax(), device_vector.size() );
+  const shared::ConstParVectorView& const_device_vector = device_vector;
   shared::ConstParVectorView const_device_view( const_device_vector );
   EXPECT_NEAR( const_device_view.dot( const_device_view ), host_clone.dot( host_clone ), 1e-12 );
   host_clone.fill( -2.0 );
-  EXPECT_EQ( device_vector.max(), device_vector.size() );
+  EXPECT_EQ( device_vector.localMax(), device_vector.size() );
 
   // Device-preserving copies also allocate through HYPRE and must restore the caller's allocation location.
   HYPRE_GetMemoryLocation( &restored_hypre_location );
@@ -172,8 +197,10 @@ TEST_F( ParVectorTest, DeviceConstructionCopyAndClonePreserveMemorySpace )
 
 TEST( MemorySpaceTest, ExecutionModesSelectConcreteMemory )
 {
+  EXPECT_EQ( shared::hypreExecutionMode( shared::ExecutionMode::Sequential ), shared::ExecutionMode::Sequential );
   EXPECT_EQ( shared::memorySpaceForExecution( shared::ExecutionMode::Sequential ), shared::MemorySpace::Host );
 #ifdef TRIBOL_USE_OPENMP
+  EXPECT_EQ( shared::hypreExecutionMode( shared::ExecutionMode::OpenMP ), shared::ExecutionMode::OpenMP );
   EXPECT_EQ( shared::memorySpaceForExecution( shared::ExecutionMode::OpenMP ), shared::MemorySpace::Host );
 #endif
 #ifdef TRIBOL_USE_CUDA
@@ -185,11 +212,117 @@ TEST( MemorySpaceTest, ExecutionModesSelectConcreteMemory )
 #endif
 #if defined( TRIBOL_USE_CUDA ) || defined( TRIBOL_USE_HIP )
 #if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+  EXPECT_EQ( shared::hypreExecutionMode( device_execution_mode ), device_execution_mode );
   EXPECT_EQ( shared::hypreMemorySpaceForExecution( device_execution_mode ), shared::MemorySpace::Device );
 #else
+  EXPECT_EQ( shared::hypreExecutionMode( device_execution_mode ), shared::ExecutionMode::Sequential );
   EXPECT_EQ( shared::hypreMemorySpaceForExecution( device_execution_mode ), shared::MemorySpace::Host );
 #endif
 #endif
+}
+
+// An uneven partition on two ranks checks that each view covers only local entries and updates the same storage.
+TEST_P( ParVectorMemorySpaceTest, LocalEntryViews )
+{
+  constexpr HYPRE_BigInt global_size = 5;
+  auto starts = GetRowStarts( MPI_COMM_WORLD, global_size );
+  shared::ParVector vector( GetParam(), MPI_COMM_WORLD, global_size, starts.GetData() );
+  const bool use_device = GetParam() != HostMemorySpace();
+  auto entries = vector.write();
+  ASSERT_EQ( entries.size(), vector.size() );
+  mfem::forall_switch( use_device, vector.size(), [=] MFEM_HOST_DEVICE( int i ) { entries[i] = i + 1.0; } );
+
+  auto updates = vector.readWrite();
+  ASSERT_EQ( updates.size(), vector.size() );
+  mfem::forall_switch( use_device, vector.size(), [=] MFEM_HOST_DEVICE( int i ) { updates[i] *= 2.0; } );
+
+  static_assert( std::is_same_v<decltype( vector.read() ), shared::Array1DView<const shared::RealT>> );
+  EXPECT_EQ( vector.read().size(), vector.size() );
+  const auto host = vector.cloneTo( HostMemorySpace() );
+  const auto values = host.read();
+  for ( int i = 0; i < vector.size(); ++i ) {
+    EXPECT_EQ( values[i], 2.0 * ( i + 1.0 ) );
+  }
+}
+
+// Five equal entries split across ranks distinguish the local norm from the global norm and sum.
+TEST_P( ParVectorMemorySpaceTest, Reductions )
+{
+  constexpr HYPRE_BigInt global_size = 5;
+  auto starts = GetRowStarts( MPI_COMM_WORLD, global_size );
+  shared::ParVector vector( GetParam(), MPI_COMM_WORLD, global_size, starts.GetData() );
+  vector.fill( -2.0 );
+  EXPECT_NEAR( vector.localNormL2(), std::sqrt( 4.0 * vector.size() ), 1.0e-12 );
+  EXPECT_NEAR( vector.normL2(), std::sqrt( 4.0 * global_size ), 1.0e-12 );
+  EXPECT_EQ( vector.sum(), -10.0 );
+}
+
+// Only standalone views may be rebound. Rebinding one must leave both owners attached to their original entries.
+TEST_P( ParVectorMemorySpaceTest, ViewRebindingAndCloneOwnership )
+{
+  static_assert( !std::is_base_of_v<shared::ParVectorView, shared::ParVector> );
+  static_assert( !std::is_convertible_v<const shared::ParVector&, shared::ParVectorView> );
+  static_assert( !std::is_convertible_v<shared::ParVector&&, shared::ConstParVectorView> );
+  static_assert( std::is_trivially_copyable_v<shared::ConstParVectorView> );
+  auto starts = GetRowStarts( MPI_COMM_WORLD, 5 );
+  shared::ParVector a( GetParam(), MPI_COMM_WORLD, 5, starts.GetData() );
+  a.fill( 1.0 );
+  auto b = a.cloneTo( GetParam() );
+  auto view = a.view();
+  view = b.view();
+  view.fill( 2.0 );
+  EXPECT_EQ( a.sum(), 5.0 );
+  EXPECT_EQ( b.sum(), 10.0 );
+  test_utils::ScopedHypreSettings policy( GetParam() );
+  auto copy = b.copyToMfem();
+  std::unique_ptr<mfem::HypreParVector> released( b.release() );
+  EXPECT_EQ( copy.GetOwnership(), 1 );
+  EXPECT_EQ( released->GetOwnership(), 1 );
+  EXPECT_EQ( shared::ConstParVectorView( copy ).sum(), 10.0 );
+}
+
+// Every rank owns one distinct value. Global extrema must agree even on ranks without the extremal entry.
+TEST_P( ParVectorMemorySpaceTest, DistributedExtrema )
+{
+  int rank, ranks;
+  MPI_Comm_rank( MPI_COMM_WORLD, &rank );
+  MPI_Comm_size( MPI_COMM_WORLD, &ranks );
+  auto starts = GetRowStarts( MPI_COMM_WORLD, ranks );
+  shared::ParVector x( GetParam(), MPI_COMM_WORLD, ranks, starts.GetData() );
+  x.fill( rank + 1.0 );
+  EXPECT_EQ( x.localMin(), rank + 1.0 );
+  EXPECT_EQ( x.localMax(), rank + 1.0 );
+  EXPECT_EQ( x.min(), 1.0 );
+  EXPECT_EQ( x.max(), ranks );
+}
+
+// Adoption preserves the most recent values and selects the backend for the actual HYPRE allocation.
+TEST_F( ParVectorTest, AdoptHostVector )
+{
+  auto starts = GetRowStarts( MPI_COMM_WORLD, 5 );
+#if defined( HYPRE_USING_HOST_MEMORY )
+  test_utils::ScopedHypreSettings policy( HYPRE_MEMORY_DEVICE, HYPRE_EXEC_HOST );
+#else
+  test_utils::ScopedHypreSettings policy( HostMemorySpace() );
+#endif
+  auto input = std::make_unique<mfem::HypreParVector>( MPI_COMM_WORLD, 5, starts.GetData() );
+  input->UseDevice( true );
+  *input = 3.0;
+  shared::ParVector v( std::move( input ) );
+  EXPECT_FALSE( v.localValues().UseDevice() );
+  EXPECT_EQ( v.memorySpace(), HostMemorySpace() );
+  EXPECT_EQ( v.sum(), 15.0 );
+}
+
+// An MFEM object can own the HYPRE handle while the local data belongs to a separate array.
+TEST_F( ParVectorTest, RejectExternalEntries )
+{
+  auto starts = GetRowStarts( MPI_COMM_WORLD, 5 );
+  test_utils::ScopedHypreSettings policy( HostMemorySpace() );
+  mfem::Vector storage( 5 );
+  auto external =
+      std::make_unique<mfem::HypreParVector>( MPI_COMM_WORLD, 5, storage.GetData(), starts.GetData(), false );
+  EXPECT_SLIC_ERROR( shared::ParVector( std::move( external ) ) );
 }
 
 // Test View
@@ -207,8 +340,8 @@ TEST_P( ParVectorMemorySpaceTest, View )
   v.fill( 1.0 );
 
   // Construct View
-  shared::ParVectorView view( v.get() );
-  const mfem::HypreParVector& const_vector = v.get();
+  shared::ParVectorView view( v );
+  const shared::ConstParVectorView& const_vector = v;
   shared::ConstParVectorView const_view( const_vector );
 
   EXPECT_EQ( view.size(), v.size() );
@@ -238,9 +371,8 @@ TEST_P( ParVectorMemorySpaceTest, Accessors )
   v.fill( 0.0 );
   auto v_host = v.cloneTo( HostMemorySpace() );
   if ( v_host.size() > 0 ) {
-    v_host[0] = 5.0;
-    EXPECT_NEAR( v_host[0], 5.0, 1e-12 );
-    EXPECT_NEAR( ( *v_host.operator->() )[0], 5.0, 1e-12 );
+    v_host.readWrite()[0] = 5.0;
+    EXPECT_NEAR( v_host.read()[0], 5.0, 1e-12 );
   }
 
   v.fill( 3.0 );
@@ -389,22 +521,21 @@ TEST_P( ParVectorMemorySpaceTest, MoveAndRelease )
   // Move constructor
   shared::ParVector v2( std::move( v1 ) );
   EXPECT_NEAR( v2.max(), 7.0, 1e-12 );
-  EXPECT_EQ( v1.operator->(), nullptr );
+  EXPECT_EQ( v1.release(), nullptr );
 
   // Move assignment
   shared::ParVector v3( memory_space, MPI_COMM_WORLD, 10, row_starts.GetData() );
   v3 = std::move( v2 );
   EXPECT_NEAR( v3.max(), 7.0, 1e-12 );
-  EXPECT_EQ( v2.operator->(), nullptr );
+  EXPECT_EQ( v2.release(), nullptr );
 
   // Release
+  test_utils::ScopedHypreSettings memory( memory_space );
   mfem::HypreParVector* raw = v3.release();
-  EXPECT_NE( raw, nullptr );
-  {
-    test_utils::ScopedHypreSettings memory( memory_space );
-    EXPECT_NEAR( raw->Max(), 7.0, 1e-12 );
-    delete raw;
-  }
+  ASSERT_NE( raw, nullptr );
+  EXPECT_EQ( v3.release(), nullptr );
+  EXPECT_NEAR( raw->Max(), 7.0, 1e-12 );
+  delete raw;
 }
 
 // Test Fill
@@ -427,6 +558,28 @@ TEST_P( ParVectorMemorySpaceTest, Fill )
   v.fill( 2.5 );
   EXPECT_NEAR( v.max(), 2.5, 1e-12 );
   EXPECT_NEAR( v.min(), 2.5, 1e-12 );
+}
+
+// Copying local true-DOF values preserves the partition and rejects a different local size without changing entries.
+TEST_P( ParVectorMemorySpaceTest, CopyLocalEntries )
+{
+  constexpr HYPRE_BigInt global_size = 10;
+  auto row_starts = GetRowStarts( MPI_COMM_WORLD, global_size );
+  shared::ParVector vector( GetParam(), MPI_COMM_WORLD, global_size, row_starts.GetData() );
+  mfem::Vector entries( vector.size() );
+  for ( int i = 0; i < entries.Size(); ++i ) {
+    entries[i] = i + 1.0;
+  }
+  vector.copyFrom( entries );
+  entries = 0.0;
+  mfem::Vector wrong_size( vector.size() + 1 );
+  EXPECT_SLIC_ERROR( vector.copyFrom( wrong_size ) );
+  EXPECT_EQ( vector.memorySpace(), GetParam() );
+  auto host = vector.cloneTo( HostMemorySpace() );
+  ASSERT_EQ( host.size(), entries.Size() );
+  for ( int i = 0; i < entries.Size(); ++i ) {
+    EXPECT_EQ( host.read()[i], i + 1.0 );
+  }
 }
 
 // Test Copy

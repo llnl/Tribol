@@ -155,11 +155,13 @@ class MfemVectorAssembler {
 
   /**
    * @brief Transfer accumulated entries to final true DOFs in the selected execution space.
-   * @param execution_mode Host or device location used for the parent-local and true-DOF vectors.
+   * @param execution_mode Execution mode for the local vector. HYPRE determines supported true-DOF memory.
+   * @param path Optional Jacobian path for the same FE space. Reuse its prolongation when memory spaces match.
    * @return Owned vector; no contributions produce an allocated zero vector. Results remain valid after this
    * assembler is destroyed while the associated FE spaces and communicator remain alive.
    */
-  shared::ParVector assemble( ExecutionMode execution_mode = ExecutionMode::Sequential ) const;
+  shared::ParVector assemble( ExecutionMode execution_mode = ExecutionMode::Sequential,
+                              const MfemJacobianPath* path = nullptr ) const;
 
  private:
   MfemVectorSpace space_;                ///< FE-space references and the local-DOF transfer operation.

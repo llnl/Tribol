@@ -74,20 +74,15 @@ std::unique_ptr<shared::ParSparseMat> TryGetMfemTrueRestrictionMatrix(
 
   // TODO: Remove this normalization after Tribol's MFEM TPL includes mfem/mfem#5718 (commit 75e96b79fd).
   // Older MFEM versions scale the rank-local mixed-mass rows before true-dof assembly in the parallel non-EA path.
-  mfem::Vector constants( restriction.width() );
-  constants = 1.0;
-  mfem::Vector row_sums( restriction.height() );
-  restriction.mult( constants, row_sums );
-  auto* row_scaling = row_sums.HostReadWrite();
-  for ( int row = 0; row < row_sums.Size(); ++row ) {
+  auto row_sums = rowSums( restriction );
+  auto row_scaling = row_sums.readWrite();
+  for ( int row = 0; row < row_sums.size(); ++row ) {
     SLIC_ERROR_ROOT_IF( !std::isfinite( row_scaling[row] ) || row_scaling[row] == 0.0,
                         "MFEM's assembled LOR restriction must have finite, nonzero row sums." );
     row_scaling[row] = 1.0 / row_scaling[row];
   }
-  auto normalization = shared::ParSparseMat::diagonalMatrix( shared::MemorySpace::Host, restriction.get().GetComm(),
-                                                             restriction.get().GetGlobalNumRows(),
-                                                             restriction.get().GetRowStarts(), row_sums );
-  return std::make_unique<shared::ParSparseMat>( normalization * restriction );
+  restriction = diag( row_sums ) * restriction;
+  return std::make_unique<shared::ParSparseMat>( std::move( restriction ) );
 }
 
 void TDofsListByVDim( const mfem::ParFiniteElementSpace& fes, int vdim, mfem::Array<int>& tdofs_list )
@@ -229,8 +224,7 @@ shared::ParSparseMat HoToLorTransferMat::Assemble() const
 
   if ( ho_fes_.GetVDim() == 1 ) {
     auto transfer = P_lor * ( *R_true_owned ) * P_ho_scalar_T;
-    transfer.get().CopyRowStarts();
-    transfer.get().CopyColStarts();
+    transfer.copyPartition();
     return transfer;
   }
 
@@ -260,8 +254,7 @@ shared::ParSparseMat HoToLorTransferMat::Assemble() const
   auto transfer = P_lor_vec * ( *R_vec_true ) * R_ho_vec;
   // The scalar FE spaces that define the product partitioning can be temporary. Own the offsets before they leave
   // scope so rebuilding an LOR transfer cannot read partition data from a destroyed space.
-  transfer.get().CopyRowStarts();
-  transfer.get().CopyColStarts();
+  transfer.copyPartition();
   return transfer;
 }
 
@@ -412,12 +405,10 @@ shared::ParSparseMat MfemJacobianTransfer::Assemble(
   return assembler.Assemble( std::move( surface_jacobian ) );
 }
 
-JacobianAssembler::JacobianAssembler( std::vector<shared::ParSparseMatView> row_transfer_ops,
-                                      std::vector<shared::ParSparseMatView> col_transfer_ops,
+JacobianAssembler::JacobianAssembler( std::span<const shared::ParSparseMat> row_transfer_ops,
+                                      std::span<const shared::ParSparseMat> col_transfer_ops,
                                       shared::MemorySpace memory_space )
-    : row_transfer_ops_( std::move( row_transfer_ops ) ),
-      col_transfer_ops_( std::move( col_transfer_ops ) ),
-      memory_space_( memory_space )
+    : row_transfer_ops_( row_transfer_ops ), col_transfer_ops_( col_transfer_ops ), memory_space_( memory_space )
 {
   for ( const auto& transfer : row_transfer_ops_ ) {
     SLIC_ERROR_ROOT_IF( transfer.memorySpace() != memory_space_,
@@ -488,8 +479,7 @@ void SubmeshLORTransfer::AssembleJacobianTransfer()
       HoToLorTransferMat builder( submesh_fes, lor_fes, ho_scalar_fes, lor_scalar_fes );
       transfer_mat_ = std::make_unique<shared::ParSparseMat>( builder.Assemble() );
     }
-    transfer_mat_->get().CopyRowStarts();
-    transfer_mat_->get().CopyColStarts();
+    transfer_mat_->copyPartition();
   }
 }
 
@@ -1575,19 +1565,14 @@ MfemJacobianData::UpdateData::UpdateData( const MfemMeshData& parent_data, const
   // - the LOR surface mesh (when LOR is active), or
   // - the boundary submesh (otherwise).
   parent_path_.final_fes = parent_data.GetParentCoords().ParFESpace();
-  parent_path_.owned_ops.clear();
-  parent_path_.ops.clear();
-  parent_path_.owned_ops.push_back( std::make_unique<shared::ParSparseMat>(
-      CloneMfemMatrix( parent_path_.final_fes->Dof_TrueDof_Matrix(), memory_space ) ) );
-  parent_path_.ops.emplace_back( parent_path_.owned_ops.back()->get() );
+  parent_path_.ops.reserve( 3 );
+  parent_path_.ops.push_back( CloneMfemMatrix( parent_path_.final_fes->Dof_TrueDof_Matrix(), memory_space ) );
 
   // Always include the parent->submesh restriction (primary variables live on the boundary submesh).
   {
     SubmeshParentTransferMat submesh_parent_xfer(
         parent_data.GetSubmeshFESpace(), *parent_data.GetParentCoords().ParFESpace(), submesh2parent_vdof_list );
-    auto submesh_parent_mat = submesh_parent_xfer.Assemble( memory_space );
-    parent_path_.owned_ops.push_back( std::make_unique<shared::ParSparseMat>( std::move( submesh_parent_mat ) ) );
-    parent_path_.ops.emplace_back( parent_path_.owned_ops.back()->get() );
+    parent_path_.ops.push_back( submesh_parent_xfer.Assemble( memory_space ) );
   }
 
   if ( parent_data.GetLORMesh() ) {
@@ -1595,12 +1580,8 @@ MfemJacobianData::UpdateData::UpdateData( const MfemMeshData& parent_data, const
     const auto* lor_xfer = parent_data.GetSubmeshLORTransfer();
     SLIC_ERROR_ROOT_IF( lor_xfer == nullptr || lor_xfer->GetTransferMatrix() == nullptr,
                         "Missing SubmeshLORTransfer matrix for primary LOR Jacobian pathway." );
-    auto ho_to_lor_mat =
-        std::make_unique<shared::ParSparseMat>( lor_xfer->GetTransferMatrix()->cloneTo( memory_space ) );
-    ho_to_lor_mat->get().CopyRowStarts();
-    ho_to_lor_mat->get().CopyColStarts();
-    parent_path_.owned_ops.push_back( std::move( ho_to_lor_mat ) );
-    parent_path_.ops.emplace_back( parent_path_.owned_ops.back()->get() );
+    parent_path_.ops.push_back( lor_xfer->GetTransferMatrix()->cloneTo( memory_space ) );
+    parent_path_.ops.back().copyPartition();
   } else {
     parent_path_.surface_fes = &parent_data.GetSubmeshFESpace();
   }
@@ -1608,23 +1589,16 @@ MfemJacobianData::UpdateData::UpdateData( const MfemMeshData& parent_data, const
   if ( dual_data ) {
     const auto& submesh_data = *dual_data;
     submesh_path_.final_fes = &submesh_data.GetSubmeshFESpace();
-    submesh_path_.owned_ops.clear();
-    submesh_path_.ops.clear();
-    submesh_path_.owned_ops.push_back( std::make_unique<shared::ParSparseMat>(
-        CloneMfemMatrix( submesh_path_.final_fes->Dof_TrueDof_Matrix(), memory_space ) ) );
-    submesh_path_.ops.emplace_back( submesh_path_.owned_ops.back()->get() );
+    submesh_path_.ops.reserve( 2 );
+    submesh_path_.ops.push_back( CloneMfemMatrix( submesh_path_.final_fes->Dof_TrueDof_Matrix(), memory_space ) );
 
     if ( parent_data.GetLORMesh() ) {
       submesh_path_.surface_fes = submesh_data.GetLORMeshFESpace();
       const auto* lor_xfer = submesh_data.GetSubmeshLORTransfer();
       SLIC_ERROR_ROOT_IF( lor_xfer == nullptr || lor_xfer->GetTransferMatrix() == nullptr,
                           "Missing SubmeshLORTransfer matrix for dual LOR Jacobian pathway." );
-      auto ho_to_lor_mat =
-          std::make_unique<shared::ParSparseMat>( lor_xfer->GetTransferMatrix()->cloneTo( memory_space ) );
-      ho_to_lor_mat->get().CopyRowStarts();
-      ho_to_lor_mat->get().CopyColStarts();
-      submesh_path_.owned_ops.push_back( std::move( ho_to_lor_mat ) );
-      submesh_path_.ops.emplace_back( submesh_path_.owned_ops.back()->get() );
+      submesh_path_.ops.push_back( lor_xfer->GetTransferMatrix()->cloneTo( memory_space ) );
+      submesh_path_.ops.back().copyPartition();
     } else {
       submesh_path_.surface_fes = &submesh_data.GetSubmeshFESpace();
     }

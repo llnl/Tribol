@@ -7,6 +7,7 @@
 #define SRC_SHARED_MATH_PARVECTOR_HPP_
 
 #include "shared/config.hpp"
+#include "shared/common/ArrayTypes.hpp"
 #include "shared/common/BasicTypes.hpp"
 #include "shared/math/detail/HypreMemory.hpp"
 
@@ -19,6 +20,9 @@ namespace shared {
 
 #ifdef TRIBOL_USE_MPI
 
+class MatVecProduct;
+struct ScaledVector;
+struct MatVecUpdate;
 class ParVector;
 class ConstParSparseMatView;
 class ParSparseMatView;
@@ -27,41 +31,38 @@ class ParVectorView;
 /**
  * @brief Immutable, non-owning parallel-vector access using its detected memory space.
  *
- * Borrowing never moves vector data. Algebra validates both operands and never migrates either one implicitly.
+ * Creating a view never moves vector data. Algebra validates both operands and never migrates either one implicitly.
  */
 class ConstParVectorView {
  public:
   /**
    * @brief Wrap an MFEM parallel vector using its current residency.
-   * @param vector Vector to borrow without moving its data.
+   * @param vector Vector to reference without moving its data.
    */
   explicit ConstParVectorView( const mfem::HypreParVector& vector );
 
-  /** @brief Preserve borrowed vector ownership when the view is destroyed. */
-  virtual ~ConstParVectorView() = default;
+  ConstParVectorView( const mfem::HypreParVector&& ) = delete;
 
+  /** @return MPI communicator shared by the vector partitions. */
+  MPI_Comm comm() const { return vec_->GetComm(); }
   /**
-   * @brief Access the wrapped MFEM vector directly.
-   *
-   * This accessor does not configure HYPRE's active memory space. Operations that access vector entries must use
-   * memorySpace(), and the vector must remain in that memory space while this view is in use.
-   * @return Read-only access to the borrowed MFEM vector.
+   * @return This rank's entries in memorySpace(). Finish reading before modifying or releasing the vector.
    */
-  const mfem::HypreParVector& get() const { return *vec_; }
-  /** @copydoc get() */
-  const mfem::HypreParVector* operator->() const { return vec_; }
-  /**
-   * @param i Local entry index.
-   * @return Read-only entry at i.
-   */
-  const mfem::real_t& operator[]( int i ) const { return ( *vec_ )[i]; }
+  Array1DView<const RealT> read() const;
+
+  /** @return Local entries for MFEM operations that do not require the parallel vector or its partition. */
+  const mfem::Vector& localValues() const { return *vec_; }
 
   /** @return Number of locally owned vector entries. */
   int size() const { return vec_->Size(); }
+  /** @return Maximum on this rank, or negative infinity for no entries. */
+  RealT localMax() const;
+  /** @return Minimum on this rank, or positive infinity for no entries. */
+  RealT localMin() const;
   /** @return Global maximum entry. */
-  mfem::real_t max() const;
+  RealT max() const;
   /** @return Global minimum entry. */
-  mfem::real_t min() const;
+  RealT min() const;
 
   /** @return Concrete memory space of the wrapped vector. */
   MemorySpace memorySpace() const { return memory_space_; }
@@ -70,7 +71,17 @@ class ConstParVectorView {
    * @param other Vector in the same memory space.
    * @return Global dot product with other.
    */
-  mfem::real_t dot( const ConstParVectorView& other ) const;
+  RealT dot( const ConstParVectorView& other ) const;
+
+  /** @return Euclidean norm over all ranks in this vector's communicator. */
+  RealT normL2() const;
+
+  /** @return Euclidean norm of this rank's entries without an MPI reduction. */
+  RealT localNormL2() const;
+
+  /** @return Sum of all entries across this vector's communicator. */
+  RealT sum() const;
+
   /**
    * @param other Vector in the same memory space.
    * @return Owned component-wise product with other.
@@ -80,15 +91,15 @@ class ConstParVectorView {
    * @brief Divide entries component-wise.
    * @param other Denominator vector in the same memory space.
    * @param tolerance Minimum denominator magnitude accepted as nonzero.
-   * @return Owned component-wise quotient.
+   * @return Owned quotient. Entries with denominator magnitude at or below tolerance keep the numerator.
    */
-  ParVector divide( const ConstParVectorView& other, mfem::real_t tolerance = 1.0e-14 ) const;
+  ParVector divide( const ConstParVectorView& other, RealT tolerance = 1.0e-14 ) const;
   /**
    * @brief Invert entries component-wise.
    * @param tolerance Minimum entry magnitude accepted as nonzero.
-   * @return Owned component-wise inverse.
+   * @return Owned inverse. Entries with magnitude at or below tolerance remain unchanged.
    */
-  ParVector inverse( mfem::real_t tolerance = 1.0e-14 ) const;
+  ParVector inverse( RealT tolerance = 1.0e-14 ) const;
   /**
    * @brief Deep-copy this vector to another memory space.
    *
@@ -98,6 +109,9 @@ class ConstParVectorView {
    * @return Independently owned vector using memory_space.
    */
   ParVector cloneTo( MemorySpace memory_space ) const;
+
+  /** @return An independent MFEM vector in the caller's active HYPRE memory space. */
+  mfem::HypreParVector copyToMfem() const;
 
   /**
    * @brief Identify the memory space of an existing MFEM HYPRE vector without moving its data.
@@ -124,14 +138,12 @@ class ConstParVectorView {
    * @return Owned vector in this view's memory space.
    */
   ParVector operator*( RealT scalar ) const;
-  /**
-   * @param scalar Scale factor.
-   * @param vec Vector to scale.
-   * @return Owned scaled vector with vec's policy.
-   */
-  friend ParVector operator*( RealT scalar, const ConstParVectorView& vec );
+  friend struct ScaledVector;
 
- protected:
+ private:
+  /** @return The parallel vector for internal algebra under its HYPRE policy. */
+  const mfem::HypreParVector& get() const { return *vec_; }
+
   friend class ConstParSparseMatView;
   friend class ParSparseMatView;
 
@@ -142,63 +154,116 @@ class ConstParVectorView {
    * @param other Second vector in an algebra operation.
    */
   void validateMatchingMemorySpace( const ConstParVectorView& other ) const;
+  /// Distribution of the vector entries.
+  detail::HyprePartition partition() const { return { comm(), vec_->GlobalSize(), vec_->Partitioning() }; }
 
-  /// Borrowed vector used for all view operations.
+  /// Referenced vector used for all view operations.
   const mfem::HypreParVector* vec_;
   /// Memory space containing the vector's numerical data.
   MemorySpace memory_space_;
 
- private:
   /**
-   * @brief Build wrapper-owned objects with an already established memory space.
-   * @param vec Vector to wrap, or null while an owning wrapper constructs its vector.
+   * @brief Reference an object with an already established memory space.
+   * @param vec Vector to reference.
    * @param memory_space Memory space selected by the owning wrapper.
    */
   ConstParVectorView( const mfem::HypreParVector* vec, MemorySpace memory_space );
 
+  friend class MatVecProduct;
   friend class ParVectorView;
   friend class ParVector;
 };
 
 /** @brief Mutable, non-owning parallel-vector access. */
-class ParVectorView : public ConstParVectorView {
+class ParVectorView {
  public:
   /**
    * @brief Wrap a mutable MFEM parallel vector using its current residency.
-   * @param vector Vector to borrow without moving its data.
+   * @param vector Vector to reference without moving its data.
    */
   explicit ParVectorView( mfem::HypreParVector& vector );
+  /// Read-only access to the same entries.
+  operator ConstParVectorView() const { return asConst(); }
+  /// Return a read-only view without moving entries.
+  ConstParVectorView asConst() const { return ConstParVectorView( vec_, memory_space_ ); }
 
-  /** @return Mutable access to the borrowed MFEM vector. */
-  mfem::HypreParVector& get() { return *const_cast<mfem::HypreParVector*>( vec_ ); }
-  /** @copydoc ConstParVectorView::get() */
-  const mfem::HypreParVector& get() const { return *vec_; }
-  /** @copydoc get() */
-  mfem::HypreParVector* operator->() { return const_cast<mfem::HypreParVector*>( vec_ ); }
-  /** @copydoc ConstParVectorView::get() */
-  const mfem::HypreParVector* operator->() const { return vec_; }
   /**
-   * @param i Local entry index.
-   * @return Mutable entry at i.
+   * @return This rank's entries in memorySpace() for overwriting all values. Previous values may be discarded.
+   * Finish writing before accessing the vector again or releasing it.
    */
-  mfem::real_t& operator[]( int i ) { return get()[i]; }
+  Array1DView<RealT> write();
+
   /**
-   * @param i Local entry index.
-   * @return Read-only entry at i.
+   * @return This rank's current entries in memorySpace() for in-place updates.
+   * Finish updating before accessing the vector again or releasing it.
    */
-  const mfem::real_t& operator[]( int i ) const { return ( *vec_ )[i]; }
+  Array1DView<RealT> readWrite();
 
   /**
    * @brief Assign one value to every local entry.
    * @param value Value assigned to each entry.
    */
   void fill( RealT value );
+  /**
+   * @brief Overwrite this rank's entries without changing the partition.
+   * @param values Local entries. A size mismatch reports a SLIC error and leaves the vector unchanged.
+   */
+  void copyFrom( const mfem::Vector& values );
+
+  /// Identify the storage of an existing MFEM object.
+  static MemorySpace memorySpaceOf( const mfem::HypreParVector& object )
+  {
+    return ConstParVectorView::memorySpaceOf( object );
+  }
+  /** @copydoc ConstParVectorView::comm */
+  MPI_Comm comm() const { return asConst().comm(); }
+  /** @copydoc ConstParVectorView::read */
+  Array1DView<const RealT> read() const { return asConst().read(); }
+  /** @copydoc ConstParVectorView::localValues */
+  const mfem::Vector& localValues() const { return asConst().localValues(); }
+  /** @copydoc ConstParVectorView::size */
+  int size() const { return asConst().size(); }
+  /** @copydoc ConstParVectorView::max */
+  RealT max() const { return asConst().max(); }
+  /** @copydoc ConstParVectorView::min */
+  RealT min() const { return asConst().min(); }
+  /** @copydoc ConstParVectorView::localMax */
+  RealT localMax() const { return asConst().localMax(); }
+  /** @copydoc ConstParVectorView::localMin */
+  RealT localMin() const { return asConst().localMin(); }
+  /** @copydoc ConstParVectorView::normL2 */
+  RealT normL2() const { return asConst().normL2(); }
+  /** @copydoc ConstParVectorView::localNormL2 */
+  RealT localNormL2() const { return asConst().localNormL2(); }
+  /** @copydoc ConstParVectorView::sum */
+  RealT sum() const { return asConst().sum(); }
+  /** @copydoc ConstParVectorView::dot */
+  RealT dot( const ConstParVectorView& other ) const { return asConst().dot( other ); }
+  /** @copydoc ConstParVectorView::multiply */
+  ParVector multiply( const ConstParVectorView& other ) const;
+  /** @copydoc ConstParVectorView::divide */
+  ParVector divide( const ConstParVectorView& other, RealT tolerance = 1.0e-14 ) const;
+  /** @copydoc ConstParVectorView::inverse */
+  ParVector inverse( RealT tolerance = 1.0e-14 ) const;
+  /** @copydoc ConstParVectorView::copyToMfem */
+  mfem::HypreParVector copyToMfem() const { return asConst().copyToMfem(); }
+  /** @copydoc ConstParVectorView::memorySpace */
+  MemorySpace memorySpace() const { return memory_space_; }
+  /** @copydoc ConstParVectorView::cloneTo */
+  ParVector cloneTo( MemorySpace memory_space ) const;
+  /** @copydoc ConstParVectorView::operator* */
+  ParVector operator*( RealT scalar ) const;
 
  private:
-  /** @brief Build an owning wrapper whose vector residency is already known. */
-  ParVectorView( mfem::HypreParVector* vec, MemorySpace memory_space );
-
   friend class ParVector;
+  friend class MatVecProduct;
+  mfem::HypreParVector& get() const { return *vec_; }
+  ParVectorView( mfem::HypreParVector* vec, MemorySpace space ) : vec_( vec ), memory_space_( space )
+  {
+    SLIC_ERROR_IF( !vec_, "Cannot view an empty or released ParVector." );
+  }
+  mfem::HypreParVector* vec_;  ///< Referenced object, owned by the caller.
+  MemorySpace memory_space_;   ///< Location of its numerical data.
 };
 
 /**
@@ -206,14 +271,23 @@ class ParVectorView : public ConstParVectorView {
  *
  * MemorySpace selects where the vector entries are stored.
  */
-class ParVector : public ParVectorView {
+class ParVector {
  public:
+  /// Views reference the MFEM object until it is destroyed, released or replaced.
+  /// A moved-from or released owner supports assignment, destruction and repeated release.
+  ParVectorView view() & { return ParVectorView( owned_vec_.get(), memory_space_ ); }
+  ConstParVectorView view() const& { return ConstParVectorView( owned_vec_.get(), memory_space_ ); }
+  ConstParVectorView view() const&& = delete;
+  operator ParVectorView() & { return view(); }
+  operator ConstParVectorView() const& { return view(); }
+  operator ConstParVectorView() const&& = delete;
+
   /** @brief Destroy the owned vector under its actual HYPRE memory location. */
-  ~ParVector() override;
+  ~ParVector();
 
   /**
    * @brief Take ownership of an MFEM vector using its current residency.
-   * @param vec Vector whose ownership is transferred.
+   * @param vec Vector owning its HYPRE handle and entries. Use a view for externally managed storage.
    */
   explicit ParVector( mfem::HypreParVector* vec );
 
@@ -227,27 +301,39 @@ class ParVector : public ParVectorView {
    */
   ParVector( MemorySpace memory_space, const mfem::HypreParVector& vec );
 
-  /** @copydoc ParVector(MemorySpace,const mfem::HypreParVector&) */
-  ParVector( MemorySpace memory_space, mfem::HypreParVector& vec )
-      : ParVector( memory_space, static_cast<const mfem::HypreParVector&>( vec ) )
-  {
-  }
-
-  /**
-   * @brief Forward arguments to an MFEM parallel-vector constructor in one memory space.
-   * @tparam Args MFEM constructor argument types.
-   * @param memory_space Concrete allocation location.
-   * @param args MFEM constructor arguments.
+  /** @brief Allocate true DOFs for @p space in @p memory_space.
+   * @param memory_space HYPRE allocation location.
+   * @param space Finite element space defining the partition.
    */
-  template <typename... Args>
-  ParVector( MemorySpace memory_space, Args&&... args ) : ParVectorView( nullptr, memory_space ), owned_vec_( nullptr )
-  {
-    detail::HypreMemory::ScopedActivation scoped_memory( memory_space );
-    owned_vec_ = std::make_unique<mfem::HypreParVector>( std::forward<Args>( args )... );
-    owned_vec_->UseDevice( detail::HypreMemory::usesDevice( memory_space ) );
-    vec_ = owned_vec_.get();
-    validateMemorySpace();
-  }
+  ParVector( MemorySpace memory_space, mfem::ParFiniteElementSpace* space );
+  /** @brief Allocate a distributed vector.
+   * @param memory_space HYPRE allocation location.
+   * @param comm Partition communicator.
+   * @param global_size Total entry count.
+   * @param starts Two local offsets with assumed partitioning, otherwise one offset per rank plus the end.
+   */
+  ParVector( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size, HYPRE_BigInt* starts );
+
+  /** @brief Evaluate @p product into newly allocated entries. */
+  ParVector( const MatVecProduct& product );
+  /** @brief Overwrite compatible storage with @p product. Aliased inputs use a temporary. */
+  ParVector& operator=( const MatVecProduct& product );
+  /** @brief Accumulate @p product into this vector. */
+  ParVector& operator+=( const MatVecProduct& product );
+  /** @brief Subtract @p product from this vector. */
+  ParVector& operator-=( const MatVecProduct& product );
+  /// Apply a scaled product directly when this vector is the addend.
+  /// @param update Product and scaled addend.
+  ParVector& operator=( const MatVecUpdate& update );
+  /// Accumulate a multiple of another vector in one pass.
+  /// @param term Vector and its coefficient.
+  ParVector& operator+=( ScaledVector term );
+  /// Subtract a multiple of another vector in one pass.
+  /// @param term Vector and its coefficient.
+  ParVector& operator-=( ScaledVector term );
+  /// Divide all entries by a nonzero scalar.
+  /// @param divisor Nonzero scalar. Zero reports a SLIC error.
+  ParVector& operator/=( RealT divisor );
 
   /**
    * @brief Move ownership and residency from another vector.
@@ -268,9 +354,6 @@ class ParVector : public ParVectorView {
    */
   ParVector( const ParVector& other );
 
-  /** @copydoc ParVector(const ParVector&) */
-  ParVector( ParVector& other ) : ParVector( static_cast<const ParVector&>( other ) ) {}
-
   /**
    * @brief Replace this vector with a copy that preserves the source residency.
    * @param other Vector to copy.
@@ -278,8 +361,17 @@ class ParVector : public ParVectorView {
    */
   ParVector& operator=( const ParVector& other );
 
-  /** @return Owned MFEM vector pointer after transferring responsibility to the caller. */
+  /**
+   * @brief Transfer the vector to the caller in MFEM's active HYPRE memory space.
+   * @return Caller-owned pointer, or null if empty. Copies only when the memory space changes.
+   */
   mfem::HypreParVector* release();
+  /**
+   * @brief Transfer the vector for use under an explicitly selected HYPRE memory policy.
+   * @param destination Memory space the caller will activate when using the vector.
+   * @return Caller-owned pointer, or null if empty. Copies only when the memory space changes.
+   */
+  mfem::HypreParVector* release( MemorySpace destination );
   /**
    * @param other Vector in the same memory space.
    * @return This vector after addition.
@@ -290,6 +382,10 @@ class ParVector : public ParVectorView {
    * @return This vector after subtraction.
    */
   ParVector& operator-=( const ConstParVectorView& other );
+  /// Accumulate a temporary before its entries are destroyed.
+  ParVector& operator+=( ParVector&& other ) { return *this += other; }
+  /// Subtract a temporary before its entries are destroyed.
+  ParVector& operator-=( ParVector&& other ) { return *this -= other; }
   /**
    * @brief Scale this vector in place.
    * @param scalar Scale factor.
@@ -307,19 +403,88 @@ class ParVector : public ParVectorView {
    * @param tolerance Minimum denominator magnitude accepted as nonzero.
    * @return This vector.
    */
-  ParVector& divideInPlace( const ConstParVectorView& other, mfem::real_t tolerance = 1.0e-14 );
+  ParVector& divideInPlace( const ConstParVectorView& other, RealT tolerance = 1.0e-14 );
   /**
    * @brief Invert this vector component-wise in place.
    * @param tolerance Minimum entry magnitude accepted as nonzero.
    * @return This vector.
    */
-  ParVector& inverseInPlace( mfem::real_t tolerance = 1.0e-14 );
+  ParVector& inverseInPlace( RealT tolerance = 1.0e-14 );
+
+  /// Identify the storage of an existing MFEM object.
+  static MemorySpace memorySpaceOf( const mfem::HypreParVector& object )
+  {
+    return ConstParVectorView::memorySpaceOf( object );
+  }
+  /** @copydoc ConstParVectorView::comm */
+  MPI_Comm comm() const { return view().comm(); }
+  /** @copydoc ConstParVectorView::read */
+  Array1DView<const RealT> read() const& { return view().read(); }
+  Array1DView<const RealT> read() const&& = delete;
+  /** @copydoc ConstParVectorView::localValues */
+  const mfem::Vector& localValues() const& { return view().localValues(); }
+  const mfem::Vector& localValues() const&& = delete;
+  /** @copydoc ConstParVectorView::size */
+  int size() const { return view().size(); }
+  /** @copydoc ConstParVectorView::max */
+  RealT max() const { return view().max(); }
+  /** @copydoc ConstParVectorView::min */
+  RealT min() const { return view().min(); }
+  /** @copydoc ConstParVectorView::localMax */
+  RealT localMax() const { return view().localMax(); }
+  /** @copydoc ConstParVectorView::localMin */
+  RealT localMin() const { return view().localMin(); }
+  /** @copydoc ConstParVectorView::normL2 */
+  RealT normL2() const { return view().normL2(); }
+  /** @copydoc ConstParVectorView::localNormL2 */
+  RealT localNormL2() const { return view().localNormL2(); }
+  /** @copydoc ConstParVectorView::sum */
+  RealT sum() const { return view().sum(); }
+  /** @copydoc ConstParVectorView::dot */
+  RealT dot( const ConstParVectorView& other ) const { return view().dot( other ); }
+  /// Compute the inner product before @p other expires.
+  RealT dot( ParVector&& other ) const { return dot( other ); }
+  /** @copydoc ConstParVectorView::multiply */
+  ParVector multiply( const ConstParVectorView& other ) const { return view().multiply( other ); }
+  /** @copydoc ConstParVectorView::divide */
+  ParVector divide( const ConstParVectorView& other, RealT tolerance = 1.0e-14 ) const
+  {
+    return view().divide( other, tolerance );
+  }
+  /** @copydoc ConstParVectorView::inverse */
+  ParVector inverse( RealT tolerance = 1.0e-14 ) const { return view().inverse( tolerance ); }
+  /** @copydoc ConstParVectorView::copyToMfem */
+  mfem::HypreParVector copyToMfem() const { return view().copyToMfem(); }
+  /** @copydoc ConstParVectorView::memorySpace */
+  MemorySpace memorySpace() const { return memory_space_; }
+  /** @copydoc ConstParVectorView::cloneTo */
+  ParVector cloneTo( MemorySpace memory_space ) const { return view().cloneTo( memory_space ); }
+  /** @copydoc ConstParVectorView::operator* */
+  ParVector operator*( RealT scalar ) const { return view().operator*( scalar ); }
+  /** @copydoc ParVectorView::write */
+  Array1DView<RealT> write() & { return view().write(); }
+  /** @copydoc ParVectorView::readWrite */
+  Array1DView<RealT> readWrite() & { return view().readWrite(); }
+  /** @copydoc ParVectorView::fill */
+  void fill( RealT value ) { view().fill( value ); }
+  /** @copydoc ParVectorView::copyFrom */
+  void copyFrom( const mfem::Vector& values ) { view().copyFrom( values ); }
 
  private:
-  /** @brief Take ownership of an internally created vector whose residency is already known. */
-  ParVector( MemorySpace memory_space, mfem::HypreParVector* vec );
+  friend class MatVecProduct;
+  friend struct MatVecUpdate;
+  /// Accumulate @p update after the addend is in this vector.
+  /// @param update Product and scaled addend.
+  void accumulate( const MatVecUpdate& update );
+  MemorySpace memory_space_;  ///< Location of the owned numerical data.
 
-  /** @copydoc ParVector(MemorySpace,mfem::HypreParVector*) */
+  /// Read-only access for operations that update this owner.
+  ConstParVectorView asConst() const { return view(); }
+
+  /// Allocate the matrix domain (0) or range (1).
+  ParVector( MemorySpace memory_space, const mfem::HypreParMatrix& matrix, int transpose );
+
+  /// Adopt an internally allocated vector under its own policy.
   ParVector( MemorySpace memory_space, std::unique_ptr<mfem::HypreParVector> vec );
 
   friend class ConstParVectorView;
@@ -330,6 +495,112 @@ class ParVector : public ParVectorView {
   /// Owning storage for the wrapped parallel vector.
   std::unique_ptr<mfem::HypreParVector> owned_vec_;
 };
+
+inline ParVector ParVectorView::multiply( const ConstParVectorView& other ) const
+{
+  return asConst().multiply( other );
+}
+inline ParVector ParVectorView::divide( const ConstParVectorView& other, RealT tolerance ) const
+{
+  return asConst().divide( other, tolerance );
+}
+inline ParVector ParVectorView::inverse( RealT tolerance ) const { return asConst().inverse( tolerance ); }
+inline ParVector ParVectorView::cloneTo( MemorySpace memory_space ) const { return asConst().cloneTo( memory_space ); }
+inline ParVector ParVectorView::operator*( RealT scalar ) const { return asConst().operator*( scalar ); }
+
+ParVector operator+( const ConstParVectorView& lhs, const ConstParVectorView& rhs );
+ParVector operator-( const ConstParVectorView& lhs, const ConstParVectorView& rhs );
+
+/// Deferred scalar multiple. Keep the referenced vector alive through evaluation.
+struct ScaledVector {
+  RealT scale;                ///< Coefficient of the vector.
+  ConstParVectorView vector;  ///< Referenced entries.
+  /// Compute an independent vector.
+  ParVector eval() const { return vector * scale; }
+  /// Materialize on conversion to an owner.
+  operator ParVector() const { return eval(); }
+  /// Compute a linear combination in one pass.
+  /// @param rhs Right operand with compatible partitions.
+  ParVector plus( ScaledVector rhs ) const;
+};
+/// Defer a left scalar factor for accumulation.
+/// @param a Vector coefficient.
+/// @param x Input vector.
+inline ScaledVector operator*( RealT a, ConstParVectorView x ) { return { a, x }; }
+/// Add two scaled vectors.
+/// @param x Input vector.
+/// @param y Second vector with the same partition.
+inline ParVector operator+( ScaledVector x, ScaledVector y ) { return x.plus( y ); }
+/// Subtract two scaled vectors.
+/// @param x Input vector.
+/// @param y Second vector with the same partition.
+inline ParVector operator-( ScaledVector x, ScaledVector y ) { return x.plus( { -y.scale, y.vector } ); }
+/// Combine a scaled vector and an unscaled vector.
+/// @param x Input vector.
+/// @param y Second vector with the same partition.
+inline ParVector operator+( ScaledVector x, ConstParVectorView y ) { return x.plus( { 1.0, y } ); }
+/// Add a scaled vector.
+/// @param x Input vector.
+/// @param y Second vector with the same partition.
+inline ParVector operator+( ConstParVectorView x, ScaledVector y ) { return y + x; }
+/// Subtract an unscaled vector.
+/// @param x Input vector.
+/// @param y Second vector with the same partition.
+inline ParVector operator-( ScaledVector x, ConstParVectorView y ) { return x.plus( { -1.0, y } ); }
+/// Subtract a scaled vector.
+/// @param x Input vector.
+/// @param y Second vector with the same partition.
+inline ParVector operator-( ConstParVectorView x, ScaledVector y )
+{
+  return ScaledVector{ 1.0, x }.plus( { -y.scale, y.vector } );
+}
+/// Negate all entries.
+/// @param x Input vector.
+inline ParVector operator-( ConstParVectorView x ) { return x * ( -1.0 ); }
+/// Divide by a nonzero scalar.
+/// @param x Input vector.
+/// @param divisor Nonzero scalar. Zero reports a SLIC error.
+ParVector operator/( ConstParVectorView x, RealT divisor );
+
+/// Global inner product of two vectors with the same distribution.
+inline RealT dot( ConstParVectorView x, ConstParVectorView y ) { return x.dot( y ); }
+/// Reuse temporary vector storage for sums and differences.
+ParVector operator+( ParVector&& lhs, ConstParVectorView rhs );
+ParVector operator-( ParVector&& lhs, ConstParVectorView rhs );
+ParVector operator+( ConstParVectorView lhs, ParVector&& rhs );
+ParVector operator-( ConstParVectorView lhs, ParVector&& rhs );
+ParVector operator+( ParVector&& lhs, ParVector&& rhs );
+ParVector operator-( ParVector&& lhs, ParVector&& rhs );
+ParVector operator*( RealT scalar, ParVector&& vector );
+
+/// Negate @p x in place.
+inline ParVector operator-( ParVector&& x ) { return -1.0 * std::move( x ); }
+/// Divide @p x by @p divisor in place.
+inline ParVector operator/( ParVector&& x, RealT divisor )
+{
+  x /= divisor;
+  return std::move( x );
+}
+/// Compute the global inner product of @p x and @p y.
+inline RealT dot( ParVector&& x, ConstParVectorView y ) { return x.dot( y ); }
+/// Compute the global inner product of @p x and @p y.
+inline RealT dot( ConstParVectorView x, ParVector&& y ) { return x.dot( y ); }
+/// Compute the global inner product of @p x and @p y.
+inline RealT dot( ParVector&& x, ParVector&& y ) { return x.dot( y ); }
+/// Accumulate @p y in @p x.
+inline ParVector operator+( ParVector&& x, ScaledVector y )
+{
+  x += y;
+  return std::move( x );
+}
+/// Accumulate @p x in @p y.
+inline ParVector operator+( ScaledVector x, ParVector&& y ) { return std::move( y ) + x; }
+/// Subtract @p y from @p x.
+inline ParVector operator-( ParVector&& x, ScaledVector y )
+{
+  x -= y;
+  return std::move( x );
+}
 
 #endif  // TRIBOL_USE_MPI
 

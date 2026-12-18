@@ -7,6 +7,7 @@
 
 // C++ includes
 #include <cmath>
+#include <stdexcept>
 
 // MFEM includes
 #include "mfem.hpp"
@@ -1062,7 +1063,7 @@ int CouplingScheme::apply( int cycle, RealT t, RealT& dt )
     inputs.compute_time_step = m_parameters.enable_timestep_vote;
     inputs.dt = current_dt;
 #ifdef BUILD_REDECOMP
-    inputs.multiplier = m_contact_multiplier.get();
+    inputs.multiplier = m_contact_multiplier;
 #endif
     m_formulation_result = m_formulation->computeNodalResiduals( getMesh1().getView(), getMesh2().getView(), inputs );
 #ifdef BUILD_REDECOMP
@@ -1223,26 +1224,28 @@ void CouplingScheme::updateContactMultiplier()
     return;
   }
   auto* fes = const_cast<mfem::ParFiniteElementSpace*>( &getMfemSubmeshData()->GetSubmeshFESpace() );
-  if ( !m_contact_multiplier || m_contact_multiplier->Size() != fes->GetTrueVSize() ) {
-    shared::ParVector multiplier( shared::hypreMemorySpaceForExecution( m_exec_mode ), fes );
-    multiplier.fill( 0.0 );
-    m_contact_multiplier.reset( multiplier.release() );
+  if ( !m_contact_multiplier || m_contact_multiplier->size() != fes->GetTrueVSize() ) {
+    m_contact_multiplier.emplace( shared::hypreMemorySpaceForExecution( m_exec_mode ), fes );
+    m_contact_multiplier->fill( 0.0 );
   }
 }
 
-mfem::HypreParVector& CouplingScheme::getContactMultiplier()
+shared::ParVectorView CouplingScheme::getContactMultiplier()
 {
   if ( !m_contact_multiplier && m_contactMethod == ENERGY_MORTAR && m_enforcementMethod == LAGRANGE_MULTIPLIER &&
        m_parameters.enforcement_location == EnforcementLocation::Nodal && hasMfemData() ) {
     // LM values are caller inputs for the first update, so prepare their transfer space without constructing the
     // contact formulation early.
-    if ( !setMeshPointers() || checkExecutionModeData() == 1 ) {
-      SLIC_ERROR_ROOT( "Contact multiplier input requires valid registered meshes." );
+    const bool invalid_meshes = !setMeshPointers() || checkExecutionModeData() == 1;
+    SLIC_ERROR_IF( invalid_meshes, "Contact multiplier input requires valid registered meshes." );
+    if ( invalid_meshes ) {
+      throw std::logic_error( "Invalid contact multiplier meshes." );
     }
     updateEnergyMortarTransferData();
   }
+  SLIC_ERROR_IF( !m_contact_multiplier, "No contact multiplier input is available." );
   if ( !m_contact_multiplier ) {
-    SLIC_ERROR_ROOT( "No contact multiplier input is available." );
+    throw std::logic_error( "Missing contact multiplier." );
   }
   return *m_contact_multiplier;
 }

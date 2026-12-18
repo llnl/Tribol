@@ -259,25 +259,22 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         tribol::updateMfemParallelDecomposition();
 
         // Set lambda for LM assembly prior to calling update().
-        auto& tribol_lambda = tribol::getMfemContactPressure( cs_id );
-        tribol_lambda = 0.0;
-        tribol_lambda.Add( 1.0, lambda );
-
+        tribol::getMfemContactMultiplier( cs_id ).copyFrom( lambda );
         tribol::update( step, step * dt, dt );
 
-        // Contact residual and Jacobian blocks (LM mode)
-        auto r_contact = tribol::getMfemContactResidual( cs_id );  // G^T * lambda (disp-sized)
-        auto r_gap = tribol::getMfemContactGap( cs_id );           // g_tilde (contact-sized)
-        auto H_ptr = tribol::getMfemDfDx( cs_id );                 // lambda * d2g/du2 (disp x disp)
-        auto G_T_ptr = tribol::getMfemDfDp( cs_id );               // G^T (disp x contact)
-        ASSERT_TRUE( G_T_ptr != nullptr );
+        const auto r_contact = tribol::getMfemContactResidual( cs_id );
+        const auto r_gap = tribol::getMfemContactGap( cs_id );
+        const auto H = tribol::getMfemDfDx( cs_id );
+        const auto G_transpose = tribol::getMfemDfDp( cs_id );
+        ASSERT_TRUE( r_gap );
+        ASSERT_TRUE( G_transpose );
 
         mfem::Vector R_u( disp_size );
-        K_elastic.mult( U, R_u );  // R_u = K * U
-        R_u += r_contact;          // R_u += G^T * lambda
+        ( K_elastic * U ).evalTo( R_u );  // R_u = K * U
+        R_u += r_contact.localValues();   // R_u += G^T * lambda
 
         mfem::Vector R_lambda( contact_size );
-        R_lambda = r_gap;  // R_lambda = g_tilde
+        R_lambda = r_gap->localValues();  // R_lambda = g_tilde
 
         // Compute residual norms for convergence check
         tribol::RealT norm_R_u = mfem::InnerProduct( MPI_COMM_WORLD, R_u, R_u );
@@ -298,18 +295,10 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         // ---- Assemble block Jacobian ----
         // (0,0) block: K + H
         // NOTE: H may be null on the first Newton iteration when lambda = 0
-        std::optional<shared::ParSparseMat> H;
-        if ( H_ptr ) {
-          H.emplace( std::move( H_ptr ) );
-        }
-
-        shared::ParSparseMat J_uu =
-            ( H && H->get().NumRows() > 0 )
-                ? ( shared::ParSparseMatView( K_elastic.get() ) + shared::ParSparseMatView( H->get() ) )
-                : ( shared::ParSparseMatView( K_elastic.get() ) * 1.0 );
+        shared::ParSparseMat J_uu = ( H && H->height() > 0 ) ? ( K_elastic + *H ) : ( K_elastic * 1.0 );
 
         // G^T for the (0,1) block
-        shared::ParSparseMat G_T( std::move( G_T_ptr ) );
+        auto G_T = G_transpose->cloneTo( algebra_memory_space );
 
         // ---- Apply essential BCs ----
         // Zero out essential DOF rows/cols in J_uu
@@ -329,10 +318,12 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         block_offsets[1] = disp_size;
         block_offsets[2] = disp_size + contact_size;
 
+        test_utils::ScopedHypreSettings solver_memory_settings( J_uu.memorySpace() );
         mfem::BlockOperator J_block( block_offsets );
-        J_block.SetBlock( 0, 0, &J_uu.get() );
-        J_block.SetBlock( 0, 1, &G_T.get() );
-        J_block.SetBlock( 1, 0, &G_mod.get() );
+        J_block.owns_blocks = 1;
+        J_block.SetBlock( 0, 0, J_uu.release() );
+        J_block.SetBlock( 0, 1, G_T.release() );
+        J_block.SetBlock( 1, 0, G_mod.release() );
 
         // Block RHS = -[R_u; R_lambda]
         mfem::BlockVector rhs( block_offsets );
@@ -346,8 +337,6 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         mfem::BlockVector delta( block_offsets );
         delta = 0.0;
 
-        // The block solver accesses raw MFEM matrices, so its HYPRE settings must match their common memory space.
-        test_utils::ScopedHypreSettings solver_memory_settings( J_uu.memorySpace() );
         mfem::MINRESSolver solver( MPI_COMM_WORLD );
         solver.SetRelTol( 1.0e-10 );
         solver.SetAbsTol( 1.0e-14 );

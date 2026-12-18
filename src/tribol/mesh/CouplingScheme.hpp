@@ -7,6 +7,7 @@
 
 // Tribol config include
 #include "tribol/config.hpp"
+#include <optional>
 
 // Shared includes
 #include "tribol/common/BasicTypes.hpp"
@@ -775,7 +776,7 @@ class CouplingScheme {
    * @return Mutable input for the next contact calculation.
    * @note Reports a SLIC error if the scheme does not support a nodal LM input or its MFEM data is invalid.
    */
-  mfem::HypreParVector& getContactMultiplier();
+  shared::ParVectorView getContactMultiplier();
 #endif
 
 #ifdef BUILD_REDECOMP
@@ -944,7 +945,7 @@ class CouplingScheme {
   void buildContactFormulation();
 
 #ifdef BUILD_REDECOMP
-  /** @brief Allocate the caller-owned multiplier input when nodal LM transfer data is available. */
+  /** @brief Allocate the coupling scheme's multiplier input when nodal LM transfer data is available. */
   void updateContactMultiplier();
 
   /// Create or replace parent-only or nodal pressure/gap transfer data for the selected Energy Mortar location.
@@ -1008,10 +1009,10 @@ class CouplingScheme {
 
 #ifdef BUILD_REDECOMP
 
-  std::unique_ptr<MfemMeshData> m_mfemMeshData;                ///< MFEM mesh data
-  std::unique_ptr<MfemSubmeshData> m_mfemSubmeshData;          ///< MFEM submesh field data
-  std::unique_ptr<MfemJacobianData> m_mfemJacobianData;        ///< MFEM jacobian data
-  std::unique_ptr<mfem::HypreParVector> m_contact_multiplier;  ///< Caller-supplied LM values; never an output cache.
+  std::unique_ptr<MfemMeshData> m_mfemMeshData;           ///< MFEM mesh data
+  std::unique_ptr<MfemSubmeshData> m_mfemSubmeshData;     ///< MFEM submesh field data
+  std::unique_ptr<MfemJacobianData> m_mfemJacobianData;   ///< MFEM jacobian data
+  std::optional<shared::ParVector> m_contact_multiplier;  ///< Nodal LM input for the next update.
 
 #endif /* BUILD_REDECOMP */
 

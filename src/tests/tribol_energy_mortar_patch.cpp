@@ -244,7 +244,9 @@ class MfemMortarEnergyPatchTest
         ASSERT_NE( cs, nullptr );
         auto& pressure_fes = cs->getMfemSubmeshData()->GetSubmeshFESpace();
         mfem::ParGridFunction pressure( const_cast<mfem::ParFiniteElementSpace*>( &pressure_fes ) );
-        pressure.SetFromTrueDofs( tribol::getMfemContactPressure( cs_id ) );
+        const auto nodal_pressure = tribol::getMfemContactPressure( cs_id );
+        ASSERT_TRUE( nodal_pressure );
+        pressure.SetFromTrueDofs( nodal_pressure->localValues() );
         tribol::RealT local_nonmortar_pressure = 0.0;
         for ( int e = 0; e < pressure_fes.GetNE(); ++e ) {
           mfem::Array<int> dofs;
@@ -263,21 +265,16 @@ class MfemMortarEnergyPatchTest
         EXPECT_GT( global_nonmortar_pressure, 0.0 );
       }
 
-      auto A_cont_ptr = tribol::getMfemDfDx( cs_id );
-      ASSERT_TRUE( A_cont_ptr != nullptr );
-      shared::ParSparseMat A_cont( std::move( A_cont_ptr ) );
+      const auto A_cont = tribol::getMfemDfDx( cs_id );
+      ASSERT_TRUE( A_cont );
+      const auto residual = tribol::getMfemContactResidual( cs_id );
+      auto A_total = A_elastic + *A_cont;
 
-      auto f_contact = tribol::getMfemContactResidual( cs_id );
-      f_contact.Neg();
-
-      // Inhomogeneous Dirichlet: rhs = f_contact - K * u_prescribed
-      shared::ParSparseMat A_total =
-          shared::ParSparseMatView( A_elastic.get() ) + shared::ParSparseMatView( A_cont.get() );
-
+      // The physical force is the negative contact residual.
       mfem::Vector rhs( par_fe_space.GetTrueVSize() );
-      A_total.mult( X_prescribed, rhs );
+      ( A_total * X_prescribed ).evalTo( rhs );
       rhs.Neg();
-      rhs += f_contact;
+      rhs -= residual.localValues();
 
       for ( int i = 0; i < ess_tdof_list.Size(); ++i ) {
         rhs( ess_tdof_list[i] ) = 0.0;
@@ -291,6 +288,7 @@ class MfemMortarEnergyPatchTest
       // The solver accesses the raw MFEM matrix, so its HYPRE settings must match the matrix's memory space.
       test_utils::ScopedHypreSettings solver_memory_settings( A_total.memorySpace() );
 
+      std::unique_ptr<mfem::HypreParMatrix> system_matrix( A_total.release() );
       // Preconditioner: BoomerAMG on CPU builds; use MFEM's built-in diagonal/Jacobi smoother on GPU builds where
       // BoomerAMG may assert/crash with GPU-enabled Hypre.
 #if defined( MFEM_USE_CUDA ) || defined( MFEM_USE_HIP ) || defined( MFEM_USE_RAJA )
@@ -299,7 +297,7 @@ class MfemMortarEnergyPatchTest
       mfem::HypreSmoother prec;
       prec.SetType( mfem::HypreSmoother::Jacobi );
 #else
-      mfem::HypreBoomerAMG prec( A_total.get() );
+      mfem::HypreBoomerAMG prec( *system_matrix );
       prec.SetElasticityOptions( &par_fe_space );
       prec.SetPrintLevel( 0 );
 #endif
@@ -310,7 +308,7 @@ class MfemMortarEnergyPatchTest
       solver.SetMaxIter( 5000 );
       solver.SetPrintLevel( step == num_timesteps_ ? 3 : 1 );
       solver.SetPreconditioner( prec );
-      solver.SetOperator( A_total.get() );
+      solver.SetOperator( *system_matrix );
       solver.Mult( rhs, X_free );
 
       X = X_free;

@@ -38,29 +38,25 @@ MfemVectorAssembler::MfemVectorAssembler( MfemVectorSpace space, std::vector<Mfe
   redecomp_values_ = 0.0;
 }
 
-shared::ParVector MfemVectorAssembler::assemble( ExecutionMode execution_mode ) const
+shared::ParVector MfemVectorAssembler::assemble( ExecutionMode execution_mode, const MfemJacobianPath* path ) const
 {
   const bool use_device = isOnDevice( execution_mode );
   const auto memory_space = shared::hypreMemorySpaceForExecution( execution_mode );
   auto* final_fes = const_cast<mfem::ParFiniteElementSpace*>( &space_.final_fes );
-  shared::ParVector result( memory_space, final_fes );
-  result.fill( 0.0 );
   mfem::Vector local;
   local.UseDevice( use_device );
   local.SetSize( final_fes->GetVSize() );
   local = 0.0;
   space_.transfer( redecomp_values_, local );
-  auto* mfem_prolongation = final_fes->Dof_TrueDof_Matrix();
-  const auto source_memory_space = shared::ParSparseMatView::memorySpaceOf( *mfem_prolongation );
-  if ( source_memory_space == memory_space ) {
-    shared::ParSparseMatView source( *mfem_prolongation );
-    source.multTranspose( local, result.get() );
-  } else {
-    shared::ParSparseMatView source( *mfem_prolongation );
-    auto owned_prolongation = source.cloneTo( memory_space );
-    owned_prolongation.multTranspose( local, result.get() );
+  if ( path && path->final_fes == final_fes && path->memory_space == memory_space && !path->ops.empty() ) {
+    return transpose( path->ops.front() ) * local;
   }
-  return result;
+  const shared::ConstParSparseMatView prolongation( *final_fes->Dof_TrueDof_Matrix() );
+  if ( prolongation.memorySpace() == memory_space ) {
+    return transpose( prolongation ) * local;
+  }
+  const auto copy = prolongation.cloneTo( memory_space );
+  return transpose( copy ) * local;
 }
 
 namespace detail {

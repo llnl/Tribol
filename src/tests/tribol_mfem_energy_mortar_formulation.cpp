@@ -196,8 +196,8 @@ TEST_P( MfemEnergyMortarFormulationTest, public_registration_supports_host_execu
     RealT dt = 1.0;
     ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
     const auto& formulation_result = coupling_scheme.getContactFormulationResult();
-    ASSERT_NE( formulation_result.residual, nullptr );
-    ASSERT_NE( formulation_result.df_dx, nullptr );
+    ASSERT_TRUE( formulation_result.residual );
+    ASSERT_TRUE( formulation_result.df_dx );
     ASSERT_TRUE( formulation_result.energy.has_value() );
     EXPECT_GT( *formulation_result.energy, 0.0 );
     if ( reference_energy ) {
@@ -246,16 +246,15 @@ TEST_P( MfemEnergyMortarFormulationTest, zero_gap_keeps_compressive_derivative )
   const auto& zero_gap_result =
       CouplingSchemeManager::getInstance().at( coupling_scheme_id ).getContactFormulationResult();
   ASSERT_TRUE( zero_gap_result.energy.has_value() );
-  ASSERT_NE( zero_gap_result.residual, nullptr );
-  ASSERT_NE( zero_gap_result.df_dx, nullptr );
+  ASSERT_TRUE( zero_gap_result.residual );
+  ASSERT_TRUE( zero_gap_result.df_dx );
   EXPECT_NEAR( *zero_gap_result.energy, 0.0, 1.0e-12 );
-  EXPECT_NEAR( mfem::InnerProduct( MPI_COMM_WORLD, *zero_gap_result.residual, *zero_gap_result.residual ), 0.0,
-               1.0e-12 );
-  mfem::Vector direction( zero_gap_result.df_dx->Width() ), action( zero_gap_result.df_dx->Height() );
+  EXPECT_NEAR( zero_gap_result.residual->dot( *zero_gap_result.residual ), 0.0, 1.0e-12 );
+  mfem::Vector direction( zero_gap_result.df_dx->width() ), action( zero_gap_result.df_dx->height() );
   for ( int dof = 0; dof < direction.Size(); ++dof ) {
     direction[dof] = dof + 1.0;
   }
-  shared::ConstParSparseMatView( *zero_gap_result.df_dx ).mult( direction, action );
+  ( *zero_gap_result.df_dx * direction ).evalTo( action );
   EXPECT_GT( mfem::InnerProduct( MPI_COMM_WORLD, action, action ), 1.0e-12 );
 }
 
@@ -313,106 +312,93 @@ TEST_P( MfemEnergyMortarFormulationTest, returns_owned_outputs_for_each_calculat
   EXPECT_SLIC_ERROR( tribol::getMfemGap( coupling_scheme_id, legacy_gap ) );
   if ( std::get<0>( GetParam() ) == tribol::EnforcementLocation::Nodal ) {
     auto retained_gap_result = formulation.computeNodalGaps( lower_mesh, upper_mesh );
-    ASSERT_NE( retained_gap_result.gap, nullptr );
-    ASSERT_NE( retained_gap_result.weighted_gap_jacobian, nullptr );
-    EXPECT_EQ( retained_gap_result.residual, nullptr );
-    EXPECT_EQ( retained_gap_result.pressure, nullptr );
-    EXPECT_EQ( retained_gap_result.pressure_jacobian, nullptr );
-    EXPECT_EQ( retained_gap_result.df_dx, nullptr );
-    EXPECT_EQ( retained_gap_result.df_dp, nullptr );
+    ASSERT_TRUE( retained_gap_result.gap );
+    ASSERT_TRUE( retained_gap_result.weighted_gap_jacobian );
+    EXPECT_FALSE( retained_gap_result.residual );
+    EXPECT_FALSE( retained_gap_result.pressure );
+    EXPECT_FALSE( retained_gap_result.pressure_jacobian );
+    EXPECT_FALSE( retained_gap_result.df_dx );
+    EXPECT_FALSE( retained_gap_result.df_dp );
     EXPECT_FALSE( retained_gap_result.energy.has_value() );
     EXPECT_FALSE( retained_gap_result.time_step.has_value() );
-    const mfem::HypreParVector retained_gap_copy( *retained_gap_result.gap );
+    const shared::ParVector retained_gap_copy( *retained_gap_result.gap );
     auto subsequent_gap_result = formulation.computeNodalGaps( lower_mesh, upper_mesh );
-    subsequent_gap_result.gap->Add( -1.0, retained_gap_copy );
-    EXPECT_LT( subsequent_gap_result.gap->Norml2(), 1.0e-12 );
-    EXPECT_EQ( retained_gap_result.gap->Norml2(), retained_gap_copy.Norml2() );
+    *subsequent_gap_result.gap -= retained_gap_copy;
+    EXPECT_LT( subsequent_gap_result.gap->localNormL2(), 1.0e-12 );
+    EXPECT_EQ( retained_gap_result.gap->localNormL2(), retained_gap_copy.localNormL2() );
   } else {
     EXPECT_SLIC_ERROR( formulation.computeNodalGaps( lower_mesh, upper_mesh ) );
   }
 
   auto retained_residual_result = formulation.computeNodalResiduals( lower_mesh, upper_mesh, {} );
-  ASSERT_NE( retained_residual_result.residual, nullptr );
-  ASSERT_NE( retained_residual_result.df_dx, nullptr );
+  ASSERT_TRUE( retained_residual_result.residual );
+  ASSERT_TRUE( retained_residual_result.df_dx );
   ASSERT_TRUE( retained_residual_result.energy.has_value() );
   EXPECT_FALSE( retained_residual_result.time_step.has_value() );
-  EXPECT_EQ( retained_residual_result.df_dp, nullptr );
+  EXPECT_FALSE( retained_residual_result.df_dp );
   const bool nodal = std::get<0>( GetParam() ) == tribol::EnforcementLocation::Nodal;
-  EXPECT_EQ( retained_residual_result.pressure_jacobian != nullptr, nodal );
-  EXPECT_EQ( retained_residual_result.gap != nullptr, nodal );
-  EXPECT_EQ( retained_residual_result.pressure != nullptr, nodal );
-  EXPECT_EQ( retained_residual_result.weighted_gap_jacobian != nullptr, nodal );
-  const mfem::HypreParVector retained_residual_copy( *retained_residual_result.residual );
-  ASSERT_GT( retained_residual_copy.Norml2(), 0.0 );
+  EXPECT_EQ( retained_residual_result.pressure_jacobian.has_value(), nodal );
+  EXPECT_EQ( retained_residual_result.gap.has_value(), nodal );
+  EXPECT_EQ( retained_residual_result.pressure.has_value(), nodal );
+  EXPECT_EQ( retained_residual_result.weighted_gap_jacobian.has_value(), nodal );
+  const shared::ParVector retained_residual_copy( *retained_residual_result.residual );
+  ASSERT_GT( retained_residual_copy.localNormL2(), 0.0 );
   auto subsequent_residual_result = formulation.computeNodalResiduals( lower_mesh, upper_mesh, {} );
-  subsequent_residual_result.residual->Add( -1.0, retained_residual_copy );
-  EXPECT_LT( subsequent_residual_result.residual->Norml2(), 1.0e-12 );
+  *subsequent_residual_result.residual -= retained_residual_copy;
+  EXPECT_LT( subsequent_residual_result.residual->localNormL2(), 1.0e-12 );
   EXPECT_NEAR( *subsequent_residual_result.energy, *retained_residual_result.energy, 1.0e-12 );
-  EXPECT_EQ( coupling_scheme.getContactFormulationResult().residual, nullptr );
+  EXPECT_FALSE( coupling_scheme.getContactFormulationResult().residual );
   coupling_scheme.setContactFormulation( nullptr );
   auto retained_residual_difference = *retained_residual_result.residual;
   retained_residual_difference -= retained_residual_copy;
-  EXPECT_EQ( retained_residual_difference.Norml2(), 0.0 );
-  mfem::Vector direction( retained_residual_result.df_dx->Width() );
-  mfem::Vector action( retained_residual_result.df_dx->Height() );
+  EXPECT_EQ( retained_residual_difference.localNormL2(), 0.0 );
+  mfem::Vector direction( retained_residual_result.df_dx->width() );
+  mfem::Vector action( retained_residual_result.df_dx->height() );
   direction = 1.0;
-  shared::ConstParSparseMatView( *retained_residual_result.df_dx ).mult( direction, action );
+  ( *retained_residual_result.df_dx * direction ).evalTo( action );
   EXPECT_TRUE( std::isfinite( action.Norml2() ) );
 }
 
-// Public copy getters preserve native residency by default and honor an explicit destination without changing the
-// coupling scheme's retained results.
-TEST_P( MfemEnergyMortarFormulationTest, result_getters_copy_to_explicit_memory_spaces )
+// The getters reference the assembled entries. A caller can retain independent values across updates by cloning.
+TEST_P( MfemEnergyMortarFormulationTest, result_views_reference_assembled_outputs )
 {
   using namespace tribol;
-  constexpr int contact_rank_count = 1;
-  updateMfemParallelDecomposition( contact_rank_count, true );
+  updateMfemParallelDecomposition( 1, true );
   RealT dt = 1.0;
   ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
-  auto& coupling_scheme = CouplingSchemeManager::getInstance().at( coupling_scheme_id );
-  const auto native_memory_space = coupling_scheme.getMfemJacobianData()->memorySpace();
+  const auto& scheme = CouplingSchemeManager::getInstance().at( coupling_scheme_id );
+  const auto& cached = scheme.getContactFormulationResult();
+  ASSERT_TRUE( cached.residual );
+  const auto residual = getMfemContactResidual( coupling_scheme_id );
+  EXPECT_EQ( &residual.localValues(), &cached.residual->localValues() );
+  const auto jacobian = getMfemDfDx( coupling_scheme_id );
+  ASSERT_TRUE( jacobian );
+  EXPECT_EQ( jacobian->memorySpace(), residual.memorySpace() );
+  EXPECT_FALSE( getMfemDfDp( coupling_scheme_id ) );
 
-  const auto native_residual = getMfemContactResidual( coupling_scheme_id );
-  const auto host_residual = getMfemContactResidual( coupling_scheme_id, shared::MemorySpace::Host );
-  EXPECT_EQ( shared::ParVectorView::memorySpaceOf( native_residual ), native_memory_space );
-  EXPECT_EQ( shared::ParVectorView::memorySpaceOf( host_residual ), shared::MemorySpace::Host );
-
-  const auto native_dfdx = getMfemDfDx( coupling_scheme_id );
-  const auto host_dfdx = getMfemDfDx( coupling_scheme_id, shared::MemorySpace::Host );
-  ASSERT_NE( native_dfdx, nullptr );
-  ASSERT_NE( host_dfdx, nullptr );
-  EXPECT_NE( native_dfdx.get(), host_dfdx.get() );
-  EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( *native_dfdx ), native_memory_space );
-  EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( *host_dfdx ), shared::MemorySpace::Host );
-
-  const bool uses_nodal_enforcement = std::get<0>( GetParam() ) == EnforcementLocation::Nodal;
-  if ( uses_nodal_enforcement ) {
-    const auto host_gap = getMfemContactGap( coupling_scheme_id, shared::MemorySpace::Host );
-    const auto host_pressure = getMfemContactPressure( coupling_scheme_id, shared::MemorySpace::Host );
-    const auto host_gap_jacobian = getMfemWeightedGapJacobian( coupling_scheme_id, shared::MemorySpace::Host );
-    const auto pressure_jacobian = getMfemContactPressureJacobian( coupling_scheme_id );
-    EXPECT_EQ( shared::ParVectorView::memorySpaceOf( host_gap ), shared::MemorySpace::Host );
-    EXPECT_EQ( shared::ParVectorView::memorySpaceOf( host_pressure ), shared::MemorySpace::Host );
-    ASSERT_NE( host_gap_jacobian, nullptr );
-    ASSERT_NE( pressure_jacobian, nullptr );
-    EXPECT_EQ( pressure_jacobian->Height(), host_pressure.Size() );
-    EXPECT_EQ( pressure_jacobian->Width(), coordinate_space_->GetTrueVSize() );
-    EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( *host_gap_jacobian ), shared::MemorySpace::Host );
-  } else {
-    EXPECT_EQ( getMfemContactPressureJacobian( coupling_scheme_id ), nullptr );
+  const bool nodal = std::get<0>( GetParam() ) == EnforcementLocation::Nodal;
+  const auto gap = getMfemContactGap( coupling_scheme_id );
+  const auto pressure = getMfemContactPressure( coupling_scheme_id );
+  ASSERT_EQ( gap.has_value(), nodal );
+  ASSERT_EQ( pressure.has_value(), nodal );
+  EXPECT_EQ( getMfemWeightedGapJacobian( coupling_scheme_id ).has_value(), nodal );
+  const auto pressure_jacobian = getMfemContactPressureJacobian( coupling_scheme_id );
+  ASSERT_EQ( pressure_jacobian.has_value(), nodal );
+  if ( nodal ) {
+    EXPECT_EQ( &gap->localValues(), &cached.gap->localValues() );
+    EXPECT_EQ( &pressure->localValues(), &cached.pressure->localValues() );
+    EXPECT_EQ( pressure_jacobian->height(), pressure->size() );
+    EXPECT_EQ( pressure_jacobian->width(), coordinate_space_->GetTrueVSize() );
   }
 
-  EXPECT_EQ( getMfemDfDp( coupling_scheme_id, shared::MemorySpace::Host ), nullptr );
-
-#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
-  const auto device_residual = getMfemContactResidual( coupling_scheme_id, shared::MemorySpace::Device );
-  const auto device_dfdx = getMfemDfDx( coupling_scheme_id, shared::MemorySpace::Device );
-  EXPECT_EQ( shared::ParVectorView::memorySpaceOf( device_residual ), shared::MemorySpace::Device );
-  ASSERT_NE( device_dfdx, nullptr );
-  EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( *device_dfdx ), shared::MemorySpace::Device );
-  EXPECT_EQ( shared::ParVectorView::memorySpaceOf( native_residual ), native_memory_space );
-  EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( *native_dfdx ), native_memory_space );
-#endif
+  const auto retained = residual.cloneTo( shared::MemorySpace::Host );
+  const auto norm_squared = retained.dot( retained );
+  ASSERT_GT( norm_squared, 0.0 );
+  auto independent = residual.copyToMfem();
+  independent = 0.0;
+  EXPECT_NEAR( residual.dot( residual ), norm_squared, 1.0e-12 * norm_squared );
+  ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
+  EXPECT_EQ( retained.dot( retained ), norm_squared );
 }
 
 // Springs in series must scale the residual, Jacobian, and energy for either location and each host Gauss rule.
@@ -428,12 +414,12 @@ TEST_P( MfemEnergyMortarFormulationTest, accepts_series_penalty_stiffness )
   ASSERT_TRUE( coupling_scheme.init() );
   const auto series_penalty_result = coupling_scheme.getContactFormulation()->computeNodalResiduals(
       coupling_scheme.getMesh1().getView(), coupling_scheme.getMesh2().getView(), {} );
-  mfem::Vector direction( series_penalty_result.df_dx->Width() );
-  mfem::Vector series_penalty_jacobian_action( series_penalty_result.df_dx->Height() );
+  mfem::Vector direction( series_penalty_result.df_dx->width() );
+  mfem::Vector series_penalty_jacobian_action( series_penalty_result.df_dx->height() );
   for ( int dof = 0; dof < direction.Size(); ++dof ) {
     direction[dof] = 1.0 + 0.1 * dof;
   }
-  shared::ConstParSparseMatView( *series_penalty_result.df_dx ).mult( direction, series_penalty_jacobian_action );
+  ( *series_penalty_result.df_dx * direction ).evalTo( series_penalty_jacobian_action );
   for ( const auto execution_mode : { ExecutionMode::Sequential
 #ifdef TRIBOL_USE_OPENMP
                                       ,
@@ -469,16 +455,16 @@ TEST_P( MfemEnergyMortarFormulationTest, accepts_series_penalty_stiffness )
     } );
     auto average_penalty_result = average_penalty_formulation->computeNodalResiduals(
         coupling_scheme.getMesh1().getView(), coupling_scheme.getMesh2().getView(), {} );
-    ASSERT_NE( average_penalty_result.residual, nullptr );
-    ASSERT_NE( average_penalty_result.df_dx, nullptr );
+    ASSERT_TRUE( average_penalty_result.residual );
+    ASSERT_TRUE( average_penalty_result.df_dx );
     ASSERT_TRUE( average_penalty_result.energy.has_value() );
     // The stiffnesses 2 and 6 give series stiffness 1.5 instead of the default arithmetic mean 4.
     constexpr RealT stiffness_ratio = 1.5 / 4.0;
-    average_penalty_result.residual->Add( -stiffness_ratio, *series_penalty_result.residual );
-    EXPECT_LT( average_penalty_result.residual->Norml2(), 1.0e-11 );
+    *average_penalty_result.residual -= stiffness_ratio * *series_penalty_result.residual;
+    EXPECT_LT( average_penalty_result.residual->localNormL2(), 1.0e-11 );
     EXPECT_NEAR( *average_penalty_result.energy, stiffness_ratio * *series_penalty_result.energy, 1.0e-11 );
-    mfem::Vector average_penalty_jacobian_action( average_penalty_result.df_dx->Height() );
-    shared::ConstParSparseMatView( *average_penalty_result.df_dx ).mult( direction, average_penalty_jacobian_action );
+    mfem::Vector average_penalty_jacobian_action( average_penalty_result.df_dx->height() );
+    ( *average_penalty_result.df_dx * direction ).evalTo( average_penalty_jacobian_action );
     average_penalty_jacobian_action.Add( -stiffness_ratio, series_penalty_jacobian_action );
     EXPECT_LT( average_penalty_jacobian_action.Norml2(), 1.0e-11 );
   }
@@ -528,8 +514,8 @@ TEST_P( MfemEnergyMortarFormulationTest, keeps_penalty_fixed_until_formulation_i
   const auto original_penalty_result = compute_residual();
   const auto check_unchanged = [&] {
     auto unchanged_penalty_result = compute_residual();
-    unchanged_penalty_result.residual->Add( -1.0, *original_penalty_result.residual );
-    EXPECT_LT( unchanged_penalty_result.residual->Norml2(), 1.0e-12 );
+    *unchanged_penalty_result.residual -= *original_penalty_result.residual;
+    EXPECT_LT( unchanged_penalty_result.residual->localNormL2(), 1.0e-12 );
     EXPECT_EQ( unchanged_penalty_result.energy, original_penalty_result.energy );
   };
   mesh_data.ClearAllPenaltyData();
@@ -550,8 +536,8 @@ TEST_P( MfemEnergyMortarFormulationTest, keeps_penalty_fixed_until_formulation_i
   EXPECT_FALSE( coupling_scheme.hasContactFormulation() );
   ASSERT_TRUE( coupling_scheme.init() );
   auto rebuilt_penalty_result = compute_residual();
-  rebuilt_penalty_result.residual->Add( -2.0, *original_penalty_result.residual );
-  EXPECT_LT( rebuilt_penalty_result.residual->Norml2(), 1.0e-12 );
+  *rebuilt_penalty_result.residual -= 2.0 * *original_penalty_result.residual;
+  EXPECT_LT( rebuilt_penalty_result.residual->localNormL2(), 1.0e-12 );
   EXPECT_NEAR( *rebuilt_penalty_result.energy, 2.0 * *original_penalty_result.energy, 1.0e-12 );
 }
 
@@ -582,7 +568,7 @@ TEST_P( MfemEnergyMortarRegistrationTest, constructs_formulation_during_update )
   tribol::updateMfemParallelDecomposition( contact_rank_count, true );
   ASSERT_EQ( tribol::update( coupling_scheme_id, 0.0, dt ), 0 );
   ASSERT_TRUE( coupling_scheme.hasContactFormulation() );
-  EXPECT_GT( tribol::getMfemContactResidual( 0 ).Norml2(), 0.0 );
+  EXPECT_GT( tribol::getMfemContactResidual( 0 ).localNormL2(), 0.0 );
 }
 
 // init() can construct the formulation and its field rows on an existing decomposition without refreshing geometry.
@@ -603,9 +589,9 @@ TEST_P( MfemEnergyMortarRegistrationTest, constructs_formulation_on_existing_dec
   EXPECT_FALSE( coupling_scheme.getMesh2().getNodalFields().m_is_node_gap_set );
   const auto formulation_result = coupling_scheme.getContactFormulation()->computeNodalResiduals(
       coupling_scheme.getMesh1().getView(), coupling_scheme.getMesh2().getView(), {} );
-  ASSERT_NE( formulation_result.residual, nullptr );
+  ASSERT_TRUE( formulation_result.residual );
   ASSERT_TRUE( formulation_result.energy.has_value() );
-  EXPECT_GT( formulation_result.residual->Norml2(), 0.0 );
+  EXPECT_GT( formulation_result.residual->localNormL2(), 0.0 );
 }
 
 // Rejected mesh stiffnesses must leave both the installed formulation and its registered inputs unchanged.
@@ -678,20 +664,20 @@ TEST( MfemEnergyMortarConfiguration, rejects_quadrature_point_lm_without_releasi
   tribol::setMfemKinematicConstantPenalty( coupling_scheme_id, configured_penalty, configured_penalty );
   auto& coupling_scheme = tribol::CouplingSchemeManager::getInstance().at( coupling_scheme_id );
   ASSERT_FALSE( coupling_scheme.hasContactFormulation() );
-  auto* multiplier = &tribol::getMfemContactPressure( coupling_scheme_id );
+  auto multiplier = tribol::getMfemContactMultiplier( coupling_scheme_id );
   ASSERT_FALSE( coupling_scheme.hasContactFormulation() );
   ASSERT_TRUE( coupling_scheme.init() );
-  EXPECT_EQ( &tribol::getMfemContactPressure( coupling_scheme_id ), multiplier );
-  *multiplier = 2.0;
-  const tribol::RealT multiplier_norm = multiplier->Norml2();
+  EXPECT_EQ( &tribol::getMfemContactMultiplier( coupling_scheme_id ).localValues(), &multiplier.localValues() );
+  multiplier.fill( 2.0 );
+  const tribol::RealT multiplier_norm = multiplier.localNormL2();
   constexpr int minimum_three_point_order = two_point_polynomial_order + 1;
   tribol::setQuadratureOrder( coupling_scheme_id, minimum_three_point_order );
   EXPECT_FALSE( coupling_scheme.hasContactFormulation() );
-  EXPECT_EQ( &tribol::getMfemContactPressure( coupling_scheme_id ), multiplier );
-  EXPECT_EQ( multiplier->Norml2(), multiplier_norm );
+  EXPECT_EQ( &tribol::getMfemContactMultiplier( coupling_scheme_id ).localValues(), &multiplier.localValues() );
+  EXPECT_EQ( multiplier.localNormL2(), multiplier_norm );
   ASSERT_TRUE( coupling_scheme.init() );
-  EXPECT_EQ( &tribol::getMfemContactPressure( coupling_scheme_id ), multiplier );
-  EXPECT_EQ( multiplier->Norml2(), multiplier_norm );
+  EXPECT_EQ( &tribol::getMfemContactMultiplier( coupling_scheme_id ).localValues(), &multiplier.localValues() );
+  EXPECT_EQ( multiplier.localNormL2(), multiplier_norm );
   auto* formulation = coupling_scheme.getContactFormulation();
   auto* submesh_data = coupling_scheme.getMfemSubmeshData();
   auto* jacobian_data = coupling_scheme.getMfemJacobianData();
@@ -702,7 +688,7 @@ TEST( MfemEnergyMortarConfiguration, rejects_quadrature_point_lm_without_releasi
   EXPECT_EQ( coupling_scheme.getContactFormulation(), formulation );
   EXPECT_EQ( coupling_scheme.getMfemSubmeshData(), submesh_data );
   EXPECT_EQ( coupling_scheme.getMfemJacobianData(), jacobian_data );
-  EXPECT_EQ( &tribol::getMfemContactPressure( coupling_scheme_id ), multiplier );
+  EXPECT_EQ( &tribol::getMfemContactMultiplier( coupling_scheme_id ).localValues(), &multiplier.localValues() );
 }
 
 // LM residuals must read the multiplier passed in ContactFormulationInputs, not the submesh pressure field.
@@ -738,33 +724,33 @@ TEST( MfemEnergyMortarConfiguration, lm_residuals_use_supplied_multiplier )
   constexpr tribol::RealT multiplier_value = 2.0;
   // A different value in the submesh pressure field must not affect the calculation.
   constexpr tribol::RealT ignored_pressure_value = 5.0;
-  auto& multiplier = tribol::getMfemContactPressure( coupling_scheme_id );
-  multiplier = multiplier_value;
+  auto multiplier = tribol::getMfemContactMultiplier( coupling_scheme_id );
+  multiplier.fill( multiplier_value );
   tribol::getMfemPressure( coupling_scheme_id ) = ignored_pressure_value;
   tribol::ContactFormulationInputs inputs;
-  inputs.multiplier = &multiplier;
+  inputs.multiplier = multiplier;
   const auto multiplier_result = formulation->computeNodalResiduals( lower_mesh, upper_mesh, inputs );
-  ASSERT_NE( multiplier_result.pressure, nullptr );
-  ASSERT_NE( multiplier_result.gap, nullptr );
+  ASSERT_TRUE( multiplier_result.pressure );
+  ASSERT_TRUE( multiplier_result.gap );
   ASSERT_TRUE( multiplier_result.energy.has_value() );
-  mfem::Vector pressure_error( *multiplier_result.pressure );
-  pressure_error -= multiplier;
-  EXPECT_EQ( pressure_error.Normlinf(), 0.0 );
-  const tribol::RealT weighted_gap_sum =
-      mfem::InnerProduct( MPI_COMM_WORLD, *multiplier_result.gap, *multiplier_result.gap );
-  ASSERT_GT( weighted_gap_sum, 0.0 ) << "The configuration must produce nonzero weighted gaps.";
-  EXPECT_NEAR( *multiplier_result.energy, mfem::InnerProduct( MPI_COMM_WORLD, multiplier, *multiplier_result.gap ),
-               1.0e-12 );
+  const auto pressure_error = *multiplier_result.pressure - multiplier;
+  EXPECT_EQ( pressure_error.normL2(), 0.0 );
+  const auto& gap = *multiplier_result.gap;
+  ASSERT_GT( gap.normL2(), 0.0 ) << "The configuration must produce nonzero weighted gaps.";
+  EXPECT_NEAR( *multiplier_result.energy, multiplier.dot( gap ), 1.0e-12 );
 
   tribol::RealT dt = 1.0;
   ASSERT_EQ( tribol::update( coupling_scheme_id, 0.0, dt ), 0 );
-  const auto host_memory_space = shared::MemorySpace::Host;
-  const auto dfdp_copy = tribol::getMfemDfDp( coupling_scheme_id, host_memory_space );
-  const auto pressure_copy = tribol::getMfemContactPressure( coupling_scheme_id, host_memory_space );
-  ASSERT_NE( dfdp_copy, nullptr );
-  EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( *dfdp_copy ), host_memory_space );
-  EXPECT_EQ( shared::ParVectorView::memorySpaceOf( pressure_copy ), host_memory_space );
-  EXPECT_EQ( &tribol::getMfemContactPressure( coupling_scheme_id ), &multiplier );
+  ASSERT_TRUE( tribol::getMfemDfDp( coupling_scheme_id ) );
+  const auto pressure = tribol::getMfemContactPressure( coupling_scheme_id );
+  ASSERT_TRUE( pressure );
+  // Editing the next multiplier input must not change the pressure used by the last assembly.
+  multiplier.fill( 3.0 );
+  EXPECT_EQ( pressure->max(), multiplier_value );
+  EXPECT_EQ( tribol::getMfemContactMultiplier( coupling_scheme_id ).max(), 3.0 );
+  ASSERT_EQ( tribol::update( coupling_scheme_id, 0.0, dt ), 0 );
+  ASSERT_TRUE( tribol::getMfemContactPressure( coupling_scheme_id ) );
+  EXPECT_EQ( tribol::getMfemContactPressure( coupling_scheme_id )->max(), 3.0 );
 }
 
 // Energy Mortar uses scalar transfer data for nodal assembly but returns gap and pressure through its result.
@@ -790,7 +776,7 @@ TEST_P( MfemEnergyMortarFormulationTest, switches_locations_without_rebuilding_t
   constexpr int contact_rank_count = 1;
   tribol::updateMfemParallelDecomposition( contact_rank_count, true );
   auto& coupling_scheme = tribol::CouplingSchemeManager::getInstance().at( coupling_scheme_id );
-  std::array<std::unique_ptr<mfem::HypreParVector>, 2> previous_residuals;
+  std::array<std::unique_ptr<shared::ParVector>, 2> previous_residuals;
   std::array<std::optional<tribol::RealT>, 2> previous_energies;
   for ( const auto location : { tribol::EnforcementLocation::Nodal, tribol::EnforcementLocation::QuadraturePoint,
                                 tribol::EnforcementLocation::Nodal, tribol::EnforcementLocation::QuadraturePoint } ) {
@@ -805,30 +791,30 @@ TEST_P( MfemEnergyMortarFormulationTest, switches_locations_without_rebuilding_t
     }
     ASSERT_TRUE( coupling_scheme.init() );
     EXPECT_EQ( coupling_scheme.hasMfemSubmeshData(), nodal );
-    EXPECT_EQ( coupling_scheme.getContactFormulationResult().residual, nullptr );
+    EXPECT_FALSE( coupling_scheme.getContactFormulationResult().residual );
     EXPECT_FALSE( coupling_scheme.getMesh1().getNodalFields().m_is_node_gap_set );
     EXPECT_FALSE( coupling_scheme.getMesh1().getNodalFields().m_is_node_pressure_set );
     auto location_result = coupling_scheme.getContactFormulation()->computeNodalResiduals(
         coupling_scheme.getMesh1().getView(), coupling_scheme.getMesh2().getView(), {} );
-    ASSERT_NE( location_result.residual, nullptr );
-    ASSERT_NE( location_result.df_dx, nullptr );
+    ASSERT_TRUE( location_result.residual );
+    ASSERT_TRUE( location_result.df_dx );
     ASSERT_TRUE( location_result.energy.has_value() );
-    EXPECT_EQ( location_result.gap != nullptr, nodal );
-    EXPECT_EQ( location_result.pressure != nullptr, nodal );
-    EXPECT_EQ( location_result.weighted_gap_jacobian != nullptr, nodal );
+    EXPECT_EQ( location_result.gap.has_value(), nodal );
+    EXPECT_EQ( location_result.pressure.has_value(), nodal );
+    EXPECT_EQ( location_result.weighted_gap_jacobian.has_value(), nodal );
     const int index = nodal ? 0 : 1;
     if ( previous_residuals[index] ) {
       auto residual_difference = *location_result.residual;
       residual_difference -= *previous_residuals[index];
-      EXPECT_LT( residual_difference.Norml2(), 1.0e-12 );
+      EXPECT_LT( residual_difference.localNormL2(), 1.0e-12 );
       EXPECT_NEAR( *location_result.energy, *previous_energies[index], 1.0e-12 );
     } else {
-      previous_residuals[index] = std::make_unique<mfem::HypreParVector>( *location_result.residual );
+      previous_residuals[index] = std::make_unique<shared::ParVector>( *location_result.residual );
       previous_energies[index] = location_result.energy;
     }
-    mfem::Vector direction( location_result.df_dx->Width() ), jacobian_action( location_result.df_dx->Height() );
+    mfem::Vector direction( location_result.df_dx->width() ), jacobian_action( location_result.df_dx->height() );
     direction = 1.0;
-    shared::ConstParSparseMatView( *location_result.df_dx ).mult( direction, jacobian_action );
+    ( *location_result.df_dx * direction ).evalTo( jacobian_action );
     EXPECT_TRUE( std::isfinite( jacobian_action.Norml2() ) );
   }
 }
@@ -852,8 +838,8 @@ TEST_P( MfemEnergyMortarFormulationTest, uses_updated_penalties_without_redecomp
   ASSERT_TRUE( coupling_scheme.init() );
   auto updated_penalty_result = coupling_scheme.getContactFormulation()->computeNodalResiduals(
       coupling_scheme.getMesh1().getView(), coupling_scheme.getMesh2().getView(), {} );
-  updated_penalty_result.residual->Add( -2.0, original_residual );
-  EXPECT_LT( updated_penalty_result.residual->Norml2(), 1.0e-11 );
+  *updated_penalty_result.residual -= 2.0 * original_residual;
+  EXPECT_LT( updated_penalty_result.residual->localNormL2(), 1.0e-11 );
   EXPECT_NEAR( *updated_penalty_result.energy, 2.0 * original_energy, 1.0e-11 );
 }
 
@@ -892,23 +878,25 @@ TEST_P( MfemEnergyMortarFormulationTest, nodal_activation_preserves_only_compres
         return lagrange_multiplier_formulation.computeNodalGaps( coupling_scheme.getMesh1().getView(),
                                                                  coupling_scheme.getMesh2().getView() );
       } );
-  mfem::Vector direction( coordinate_space_->GetTrueVSize() ), penalty_action( penalty_gap_result.gap->Size() ),
-      signed_gap_action( signed_gap_result.gap->Size() );
+  mfem::Vector direction( coordinate_space_->GetTrueVSize() ), penalty_action( penalty_gap_result.gap->size() ),
+      signed_gap_action( signed_gap_result.gap->size() );
   direction = 0.0;
   for ( int dof = 0; dof < direction.Size(); ++dof ) {
     direction[dof] = dof + 1.0;
   }
-  shared::ConstParSparseMatView( *penalty_gap_result.weighted_gap_jacobian ).mult( direction, penalty_action );
-  shared::ConstParSparseMatView( *signed_gap_result.weighted_gap_jacobian ).mult( direction, signed_gap_action );
+  ( *penalty_gap_result.weighted_gap_jacobian * direction ).evalTo( penalty_action );
+  ( *signed_gap_result.weighted_gap_jacobian * direction ).evalTo( signed_gap_action );
+  const auto* signed_gap = signed_gap_result.gap->localValues().HostRead();
+  const auto* penalty_gap = penalty_gap_result.gap->localValues().HostRead();
   int local_open = 0, local_closed = 0;
-  for ( int node = 0; node < signed_gap_result.gap->Size(); ++node ) {
-    if ( ( *signed_gap_result.gap )[node] > 1.0e-12 ) {
+  for ( int node = 0; node < signed_gap_result.gap->size(); ++node ) {
+    if ( signed_gap[node] > 1.0e-12 ) {
       ++local_open;
-      EXPECT_EQ( ( *penalty_gap_result.gap )[node], 0.0 );
+      EXPECT_EQ( penalty_gap[node], 0.0 );
       EXPECT_NEAR( penalty_action[node], 0.0, 1.0e-12 );
-    } else if ( ( *signed_gap_result.gap )[node] < -1.0e-12 ) {
+    } else if ( signed_gap[node] < -1.0e-12 ) {
       ++local_closed;
-      EXPECT_LT( ( *penalty_gap_result.gap )[node], 0.0 );
+      EXPECT_LT( penalty_gap[node], 0.0 );
       EXPECT_NEAR( penalty_action[node], signed_gap_action[node], 1.0e-12 );
     }
   }
@@ -953,30 +941,28 @@ TEST_P( MfemEnergyMortarFormulationTest, assembled_residual_and_jacobian_match_d
   const auto backward_result = evaluate_at( -step );
 
   const tribol::RealT directional_residual =
-      mfem::InnerProduct( MPI_COMM_WORLD, *base_result.residual, coordinate_true_direction );
+      mfem::InnerProduct( MPI_COMM_WORLD, base_result.residual->localValues(), coordinate_true_direction );
   const tribol::RealT finite_difference_energy = ( *forward_result.energy - *backward_result.energy ) / ( 2.0 * step );
   EXPECT_NEAR( directional_residual, finite_difference_energy, 1.0e-5 );
 
   mfem::Vector jacobian_action( coordinate_space_->GetTrueVSize() );
-  shared::ConstParSparseMatView( *base_result.df_dx ).mult( coordinate_true_direction, jacobian_action );
-  mfem::Vector finite_difference_residual( *forward_result.residual );
-  finite_difference_residual -= *backward_result.residual;
+  ( *base_result.df_dx * coordinate_true_direction ).evalTo( jacobian_action );
+  auto finite_difference_residual = *forward_result.residual - *backward_result.residual;
   finite_difference_residual *= 1.0 / ( 2.0 * step );
-  jacobian_action -= finite_difference_residual;
+  jacobian_action -= finite_difference_residual.localValues();
   const tribol::RealT jacobian_error =
       std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, jacobian_action, jacobian_action ) );
   EXPECT_LT( jacobian_error, 2.0e-4 );
 
   if ( std::get<0>( GetParam() ) == tribol::EnforcementLocation::Nodal ) {
-    ASSERT_NE( base_result.pressure, nullptr );
-    ASSERT_NE( base_result.pressure_jacobian, nullptr );
-    EXPECT_GT( mfem::InnerProduct( MPI_COMM_WORLD, *base_result.pressure, *base_result.pressure ), 0.0 );
-    mfem::Vector pressure_change( base_result.pressure->Size() );
-    shared::ConstParSparseMatView( *base_result.pressure_jacobian ).mult( coordinate_true_direction, pressure_change );
-    mfem::Vector finite_difference_pressure( *forward_result.pressure );
-    finite_difference_pressure -= *backward_result.pressure;
+    ASSERT_TRUE( base_result.pressure );
+    ASSERT_TRUE( base_result.pressure_jacobian );
+    EXPECT_GT( base_result.pressure->dot( *base_result.pressure ), 0.0 );
+    mfem::Vector pressure_change( base_result.pressure->size() );
+    ( *base_result.pressure_jacobian * coordinate_true_direction ).evalTo( pressure_change );
+    auto finite_difference_pressure = *forward_result.pressure - *backward_result.pressure;
     finite_difference_pressure *= 1.0 / ( 2.0 * step );
-    pressure_change -= finite_difference_pressure;
+    pressure_change -= finite_difference_pressure.localValues();
     const tribol::RealT pressure_error =
         std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, pressure_change, pressure_change ) );
     EXPECT_LT( pressure_error, 2.0e-4 );

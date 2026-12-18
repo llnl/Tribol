@@ -20,6 +20,7 @@
 #include "tribol/assembly/AssemblePairs.hpp"
 #include "tribol/physics/ContactFormulation.hpp"
 #include "tribol/search/PairListBuilder.hpp"
+#include <optional>
 #include <utility>
 #include "tribol/enforcement/PenaltyStiffness.hpp"
 #endif
@@ -82,28 +83,37 @@ EnergyMortarNodalQuantities evaluateAndAssembleNodalQuantities( const ArrayT<Int
 /**
  * @brief Assemble the coordinate Hessian of fixed nodal weights contracted with pair gap and area integrals.
  * @tparam PairFunction Pair function returning weighted gaps followed by areas.
- * @tparam WeightReader Device-callable node reader returning gap and area weights in that order.
  * @tparam Exec Concrete execution mode for evaluation and numerical assembly.
  * @param pairs Current accepted pair list.
  * @param mesh1 Current first mesh, whose scalar finite-element nodes carry the weights.
  * @param mesh2 Current second mesh.
  * @param pair_function Fixed pair-function configuration.
  * @param mesh_data Current displacement transfer data.
+ * @param submesh_data Transfers scalar true-DOF weights to the nodes used for pair evaluation.
  * @param jacobian_data Current Jacobian transfer data.
- * @param read_weights Reader indexed by scalar submesh node.
+ * @param gap_weights True-DOF weights for the weighted gap.
+ * @param area_weights True-DOF weights for tributary area, or std::nullopt for zero area weights.
  * @return Coordinate Hessian assembled on parent true DOFs.
  * @note Reports a SLIC error if geometry or assembly dimensions are invalid.
  * @note Reports a SLIC error if pair buffers or matrix storage exceed the supported index range.
  */
-template <ExecutionMode Exec, typename PairFunction, typename WeightReader>
-shared::ParSparseMat assembleWeightedNodalHessian( const ArrayT<InterfacePair>& pairs, MeshData::Viewer mesh1,
-                                                   MeshData::Viewer mesh2, const PairFunction& pair_function,
-                                                   const MfemMeshData& mesh_data, const MfemJacobianData& jacobian_data,
-                                                   WeightReader read_weights )
+template <ExecutionMode Exec, typename PairFunction>
+shared::ParSparseMat assembleWeightedNodalHessian(
+    const ArrayT<InterfacePair>& pairs, MeshData::Viewer mesh1, MeshData::Viewer mesh2,
+    const PairFunction& pair_function, const MfemMeshData& mesh_data, const MfemSubmeshData& submesh_data,
+    const MfemJacobianData& jacobian_data, const shared::ConstParVectorView& gap_weights,
+    std::optional<shared::ConstParVectorView> area_weights = std::nullopt )
 {
   using PairNodalGap = typename PairFunction::PairNodalGap;
   constexpr IndexT num_nodes = PairFunction::num_nodes;
   static_assert( PairFunction::size_values == 2 * num_nodes );
+  const auto gap_field = submesh_data.TransferTrueDofsToRedecomp( gap_weights.localValues() );
+  const auto area_field =
+      area_weights ? submesh_data.TransferTrueDofsToRedecomp( area_weights->localValues() ) : mfem::GridFunction{};
+  const bool use_device = isOnDevice( Exec );
+  const Array1DView<const RealT> gap( gap_field.Read( use_device ), gap_field.Size() );
+  const Array1DView<const RealT> area( area_field.Read( use_device ), area_field.Size() );
+
   const IndexT num_pairs = pairs.size();
   const auto pairs_view = pairs.view();
   const auto connectivity = mesh1.getConnectivity();
@@ -112,9 +122,10 @@ shared::ParSparseMat assembleWeightedNodalHessian( const ArrayT<InterfacePair>& 
         MdArray<RealT, PairFunction::size_values> weights{};
         const auto nodes = connectivity( pairs_view[pair_index].element_id1_ );
         for ( IndexT node = 0; node < num_nodes; ++node ) {
-          const auto nodal_weights = read_weights( nodes[node] );
-          weights[PairNodalGap::weightedGapIndex( node )] = nodal_weights[0];
-          weights[PairNodalGap::tributaryAreaIndex( node )] = nodal_weights[1];
+          weights[PairNodalGap::weightedGapIndex( node )] = gap[nodes[node]];
+          if ( area.size() > 0 ) {
+            weights[PairNodalGap::tributaryAreaIndex( node )] = area[nodes[node]];
+          }
         }
         return weights;
       } );
@@ -185,76 +196,68 @@ struct NodalPenaltyEnforcement {
                                             [[maybe_unused]] const ContactFormulationInputs& inputs ) const
   {
     const auto algebra_memory_space = jacobian_data.memorySpace();
-    const auto make_vector = [&] {
-      shared::ParVector vector( algebra_memory_space,
-                                const_cast<mfem::ParFiniteElementSpace*>( &submesh_data.GetSubmeshFESpace() ) );
-      vector.fill( 0.0 );
-      return vector;
-    };
-    auto gap_weights = make_vector();
-    auto area_weights = make_vector();
-    auto d2energy_dweighted_gap2 = make_vector();
-    auto d2energy_dweighted_gap_dtributary_area = make_vector();
-    auto d2energy_dtributary_area2 = make_vector();
-    const int allocator_id = pairs.getAllocatorID();
-    Array1D<RealT> nodal_energy( gap_weights.size(), gap_weights.size(), allocator_id );
-    const bool use_device = isOnDevice( Exec );
-    const auto* weighted_gap = quantities.weighted_gap.values.get().Read( use_device );
-    const auto* area = quantities.tributary_area.values.get().Read( use_device );
-    auto* gap_weight = gap_weights.get().Write( use_device );
-    auto* area_weight = area_weights.get().Write( use_device );
-    auto* gap_gap_data = d2energy_dweighted_gap2.get().Write( use_device );
-    auto* gap_area_data = d2energy_dweighted_gap_dtributary_area.get().Write( use_device );
-    auto* area_area_data = d2energy_dtributary_area2.get().Write( use_device );
-    auto* nodal_energy_data = nodal_energy.data();
+    // Pair evaluation can run on a GPU even when HYPRE assembles the true-DOF vectors on the host.
+    constexpr auto nodal_exec = shared::hypreExecutionMode( Exec );
+    if ( algebra_memory_space != shared::memorySpaceForExecution( nodal_exec ) ||
+         quantities.weighted_gap.values.memorySpace() != algebra_memory_space ||
+         quantities.tributary_area.values.memorySpace() != algebra_memory_space ) {
+      SLIC_ERROR( "Nodal penalty vectors and Jacobians must use the same HYPRE memory space." );
+      return {};
+    }
+    auto* submesh_fes = const_cast<mfem::ParFiniteElementSpace*>( &submesh_data.GetSubmeshFESpace() );
+    shared::ParVector gap_weights( algebra_memory_space, submesh_fes );
+    shared::ParVector area_weights( algebra_memory_space, submesh_fes );
+    shared::ParVector d2energy_dweighted_gap2( algebra_memory_space, submesh_fes );
+    shared::ParVector d2energy_dweighted_gap_dtributary_area( algebra_memory_space, submesh_fes );
+    shared::ParVector d2energy_dtributary_area2( algebra_memory_space, submesh_fes );
+    const auto weighted_gap = quantities.weighted_gap.values.read();
+    const auto area = quantities.tributary_area.values.read();
+    auto gap_weight = gap_weights.write();
+    auto area_weight = area_weights.write();
+    auto gap_gap = d2energy_dweighted_gap2.write();
+    auto gap_area = d2energy_dweighted_gap_dtributary_area.write();
+    auto area_area = d2energy_dtributary_area2.write();
     const RealT penalty_stiffness = penalty;
-    forAllExec<Exec>( gap_weights.size(), [=] TRIBOL_HOST_DEVICE( IndexT node ) {
-      const auto partials =
-          EnergyMortarNodalPenaltyPartials::evaluate( weighted_gap[node], area[node], penalty_stiffness );
-      nodal_energy_data[node] = partials.energy;
-      gap_weight[node] = partials.denergy_dweighted_gap;
-      area_weight[node] = partials.denergy_dtributary_area;
-      gap_gap_data[node] = partials.d2energy_dweighted_gap2;
-      gap_area_data[node] = partials.d2energy_dweighted_gap_dtributary_area;
-      area_area_data[node] = partials.d2energy_dtributary_area2;
-    } );
-    const RealT energy = GlobalScalarAssembler::sum<Exec>(
-        gap_weights.size(), [=] TRIBOL_HOST_DEVICE( IndexT node ) { return nodal_energy_data[node]; },
-        gap_weights.get().GetComm() );
+    const RealT energy = GlobalScalarAssembler::sum<nodal_exec>(
+        weighted_gap.size(),
+        [=] TRIBOL_HOST_DEVICE( IndexT node ) {
+          const auto partials =
+              EnergyMortarNodalPenaltyPartials::evaluate( weighted_gap[node], area[node], penalty_stiffness );
+          gap_weight[node] = partials.denergy_dweighted_gap;
+          area_weight[node] = partials.denergy_dtributary_area;
+          gap_gap[node] = partials.d2energy_dweighted_gap2;
+          gap_area[node] = partials.d2energy_dweighted_gap_dtributary_area;
+          area_area[node] = partials.d2energy_dtributary_area2;
+          return partials.energy;
+        },
+        gap_weights.comm() );
     auto& weighted_gap_jacobian = quantities.weighted_gap.jacobian;
     auto& tributary_area_jacobian = quantities.tributary_area.jacobian;
-    auto assembled_residual = gap_weights * weighted_gap_jacobian;
-    assembled_residual += area_weights * tributary_area_jacobian;
+    auto assembled_residual =
+        transpose( weighted_gap_jacobian ) * gap_weights + transpose( tributary_area_jacobian ) * area_weights;
 
-    const auto redecomp_gap_weights = submesh_data.TransferTrueDofsToRedecomp( gap_weights.get() );
-    const auto redecomp_area_weights = submesh_data.TransferTrueDofsToRedecomp( area_weights.get() );
-    const auto* gap_data = redecomp_gap_weights.Read( use_device );
-    const auto* area_data = redecomp_area_weights.Read( use_device );
     auto jacobian = detail::assembleWeightedNodalHessian<Exec>(
-        pairs, mesh1, mesh2, pair_function, mesh_data, jacobian_data,
-        [=] TRIBOL_HOST_DEVICE( IndexT node ) { return MdArray<RealT, 2>{ gap_data[node], area_data[node] }; } );
-    jacobian += shared::ParSparseMat::weightedRap( d2energy_dweighted_gap2, weighted_gap_jacobian );
-    const auto mixed = shared::ParSparseMat::weightedRap( weighted_gap_jacobian, d2energy_dweighted_gap_dtributary_area,
-                                                          tributary_area_jacobian );
-    jacobian += mixed;
-    jacobian += mixed.transpose();
-    jacobian += shared::ParSparseMat::weightedRap( d2energy_dtributary_area2, tributary_area_jacobian );
+        pairs, mesh1, mesh2, pair_function, mesh_data, submesh_data, jacobian_data, gap_weights, area_weights );
 
-    // Pressure is the weighted gap divided by tributary area; changing overlap changes both, even at fixed gap.
-    const auto make_diagonal = [&]( const shared::ParVector& values ) {
-      const auto& fes = submesh_data.GetSubmeshFESpace();
-      return shared::ParSparseMat::diagonalMatrix( algebra_memory_space, fes.GetComm(), fes.GlobalTrueVSize(),
-                                                   fes.GetTrueDofOffsets(), values.get() );
-    };
-    auto pressure_jacobian = make_diagonal( d2energy_dweighted_gap2 ) * weighted_gap_jacobian;
-    pressure_jacobian += make_diagonal( d2energy_dweighted_gap_dtributary_area ) * tributary_area_jacobian;
+    // Each pressure row depends on both the weighted gap and the tributary area at that node.
+    shared::ParSparseMat pressure_jacobian = diag( d2energy_dweighted_gap2 ) * weighted_gap_jacobian;
+    {
+      const auto gap_transpose = weighted_gap_jacobian.transpose();
+      jacobian += gap_transpose * pressure_jacobian;
+      const shared::ParSparseMat area_term = diag( d2energy_dweighted_gap_dtributary_area ) * tributary_area_jacobian;
+      const auto mixed = gap_transpose * area_term;
+      jacobian += mixed;
+      jacobian += mixed.transpose();
+      pressure_jacobian += area_term;
+    }
+    jacobian += transpose( tributary_area_jacobian ) * diag( d2energy_dtributary_area2 ) * tributary_area_jacobian;
 
     auto result = computeGaps( quantities );
     result.energy = energy;
-    result.residual.reset( assembled_residual.release() );
-    result.df_dx.reset( jacobian.release() );
-    result.pressure.reset( gap_weights.release() );
-    result.pressure_jacobian.reset( pressure_jacobian.release() );
+    result.residual = std::move( assembled_residual );
+    result.df_dx = std::move( jacobian );
+    result.pressure = std::move( gap_weights );
+    result.pressure_jacobian = std::move( pressure_jacobian );
     return result;
   }
 
@@ -276,7 +279,7 @@ struct NodalLagrangeMultiplierEnforcement {
       SLIC_ERROR( "Lagrange multiplier Energy Mortar requires LM values in ContactFormulationInputs." );
       return false;
     }
-    if ( inputs.multiplier->Size() != submesh_data.GetSubmeshFESpace().GetTrueVSize() ) {
+    if ( inputs.multiplier->size() != submesh_data.GetSubmeshFESpace().GetTrueVSize() ) {
       SLIC_ERROR( "LM values must match dual true DOFs." );
       return false;
     }
@@ -314,23 +317,20 @@ struct NodalLagrangeMultiplierEnforcement {
                                             const ContactFormulationInputs& inputs ) const
   {
     const auto algebra_memory_space = jacobian_data.memorySpace();
-    shared::ParVector pressure( algebra_memory_space, *inputs.multiplier );
+    auto pressure = inputs.multiplier->cloneTo( algebra_memory_space );
     const RealT energy = pressure.dot( quantities.weighted_gap.values );
     auto& weighted_gap_jacobian = quantities.weighted_gap.jacobian;
-    auto assembled_residual = pressure * weighted_gap_jacobian;
-    const auto redecomp_pressure = submesh_data.TransferTrueDofsToRedecomp( pressure.get() );
-    const auto* pressure_data = redecomp_pressure.Read( isOnDevice( Exec ) );
-    auto jacobian = detail::assembleWeightedNodalHessian<Exec>(
-        pairs, mesh1, mesh2, pair_function, mesh_data, jacobian_data,
-        [=] TRIBOL_HOST_DEVICE( IndexT node ) { return MdArray<RealT, 2>{ pressure_data[node], 0.0 }; } );
+    shared::ParVector assembled_residual = transpose( weighted_gap_jacobian ) * pressure;
+    auto jacobian = detail::assembleWeightedNodalHessian<Exec>( pairs, mesh1, mesh2, pair_function, mesh_data,
+                                                                submesh_data, jacobian_data, pressure );
     auto df_dp = weighted_gap_jacobian.transpose();
 
     auto result = computeGaps( quantities );
     result.energy = energy;
-    result.residual.reset( assembled_residual.release() );
-    result.df_dx.reset( jacobian.release() );
-    result.df_dp.reset( df_dp.release() );
-    result.pressure.reset( pressure.release() );
+    result.residual = std::move( assembled_residual );
+    result.df_dx = std::move( jacobian );
+    result.df_dp = std::move( df_dp );
+    result.pressure = std::move( pressure );
     return result;
   }
 };

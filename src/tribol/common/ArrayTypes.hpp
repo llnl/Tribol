@@ -11,6 +11,7 @@
 #include "axom/core/ArrayView.hpp"
 
 // Shared includes
+#include "shared/common/ArrayTypes.hpp"
 #include "tribol/common/ExecModel.hpp"
 
 namespace tribol {
@@ -45,11 +46,7 @@ using Array1D = ArrayT<T, 1, SPACE>;
 template <typename T, MemorySpace SPACE = MemorySpace::Dynamic>
 using Array2D = ArrayT<T, 2, SPACE>;
 
-/**
- * @brief Convenience definition for a one-dimensional array view
- */
-template <typename T, MemorySpace SPACE = MemorySpace::Dynamic>
-using Array1DView = ArrayViewT<T, 1, SPACE>;
+using shared::Array1DView;
 
 /**
  * @brief Convenience definition for a two-dimensional array view

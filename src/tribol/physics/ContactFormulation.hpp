@@ -14,10 +14,10 @@
 #include "axom/slic/interface/slic.hpp"
 #include "axom/slic/interface/slic_macros.hpp"
 #include "tribol/mesh/MeshData.hpp"
-#include <memory>
 #include <optional>
 #ifdef BUILD_REDECOMP
 #include "mfem.hpp"
+#include "shared/math/ParSparseMat.hpp"
 #endif
 
 namespace tribol {
@@ -25,24 +25,24 @@ namespace tribol {
 /**
  * @brief Own the outputs produced by a contact calculation.
  *
- * An empty optional or null pointer means that output was not calculated. A computed zero energy or an allocated
- * zero vector or matrix is an available result. Outputs remain valid after another calculation or destruction of the
- * formulation; the associated MFEM spaces and MPI communicator must remain alive.
+ * An empty optional means that output was not calculated. Zero energy and zero vectors or matrices are valid results.
+ * Outputs remain valid after another calculation or destruction of the formulation as long as the associated MFEM
+ * spaces and MPI communicator remain alive.
  */
 struct ContactFormulationResult {
   std::optional<RealT> energy;     ///< Globally summed contact energy, when the method defines one.
   std::optional<RealT> time_step;  ///< Minimum vote, +infinity for no limit, empty if skipped or failed.
   bool time_step_failed{ false };  ///< True if a requested vote failed.
 #ifdef BUILD_REDECOMP
-  std::unique_ptr<mfem::HypreParVector> residual;  ///< Contact residual on parent displacement true DOFs.
-  std::unique_ptr<mfem::HypreParVector> gap;       ///< Normalized penalty gaps or weighted LM gaps on dual true DOFs.
-  std::unique_ptr<mfem::HypreParVector> pressure;  ///< Calculated penalty pressure or the LM values used in assembly.
-  std::unique_ptr<mfem::HypreParMatrix>
-      pressure_jacobian;                        ///< Nodal penalty pressure derivative with respect to coordinates.
-  std::unique_ptr<mfem::HypreParMatrix> df_dx;  ///< Derivative of the contact residual with respect to coordinates.
-  std::unique_ptr<mfem::HypreParMatrix> weighted_gap_jacobian;  ///< Weighted-gap coordinate Jacobian; penalty opening
-                                                                ///< rows are zeroed, without normalization.
-  std::unique_ptr<mfem::HypreParMatrix> df_dp;  ///< Derivative of the contact residual with respect to LM values.
+  std::optional<shared::ParVector> residual;  ///< Contact residual on parent displacement true DOFs.
+  std::optional<shared::ParVector> gap;       ///< Normalized penalty gaps or weighted LM gaps on dual true DOFs.
+  std::optional<shared::ParVector> pressure;  ///< Calculated penalty pressure or the LM values used in assembly.
+  std::optional<shared::ParSparseMat>
+      pressure_jacobian;                      ///< Nodal penalty pressure derivative with respect to coordinates.
+  std::optional<shared::ParSparseMat> df_dx;  ///< Derivative of the contact residual with respect to coordinates.
+  std::optional<shared::ParSparseMat> weighted_gap_jacobian;  ///< Weighted-gap coordinate Jacobian; penalty opening
+                                                              ///< rows are zeroed, without normalization.
+  std::optional<shared::ParSparseMat> df_dp;  ///< Derivative of the contact residual with respect to LM values.
 #endif
 };
 
@@ -55,7 +55,7 @@ struct ContactFormulationInputs {
 #ifdef BUILD_REDECOMP
   /// Lagrange multiplier values on dual true DOFs. Required by Lagrange multiplier formulations; must remain alive for
   /// the duration of the call.
-  const mfem::HypreParVector* multiplier = nullptr;
+  std::optional<shared::ConstParVectorView> multiplier;
 #endif
   /// True to calculate an allowable timestep during computeNodalResiduals().
   bool compute_time_step = false;

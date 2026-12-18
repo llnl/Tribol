@@ -151,7 +151,7 @@ bool BuildConsistentHoVector( const mfem::ParFiniteElementSpace& ho_fes, mfem::V
   return true;
 }
 
-void CompareHoToLorTransfers( const mfem::Operator& F, const mfem::HypreParMatrix& T_mat,
+void CompareHoToLorTransfers( const mfem::Operator& F, const shared::ConstParSparseMatView& T_mat,
                               const mfem::ParFiniteElementSpace& ho_fes, const mfem::ParFiniteElementSpace& lor_fes )
 {
   // Compare MFEM's runtime HO->LOR transfer operator against Tribol's assembled transfer matrix on the same input.
@@ -169,7 +169,7 @@ void CompareHoToLorTransfers( const mfem::Operator& F, const mfem::HypreParMatri
 
   mfem::Vector y_tribol( lor_fes.GetVSize() );
   y_tribol = 0.0;
-  shared::ConstParSparseMatView( T_mat ).mult( x_ho, y_tribol );
+  ( T_mat * x_ho ).evalTo( y_tribol );
 
   mfem::Vector diff( y_mfem.Size() );
   diff = 0.0;
@@ -187,7 +187,8 @@ tribol::RealT MaxAbsMatrixEntry( const shared::ConstParSparseMatView& mat )
   // Hypre stores diagonal and off-diagonal CSR blocks separately, so inspect both.
   tribol::RealT local_max = 0.0;
   auto host_matrix = mat.cloneTo( HostMemorySpace() );
-  HYPRE_ParCSRMatrix csr = host_matrix.get();
+  std::unique_ptr<mfem::HypreParMatrix> host( host_matrix.release( HostMemorySpace() ) );
+  HYPRE_ParCSRMatrix csr = *host;
   auto* parcsr = (hypre_ParCSRMatrix*)csr;
 
   auto* diag = hypre_ParCSRMatrixDiag( parcsr );
@@ -211,12 +212,13 @@ tribol::RealT MaxAbsMatrixEntry( const shared::ConstParSparseMatView& mat )
   return global_max;
 }
 
-tribol::RealT LocalDiagonalEntry( const mfem::HypreParMatrix& mat, int local_row )
+tribol::RealT LocalDiagonalEntry( const shared::ConstParSparseMatView& mat, int local_row )
 {
   // Helper to read the local diagonal entry (i,i) out of Hypre's diagonal CSR block. Used to validate the dual-dual
   // constraint identity block without needing a full matrix compare.
   auto host_matrix = shared::ConstParSparseMatView( mat ).cloneTo( HostMemorySpace() );
-  auto& host_mat = host_matrix.get();
+  std::unique_ptr<mfem::HypreParMatrix> host( host_matrix.release( HostMemorySpace() ) );
+  auto& host_mat = *host;
 
   tribol::RealT result = 0.0;
   if ( local_row >= 0 && local_row < host_mat.NumRows() ) {
@@ -301,11 +303,9 @@ JacobianTestContext CreateJacobianTestContext( mfem::ParMesh& mesh, mfem::ParGri
   EXPECT_EQ( jac_data->memorySpace(), expected_memory_space );
   for ( const auto& transfer : jac_data->ParentPath().ops ) {
     EXPECT_EQ( transfer.memorySpace(), expected_memory_space );
-    EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( transfer.get() ), expected_memory_space );
   }
   for ( const auto& transfer : jac_data->SubmeshPath().ops ) {
     EXPECT_EQ( transfer.memorySpace(), expected_memory_space );
-    EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( transfer.get() ), expected_memory_space );
   }
   return { cs, mesh_data, submesh_data, jac_data };
 }
@@ -598,9 +598,9 @@ void ExpectParMatricesNear( const mfem::HypreParMatrix& actual, const shared::Pa
   // Compare two parallel sparse matrices by subtracting and checking the maximum absolute entry.
   // This avoids relying on Hypre internal equality checks and keeps the failure signal simple.
   shared::ConstParSparseMatView lhs( actual );
-  shared::ConstParSparseMatView rhs( expected.get() );
-  auto diff = lhs - rhs;
-  EXPECT_LT( MaxAbsMatrixEntry( shared::ParSparseMatView( diff.get() ) ), tol );
+  auto diff =
+      lhs.memorySpace() == expected.memorySpace() ? lhs - expected : lhs.cloneTo( expected.memorySpace() ) - expected;
+  EXPECT_LT( MaxAbsMatrixEntry( diff ), tol );
 }
 
 }  // namespace
@@ -665,7 +665,6 @@ TEST_F( MfemJacobianTest, lor_or_submesh_jacobian_and_solver_composition_smoke )
                                              mesh_data->GetParentCoords().ParFESpace(), contributions );
       EXPECT_EQ( surface_jacobian.memorySpace(), jac_data->memorySpace() );
       EXPECT_EQ( ParJ.memorySpace(), jac_data->memorySpace() );
-      EXPECT_EQ( shared::ParSparseMatView::memorySpaceOf( ParJ.get() ), jac_data->memorySpace() );
 
       int local_pairs = 0;
       for ( const auto& contrib : contributions ) {
@@ -675,8 +674,8 @@ TEST_F( MfemJacobianTest, lor_or_submesh_jacobian_and_solver_composition_smoke )
       MPI_Allreduce( &local_pairs, &global_pairs, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
 
       if ( global_pairs > 0 ) {
-        EXPECT_GT( surface_jacobian->NNZ(), 0 );
-        EXPECT_GT( ParJ->NNZ(), 0 );
+        EXPECT_GT( surface_jacobian.nonzeros(), 0 );
+        EXPECT_GT( ParJ.nonzeros(), 0 );
       } else {
         int n_ranks;
         MPI_Comm_size( MPI_COMM_WORLD, &n_ranks );
@@ -704,14 +703,14 @@ TEST_F( MfemJacobianTest, jacobian_primary_dual_assembles_in_ho_and_lor )
 
       auto mat = AssembleSolverBlockJacobian( ctx, contributions, SolverBlock::Primary, SolverBlock::Dual );
 
-      EXPECT_EQ( mat->Height(), ctx.mesh_data->GetParentCoords().ParFESpace()->GetTrueVSize() );
-      EXPECT_EQ( mat->Width(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
+      EXPECT_EQ( mat.height(), ctx.mesh_data->GetParentCoords().ParFESpace()->GetTrueVSize() );
+      EXPECT_EQ( mat.width(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
 
       int local_pairs = contributions[0].row_elem_ids.size();
       int global_pairs = 0;
       MPI_Allreduce( &local_pairs, &global_pairs, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
       if ( global_pairs > 0 ) {
-        EXPECT_GT( mat->NNZ(), 0 );
+        EXPECT_GT( mat.nonzeros(), 0 );
       }
     } );
   }
@@ -733,14 +732,14 @@ TEST_F( MfemJacobianTest, jacobian_dual_primary_assembles_in_ho_and_lor )
 
       auto mat = AssembleSolverBlockJacobian( ctx, contributions, SolverBlock::Dual, SolverBlock::Primary );
 
-      EXPECT_EQ( mat->Height(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
-      EXPECT_EQ( mat->Width(), ctx.mesh_data->GetParentCoords().ParFESpace()->GetTrueVSize() );
+      EXPECT_EQ( mat.height(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
+      EXPECT_EQ( mat.width(), ctx.mesh_data->GetParentCoords().ParFESpace()->GetTrueVSize() );
 
       int local_pairs = contributions[0].row_elem_ids.size();
       int global_pairs = 0;
       MPI_Allreduce( &local_pairs, &global_pairs, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
       if ( global_pairs > 0 ) {
-        EXPECT_GT( mat->NNZ(), 0 );
+        EXPECT_GT( mat.nonzeros(), 0 );
       }
     } );
   }
@@ -764,8 +763,8 @@ TEST_F( MfemJacobianTest, jacobian_dual_dual_inactive_dofs_form_identity )
 
     auto mat = AssembleSolverBlockJacobian( ctx, contributions, SolverBlock::Dual, SolverBlock::Dual );
 
-    EXPECT_EQ( mat->Height(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
-    EXPECT_EQ( mat->Width(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
+    EXPECT_EQ( mat.height(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
+    EXPECT_EQ( mat.width(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
 
     auto expected_inactive = BuildInactiveDualTdofs( *ctx.mesh_data, *ctx.submesh_data );
     std::vector<int> is_inactive( static_cast<size_t>( ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() ), 0 );
@@ -773,11 +772,9 @@ TEST_F( MfemJacobianTest, jacobian_dual_dual_inactive_dofs_form_identity )
       is_inactive[static_cast<size_t>( tdof )] = 1;
     }
 
-    // Avoid copying mfem::HypreParMatrix (unsafe with Hypre GPU memory-location tracking).
-    const mfem::HypreParMatrix& hypre = mat.get();
-    for ( int i = 0; i < hypre.NumRows(); ++i ) {
+    for ( int i = 0; i < mat.height(); ++i ) {
       const tribol::RealT expected = is_inactive[static_cast<size_t>( i )] ? 1.0 : 0.0;
-      EXPECT_DOUBLE_EQ( LocalDiagonalEntry( hypre, i ), expected );
+      EXPECT_DOUBLE_EQ( LocalDiagonalEntry( mat, i ), expected );
     }
   } );
 }
@@ -812,11 +809,11 @@ TEST_F( MfemJacobianTest, jacobian_primary_primary_aggregates_mortar_and_nonmort
       int global_pairs = 0;
       MPI_Allreduce( &local_pairs, &global_pairs, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
       if ( global_pairs > 0 ) {
-        EXPECT_GT( combined->NNZ(), 0 );
+        EXPECT_GT( combined.nonzeros(), 0 );
       }
 
-      auto diff = shared::ParSparseMatView( combined.get() ) - shared::ParSparseMatView( expected.get() );
-      EXPECT_LT( MaxAbsMatrixEntry( shared::ParSparseMatView( diff.get() ) ), 1e-12 );
+      auto diff = combined - expected;
+      EXPECT_LT( MaxAbsMatrixEntry( diff ), 1e-12 );
     } );
   }
 }
@@ -877,14 +874,14 @@ TEST_F( MfemJacobianTest, mfem_block_jacobian_preserves_block_values_and_layout 
     ASSERT_NE( block_10, nullptr );
     ASSERT_NE( block_11, nullptr );
 
-    EXPECT_EQ( block_00->Height(), expected_00->Height() );
-    EXPECT_EQ( block_00->Width(), expected_00->Width() );
-    EXPECT_EQ( block_01->Height(), expected_01->Height() );
-    EXPECT_EQ( block_01->Width(), expected_01->Width() );
-    EXPECT_EQ( block_10->Height(), expected_10->Height() );
-    EXPECT_EQ( block_10->Width(), expected_10->Width() );
-    EXPECT_EQ( block_11->Height(), expected_11->Height() );
-    EXPECT_EQ( block_11->Width(), expected_11->Width() );
+    EXPECT_EQ( block_00->Height(), expected_00.height() );
+    EXPECT_EQ( block_00->Width(), expected_00.width() );
+    EXPECT_EQ( block_01->Height(), expected_01.height() );
+    EXPECT_EQ( block_01->Width(), expected_01.width() );
+    EXPECT_EQ( block_10->Height(), expected_10.height() );
+    EXPECT_EQ( block_10->Width(), expected_10.width() );
+    EXPECT_EQ( block_11->Height(), expected_11.height() );
+    EXPECT_EQ( block_11->Width(), expected_11.width() );
 
     ExpectParMatricesNear( *block_00, expected_00 );
     ExpectParMatricesNear( *block_01, expected_01 );
@@ -993,23 +990,12 @@ TEST_P( MfemLorTransferParamTest, lor_transfer_matches_mfem )
   ASSERT_NE( jac_data, nullptr );
   jac_data->UpdateJacobianXfer();
 
-  const shared::ParSparseMat* T = nullptr;
-
-  if ( p.field == FieldKind::Displacement ) {
-    ASSERT_EQ( jac_data->ParentPath().surface_fes, lor_fes );
-    // ParentPath(): [P_parent, parent->submesh, submesh->lor]
-    ASSERT_GE( jac_data->ParentPath().owned_ops.size(), 2u );
-    T = jac_data->ParentPath().owned_ops.back().get();
-  } else {
-    ASSERT_EQ( jac_data->SubmeshPath().surface_fes, lor_fes );
-    // SubmeshPath(): [P_dual, submesh->lor]
-    ASSERT_GE( jac_data->SubmeshPath().owned_ops.size(), 1u );
-    T = jac_data->SubmeshPath().owned_ops.back().get();
-  }
-
-  ASSERT_NE( T, nullptr );
-
-  CompareHoToLorTransfers( F, T->get(), *ho_fes, *lor_fes );
+  const bool displacement = p.field == FieldKind::Displacement;
+  const auto& path = displacement ? jac_data->ParentPath() : jac_data->SubmeshPath();
+  ASSERT_EQ( path.surface_fes, lor_fes );
+  // Both paths end in the HO-to-LOR transfer. Displacement also requires a parent-to-submesh restriction.
+  ASSERT_EQ( path.ops.size(), displacement ? 3u : 2u );
+  CompareHoToLorTransfers( F, path.ops.back(), *ho_fes, *lor_fes );
 }
 
 INSTANTIATE_TEST_SUITE_P( MfemLorTransfer, MfemLorTransferParamTest,
@@ -1095,9 +1081,9 @@ TEST_F( MfemJacobianTest, mfem_penalty_jacobian_retrieval )
   auto DfDx = tribol::getMfemDfDx( cs_id );
 
   if ( n_ranks == 1 ) {
-    EXPECT_NE( DfDx, nullptr );
+    EXPECT_TRUE( DfDx );
     if ( DfDx ) {
-      EXPECT_GT( DfDx->NNZ(), 0 );
+      EXPECT_GT( DfDx->nonzeros(), 0 );
     }
   }
 
@@ -1107,18 +1093,16 @@ TEST_F( MfemJacobianTest, mfem_penalty_jacobian_retrieval )
   constexpr tribol::RealT updated_mesh2_penalty = 4.0;
   constexpr tribol::RealT stiffness_ratio = 0.5 * ( updated_mesh1_penalty + updated_mesh2_penalty ) / initial_penalty;
   constexpr tribol::RealT relative_residual_tolerance = 1.0e-10;
-  const auto initial_residual = tribol::getMfemContactResidual( cs_id );
-  const tribol::RealT initial_residual_norm =
-      std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, initial_residual, initial_residual ) );
+  const auto initial_residual = tribol::getMfemContactResidual( cs_id ).cloneTo( shared::MemorySpace::Host );
+  const tribol::RealT initial_residual_norm = std::sqrt( initial_residual.dot( initial_residual ) );
   ASSERT_GT( initial_residual_norm, 0.0 );
 
   tribol::setMfemKinematicConstantPenalty( cs_id, updated_mesh1_penalty, updated_mesh2_penalty );
   tribol::update( 2, 2.0, dt );
 
-  auto residual_error = tribol::getMfemContactResidual( cs_id );
-  residual_error.Add( -stiffness_ratio, initial_residual );
-  const tribol::RealT residual_error_norm =
-      std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, residual_error, residual_error ) );
+  auto residual_error = tribol::getMfemContactResidual( cs_id ).cloneTo( shared::MemorySpace::Host );
+  residual_error -= stiffness_ratio * initial_residual;
+  const tribol::RealT residual_error_norm = std::sqrt( residual_error.dot( residual_error ) );
   EXPECT_LE( residual_error_norm, relative_residual_tolerance * stiffness_ratio * initial_residual_norm );
 }
 
