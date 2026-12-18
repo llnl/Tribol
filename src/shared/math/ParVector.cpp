@@ -126,7 +126,9 @@ ParVector::ParVector( MemorySpace memory_space, const mfem::HypreParVector& vec 
   // HypreRead must use the input vector's memory space even when the copy will live in another space.
   const auto source_memory_space = ConstParVectorView::memorySpaceOf( vec );
   detail::HypreMemory::ScopedActivation source_memory( source_memory_space );
-  *this = source_memory.cloneTo( memory_space );
+  vec.HypreRead();
+  ConstParVectorView source( vec );
+  *this = source.cloneTo( memory_space );
 }
 
 ParVector::ParVector( ParVector&& other ) noexcept
