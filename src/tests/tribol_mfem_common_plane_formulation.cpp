@@ -9,12 +9,18 @@
  *
  * Tests cover formulation selection and rebuilding, residual and Jacobian modes, quadrature and penalty settings,
  * quadratic 2D meshes evaluated without low-order refinement (and restoring LOR when disabled), and MPI ranks without
- * contact elements. Pair-level quadrature and derivatives are tested separately.
+ * contact elements. CFL tests check active pairs, local bulk frequencies and parent data on LOR edges.
+ * Element-penalty cases check reference thickness, modulus sampling across subdivision modes and agreement
+ * with the legacy response. Pair-level quadrature and derivatives are tested separately.
  */
+#include <algorithm>
 #include <cmath>
+#include <initializer_list>
+#include <vector>
 #include <limits>
 #include "gtest/gtest.h"
 #include "SlicErrorTest.hpp"
+#include "ExecutionTest.hpp"
 #include "axom/slic/core/SimpleLogger.hpp"
 #include "mfem.hpp"
 #include "shared/mesh/MeshBuilder.hpp"
@@ -112,6 +118,15 @@ class MfemCommonPlaneTest : public testing::TestWithParam<int> {
     setMfemUseCommonPlaneFormulation( coupling_scheme_id, true, compute_jacobian );
     setQuadratureOrder( coupling_scheme_id, GetParam() );
   }
+  /** @brief Request only the CFL criterion so the test needs no velocity or element thickness.
+   * @param boundary Trace and bulk data indexed by local parent boundary element.
+   */
+  void enableContactCfl( const std::vector<ContactCflElement>& boundary )
+  {
+    registerMfemContactCfl( coupling_scheme_id, boundary );
+    setTimestepCriteria( coupling_scheme_id, { .current_gap = false, .velocity_projection = false } );
+    enableTimestepVote( coupling_scheme_id, true );
+  }
   /** @brief Refresh geometry on one contact rank and compute the current residual. */
   void redecomposeAndUpdate()
   {
@@ -148,6 +163,117 @@ class MfemCommonPlaneTest : public testing::TestWithParam<int> {
   std::unique_ptr<mfem::ParFiniteElementSpace> coordinate_space_;  ///< Vector coordinate FE space on the parent mesh.
   std::unique_ptr<mfem::ParGridFunction> coordinates_;             ///< Current coordinates on the parent mesh.
 };
+
+// Unequal face coefficients on nonmatching surfaces must use the larger adjacent bulk frequency only once.
+// Refresh the data without forcing a new decomposition and check both force calculations.
+TEST_P( MfemCommonPlaneTest, combines_bulk_and_contact_frequencies_on_active_pairs )
+{
+  enableCommonPlaneFormulation( false );
+  std::vector<ContactCflElement> boundary( parent_mesh_->GetNBE() );
+  for ( int i = 0; i < parent_mesh_->GetNBE(); ++i ) {
+    boundary[i] =
+        parent_mesh_->GetBdrAttribute( i ) == 3 ? ContactCflElement{ 4.0, 9.0 } : ContactCflElement{ 2.0, 16.0 };
+  }
+  enableContactCfl( boundary );
+  updateMfemParallelDecomposition( 1, true );
+  RealT dt = 1.0;
+  ASSERT_EQ( update( 0, 0.0, dt ), 0 );
+  constexpr RealT penalty = 1.5;
+  EXPECT_NEAR( dt, 2.0 / std::sqrt( 16.0 + penalty * ( 4.0 + 2.0 ) ), 1.0e-12 );
+  ASSERT_TRUE( couplingScheme().getContactFormulationResult().time_step.has_value() );
+  dt = 0.1;
+  ASSERT_EQ( update( 1, 0.0, dt ), 0 );
+  EXPECT_NEAR( dt, 0.4, 1.0e-12 );
+
+  for ( auto& value : boundary ) {
+    value = { 4.0 };
+  }
+  registerMfemContactCfl( coupling_scheme_id, boundary );
+  setExplicitIntegratorStabilityFactor( coupling_scheme_id, 1.0 );
+  updateMfemParallelDecomposition( 1 );
+  dt = 1.0;
+  ASSERT_EQ( update( 2, 0.0, dt ), 0 );
+  EXPECT_NEAR( dt, 1.0 / std::sqrt( penalty * 8.0 ), 1.0e-12 );
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, false );
+  updateMfemParallelDecomposition( 1, true );
+  dt = 1.0;
+  ASSERT_EQ( update( 3, 0.0, dt ), 0 );
+  EXPECT_NEAR( dt, 1.0 / std::sqrt( penalty * 8.0 ), 1.0e-12 );
+  enableTimestepVote( coupling_scheme_id, false );
+  dt = 1.0;
+  ASSERT_EQ( update( 4, 0.0, dt ), 0 );
+  EXPECT_EQ( dt, 1.0 );
+}
+
+#ifdef TRIBOL_USE_ENZYME
+// Jacobian evaluation returns the same activation as residual evaluation, including at zero gap.
+TEST_P( MfemCommonPlaneTest, cfl_with_jacobian_at_zero_gap )
+{
+  enableCommonPlaneFormulation();
+  const auto upper = upperBodyNodes();
+  for ( int i = 0; i < upper.Size(); ++i ) {
+    if ( upper[i] ) {
+      ( *coordinates_ )[coordinate_space_->DofToVDof( i, 1 )] += 0.01;
+    }
+  }
+  std::vector<ContactCflElement> boundary( parent_mesh_->GetNBE(), { 4.0 } );
+  enableContactCfl( boundary );
+  updateMfemParallelDecomposition( 1, true );
+  RealT dt = 1.0;
+  ASSERT_EQ( update( 0, 0.0, dt ), 0 );
+  EXPECT_NEAR( dt, 2.0 / std::sqrt( 1.5 * 8.0 ), 1.0e-12 );
+  EXPECT_NE( couplingScheme().getContactFormulationResult().df_dx, nullptr );
+}
+#endif
+
+// Moving the upper body away must clear the previous CFL vote even if the search still finds nearby pairs.
+TEST_P( MfemCommonPlaneTest, opening_clears_contact_cfl )
+{
+  enableCommonPlaneFormulation( false );
+  std::vector<ContactCflElement> boundary( parent_mesh_->GetNBE(), { 4.0 } );
+  enableContactCfl( boundary );
+  redecomposeAndUpdate();
+  ASSERT_TRUE( couplingScheme().getContactFormulationResult().time_step.has_value() );
+  const auto upper = upperBodyNodes();
+  for ( int i = 0; i < upper.Size(); ++i ) {
+    if ( upper[i] ) {
+      ( *coordinates_ )[coordinate_space_->DofToVDof( i, 1 )] += 0.1;
+    }
+  }
+  redecomposeAndUpdate();
+  EXPECT_TRUE( std::isinf( couplingScheme().getContactFormulationResult().time_step.value_or( 0.0 ) ) );
+}
+
+// A unit-density quadratic parent of unit thickness has trace coefficient nine on either side.
+// Subdividing each edge must preserve the parent estimate regardless of the number of contact intervals.
+TEST_P( MfemCommonPlaneTest, quadratic_parent_cfl_survives_subdivision )
+{
+  finalize();
+  constexpr int order = 2;
+  parent_mesh_->SetCurvature( order );
+  coordinates_.reset();
+  coordinate_space_.reset();
+  coordinate_collection_ = std::make_unique<mfem::H1_FECollection>( order, 2 );
+  coordinate_space_ =
+      std::make_unique<mfem::ParFiniteElementSpace>( parent_mesh_.get(), coordinate_collection_.get(), 2 );
+  coordinates_ = std::make_unique<mfem::ParGridFunction>( coordinate_space_.get() );
+  parent_mesh_->GetNodes( *coordinates_ );
+  registerScheme( ExecutionMode::Sequential );
+  enableCommonPlaneFormulation( false );
+  constexpr RealT trace = ( order + 1.0 ) * ( order + 1.0 );
+  std::vector<ContactCflElement> boundary( parent_mesh_->GetNBE(), { trace } );
+  enableContactCfl( boundary );
+  // Compare LOR transfer with quadrature subdivision on the quadratic parent edges.
+  for ( bool use_subdivision : { false, true } ) {
+    if ( use_subdivision ) {
+      enableQuadratureSubdivision( coupling_scheme_id, true );
+    }
+    updateMfemParallelDecomposition( 1, true );
+    RealT dt = 1.0;
+    ASSERT_EQ( update( 0, 0.0, dt ), 0 );
+    EXPECT_NEAR( dt, 2.0 / std::sqrt( 1.5 * 2.0 * trace ), 1.0e-12 );
+  }
+}
 
 // The composed calculation builds pair geometry directly and must not allocate legacy face or method data.
 TEST_P( MfemCommonPlaneTest, update_does_not_allocate_legacy_geometry )
@@ -601,7 +727,7 @@ TEST_P( MfemCommonPlaneTest, uses_configured_pressure_rule_for_interpenetrating_
   }
 }
 
-// Residual Jacobians on parent-mesh displacement true DOFs differentiate through pair maps and MPI transfers.
+// Element-penalty Jacobians differentiate through pair maps and MPI transfers while holding reference thickness fixed.
 TEST_P( MfemCommonPlaneTest, assembled_jacobian_matches_finite_difference )
 {
   constexpr int spatial_dim = 2;
@@ -613,6 +739,10 @@ TEST_P( MfemCommonPlaneTest, assembled_jacobian_matches_finite_difference )
       ( *coordinates_ )[coordinate_space_->DofToVDof( node, 0 )] += 0.13;
     }
   }
+  mfem::ParGridFunction reference_coordinates( *coordinates_ );
+  registerMfemReferenceCoords( coupling_scheme_id, reference_coordinates );
+  mfem::FunctionCoefficient modulus( []( const mfem::Vector& x ) { return 4.0 + x[0]; } );
+  setMfemKinematicElementPenalty( coupling_scheme_id, modulus );
   enableCommonPlaneFormulation();
   redecomposeAndUpdate();
   auto assembled_jacobian = getMfemDfDx( coupling_scheme_id );
@@ -756,6 +886,63 @@ TEST_P( MfemCommonPlaneTest, rejected_switch_keeps_active_formulation )
   EXPECT_LT( parallelL2Norm( restored_residual_difference ), residual_tolerance );
 }
 
+// Nonmatching boundaries with varying modulus exercise element IDs on both sides. A reference mesh twice as tall as
+// the current mesh distinguishes reference thickness from thickness calculated when setting the penalty.
+TEST_P( MfemCommonPlaneTest, matches_legacy_element_penalty_and_refreshes_reference_thickness )
+{
+  mfem::FunctionCoefficient modulus( []( const mfem::Vector& x ) { return 4.0 + 3.0 * x[0]; } );
+  setMfemKinematicElementPenalty( coupling_scheme_id, modulus );
+  EXPECT_SLIC_ERROR( setMfemUseCommonPlaneFormulation( coupling_scheme_id, true, false ) );
+  EXPECT_FALSE( couplingScheme().getParameters().use_common_plane_formulation );
+
+  constexpr RealT reference_height_scale = 2.0;
+  mfem::ParGridFunction reference_coords( *coordinates_ );
+  mfem::ParGridFunction replacement_coords( *coordinates_ );
+  for ( int node = 0; node < coordinate_space_->GetNDofs(); ++node ) {
+    const auto y = coordinate_space_->DofToVDof( node, 1 );
+    reference_coords[y] *= reference_height_scale;
+    replacement_coords[y] = reference_height_scale * reference_coords[y];
+  }
+  registerMfemReferenceCoords( coupling_scheme_id, reference_coords );
+  enableCommonPlaneFormulation( false );
+  constexpr RealT lower_scale = 2.0;
+  constexpr RealT upper_scale = 3.0;
+  setMfemKinematicPenaltyScale( coupling_scheme_id, lower_scale, upper_scale );
+  EXPECT_SLIC_ERROR( setMfemKinematicPenaltyScale( coupling_scheme_id, 0.0, upper_scale ) );
+  redecomposeAndUpdate();
+  const auto reference_residual = getMfemContactResidual( coupling_scheme_id );
+  ASSERT_GT( parallelL2Norm( reference_residual ), 0.0 );
+  const auto lower_thickness = couplingScheme().getMesh1().getView().getElementData().m_thickness;
+  for ( IndexT i = 0; i < lower_thickness.size(); ++i ) {
+    EXPECT_DOUBLE_EQ( lower_thickness[i], reference_height_scale );
+  }
+
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, false );
+  redecomposeAndUpdate();
+  mfem::Vector local_force( coordinate_space_->GetVSize() );
+  // getMfemResponse adds contact forces to the existing local vector.
+  local_force = 0.0;
+  getMfemResponse( coupling_scheme_id, local_force );
+  mfem::Vector true_force( coordinate_space_->GetTrueVSize() );
+  coordinate_space_->GetProlongationMatrix()->MultTranspose( local_force, true_force );
+  true_force += reference_residual;
+  constexpr RealT tolerance = 1.0e-11;
+  EXPECT_LT( parallelL2Norm( true_force ), tolerance );
+
+  enableCommonPlaneFormulation( false );
+  registerMfemReferenceCoords( coupling_scheme_id, replacement_coords );
+  redecomposeAndUpdate();
+  auto difference = getMfemContactResidual( coupling_scheme_id );
+  difference.Add( -1.0 / reference_height_scale, reference_residual );
+  EXPECT_LT( parallelL2Norm( difference ), tolerance );
+
+  mfem::ConstantCoefficient invalid_modulus( std::numeric_limits<RealT>::quiet_NaN() );
+  updateMfemMaterialModulus( coupling_scheme_id, invalid_modulus );
+  updateMfemParallelDecomposition( 1, true );
+  RealT dt = 1.0;
+  EXPECT_SLIC_ERROR( update( 0, 0.0, dt ) );
+}
+
 // Rejected configuration must leave the legacy selection and its resources intact.
 TEST_P( MfemCommonPlaneTest, rejects_unsupported_settings_before_selection )
 {
@@ -777,6 +964,8 @@ TEST_P( MfemCommonPlaneTest, rejects_unsupported_settings_before_selection )
   couplingScheme().getParameters().enforcement_location = EnforcementLocation::QuadraturePoint;
   auto& penalty = couplingScheme().getEnforcementOptions().penalty_options;
   penalty.kinematic_calculation = KINEMATIC_ELEMENT;
+  // Selecting the element mode without registering modulus and thickness must fail even with reference coordinates.
+  registerMfemReferenceCoords( coupling_scheme_id, *coordinates_ );
   check_selection_rejected();
   penalty.kinematic_calculation = KINEMATIC_CONSTANT;
   penalty.rate_calc_set = true;
@@ -1163,6 +1352,258 @@ TEST( CommonPlaneSelection, evaluates_quadratic_residuals_and_jacobians_with_sub
   finalize();
 }
 
+/** @brief Build two unit-width quadrilaterals with aligned opposing contact edges.
+ * @param penetration Positive normal overlap between the contact edges.
+ * @return Mesh with the lower body and its contact edge assigned attribute 1 and the upper body and edge attribute 2.
+ */
+mfem::Mesh makeFlatTimestepContactPatch( RealT penetration )
+{
+  constexpr int spatial_dim = 2;
+  const RealT lower_edge_y = 1.0 + 0.5 * penetration;
+  const RealT upper_edge_y = 1.0 - 0.5 * penetration;
+  mfem::Mesh serial_mesh( spatial_dim, 8, 2, 2 );
+  serial_mesh.AddVertex( 0.0, 0.0 );
+  serial_mesh.AddVertex( 1.0, 0.0 );
+  serial_mesh.AddVertex( 1.0, lower_edge_y );
+  serial_mesh.AddVertex( 0.0, lower_edge_y );
+  serial_mesh.AddVertex( 0.0, upper_edge_y );
+  serial_mesh.AddVertex( 1.0, upper_edge_y );
+  serial_mesh.AddVertex( 1.0, 2.0 );
+  serial_mesh.AddVertex( 0.0, 2.0 );
+  const int lower_quad[4] = { 0, 1, 2, 3 };
+  const int upper_quad[4] = { 4, 5, 6, 7 };
+  serial_mesh.AddQuad( lower_quad, 1 );
+  serial_mesh.AddQuad( upper_quad, 2 );
+  const int lower_edge[2] = { 3, 2 };
+  const int upper_edge[2] = { 4, 5 };
+  serial_mesh.AddBdrSegment( lower_edge, 1 );
+  serial_mesh.AddBdrSegment( upper_edge, 2 );
+  serial_mesh.FinalizeQuadMesh( 1, 0, true );
+  return serial_mesh;
+}
+
+/// Isolate the penalty and local bulk contributions from both penetration criteria.
+constexpr TimestepCriteria contact_cfl_only{ .current_gap = false, .velocity_projection = false, .contact_cfl = true };
+/// Request voting with all criteria disabled to check the no-vote result.
+constexpr TimestepCriteria no_timestep_criteria{
+    .current_gap = false, .velocity_projection = false, .contact_cfl = false };
+
+// Both paths report missing fields. With fields, the CFL vote can exceed the incoming timestep and a
+// tighter velocity projection wins when both criteria are enabled.
+TEST( MfemCommonPlaneTimestepTest, takes_minimum_of_enabled_criteria )
+{
+  constexpr IndexT coupling_scheme_id = 0;
+  constexpr int lower_mesh_id = 0;
+  constexpr int upper_mesh_id = 1;
+  constexpr int lower_contact_attribute = 1;
+  constexpr int upper_contact_attribute = 2;
+  constexpr int spatial_dim = 2;
+  constexpr int linear_order = 1;
+
+  auto serial_mesh = makeFlatTimestepContactPatch( 0.02 );
+  mfem::ParMesh parallel_mesh( MPI_COMM_WORLD, serial_mesh );
+  mfem::H1_FECollection fe_collection( linear_order, spatial_dim );
+  mfem::ParFiniteElementSpace coord_space( &parallel_mesh, &fe_collection, spatial_dim, mfem::Ordering::byNODES );
+  mfem::ParGridFunction coords( &coord_space );
+  parallel_mesh.GetNodes( coords );
+
+  // Approaching velocities: lower block (attribute 1) +vy = 10.0, upper block (attribute 2) -vy = -10.0.
+  mfem::ParGridFunction velocity( &coord_space );
+  mfem::Vector lower_vel( { 0.0, 10.0 } );
+  mfem::Vector upper_vel( { 0.0, -10.0 } );
+  mfem::VectorConstantCoefficient lower_vel_coeff( lower_vel );
+  mfem::VectorConstantCoefficient upper_vel_coeff( upper_vel );
+  mfem::PWVectorCoefficient vel_coeff( spatial_dim );
+  vel_coeff.UpdateCoefficient( 1, lower_vel_coeff );
+  vel_coeff.UpdateCoefficient( 2, upper_vel_coeff );
+  velocity.ProjectCoefficient( vel_coeff );
+
+  registerMfemCouplingScheme( coupling_scheme_id, lower_mesh_id, upper_mesh_id, parallel_mesh, coords,
+                              { lower_contact_attribute }, { upper_contact_attribute }, SURFACE_TO_SURFACE, NO_CASE,
+                              COMMON_PLANE, FRICTIONLESS, PENALTY, BINNING_GRID, ExecutionMode::Sequential );
+  // Series penalty = 8 * 8 / (8 + 8) = 4.0.
+  setMfemKinematicConstantPenalty( coupling_scheme_id, 8.0, 8.0 );
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, true, false );
+  setQuadratureOrder( coupling_scheme_id, 1 );  // Single midpoint quadrature point (phi = 0.5 on both endpoints).
+
+  enableTimestepVote( coupling_scheme_id, true );
+  setTimestepCriteria( coupling_scheme_id, contact_cfl_only );
+  updateMfemParallelDecomposition( 1, true );
+  RealT dt = 10.0;
+  EXPECT_SLIC_ERROR( update( coupling_scheme_id, 0.0, dt ) );
+  const bool abort_on_error = axom::slic::isAbortOnErrorsEnabled();
+  axom::slic::disableAbortOnError();
+  RealT failed_formulation_dt = 10.0;
+  EXPECT_NE( update( coupling_scheme_id, 0.0, failed_formulation_dt ), 0 );
+  axom::slic::setAbortOnError( abort_on_error );
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, false );
+  updateMfemParallelDecomposition( 1, true );
+  EXPECT_SLIC_ERROR( update( coupling_scheme_id, 0.0, dt ) );
+  axom::slic::disableAbortOnError();
+  RealT failed_legacy_dt = 10.0;
+  EXPECT_NE( update( coupling_scheme_id, 0.0, failed_legacy_dt ), 0 );
+  axom::slic::setAbortOnError( abort_on_error );
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, true, false );
+
+  std::vector<ContactCflElement> boundary( parallel_mesh.GetNBE(), { 0.125 } );
+  registerMfemContactCfl( coupling_scheme_id, boundary );
+  setExplicitIntegratorStabilityFactor( coupling_scheme_id, 2.0 );
+  updateMfemParallelDecomposition( 1, true );
+  dt = 0.5;
+  ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
+  // Each side contributes 0.125 to the trace. The effective penalty of 4 gives unit frequency.
+  EXPECT_NEAR( dt, 2.0, 1.0e-10 );
+
+  // Direct ContactFormulation calls control timestep calculation per call via
+  // ContactFormulationInputs::compute_time_step.
+  {
+    auto& scheme = CouplingSchemeManager::getInstance().at( coupling_scheme_id );
+    const auto* formulation = scheme.getContactFormulation();
+    ASSERT_NE( formulation, nullptr );
+    const auto skipped_result =
+        formulation->computeNodalResiduals( scheme.getMesh1().getView(), scheme.getMesh2().getView(), {} );
+    ASSERT_NE( skipped_result.residual, nullptr );
+    EXPECT_FALSE( skipped_result.time_step.has_value() );
+
+    ContactFormulationInputs requested_inputs;
+    requested_inputs.compute_time_step = true;
+    requested_inputs.dt = 0.5;
+    const auto requested_result = formulation->computeNodalResiduals( scheme.getMesh1().getView(),
+                                                                      scheme.getMesh2().getView(), requested_inputs );
+    ASSERT_TRUE( requested_result.time_step.has_value() );
+    EXPECT_NEAR( *requested_result.time_step, 2.0, 1.0e-10 );
+  }
+
+  // When voting is enabled but no criteria are active, dt must be set to +infinity.
+  setTimestepCriteria( coupling_scheme_id, no_timestep_criteria );
+  dt = 1.0;
+  ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
+  EXPECT_TRUE( std::isinf( dt ) );
+
+  registerMfemVelocity( coupling_scheme_id, velocity );
+  setTimestepPenFrac( coupling_scheme_id, 0.3 );
+  setTimestepCriteria( coupling_scheme_id, TimestepCriteria{} );
+  updateMfemParallelDecomposition( 1, true );
+  dt = 10.0;
+  ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
+  // Element thickness is ~1.01 on both blocks; relative closing speed is 20.0 -> dt_vel = 0.3 * 1.01 / 20.0 = 0.01515.
+  EXPECT_NEAR( dt, 0.3 * 1.01 / 20.0, 1.0e-3 );
+
+  // Verify disabling timestep voting leaves dt unchanged and rejects direct compute_time_step requests.
+  enableTimestepVote( coupling_scheme_id, false );
+  dt = 10.0;
+  ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
+  EXPECT_EQ( dt, 10.0 );
+  {
+    auto& scheme = CouplingSchemeManager::getInstance().at( coupling_scheme_id );
+    ContactFormulationInputs requested_inputs;
+    requested_inputs.compute_time_step = true;
+    EXPECT_SLIC_ERROR( scheme.getContactFormulation()->computeNodalResiduals(
+        scheme.getMesh1().getView(), scheme.getMesh2().getView(), requested_inputs ) );
+  }
+
+  finalize();
+}
+
+/** @brief Check element penalties on LOR and quadratic edges on each execution backend. */
+class MfemCommonPlaneLorCflTest : public testing::TestWithParam<ExecutionMode> {};
+
+// The two LOR centroids and the single quadratic centroid sample different moduli. Both sampled fields must survive
+// destruction of the coefficient, and the quadratic sample must determine the contact CFL vote.
+TEST_P( MfemCommonPlaneLorCflTest, retains_element_modulus_across_subdivision )
+{
+  constexpr IndexT scheme_id = 0;
+  constexpr RealT penetration = 0.02;
+  constexpr RealT trace_coefficient = 4.0;
+  constexpr RealT stability_factor = 2.0;
+  constexpr RealT lower_scale = 2.0;
+  constexpr RealT upper_scale = 3.0;
+  constexpr int quadratic_order = 2;
+  constexpr int spatial_dim = 2;
+  auto serial_mesh = makeFlatTimestepContactPatch( penetration );
+  mfem::ParMesh parent_mesh( MPI_COMM_WORLD, serial_mesh );
+  parent_mesh.SetCurvature( quadratic_order );
+  mfem::H1_FECollection collection( quadratic_order, spatial_dim );
+  mfem::ParFiniteElementSpace space( &parent_mesh, &collection, spatial_dim, mfem::Ordering::byNODES );
+  mfem::ParGridFunction coords( &space );
+  parent_mesh.GetNodes( coords );
+  const mfem::ParGridFunction reference_coords( coords );
+
+  registerMfemCouplingScheme( scheme_id, 0, 1, parent_mesh, coords, { 1 }, { 2 }, SURFACE_TO_SURFACE, NO_CASE,
+                              COMMON_PLANE, FRICTIONLESS, PENALTY, BINNING_GRID, GetParam() );
+  registerMfemReferenceCoords( scheme_id, reference_coords );
+  {
+    mfem::FunctionCoefficient modulus( []( const mfem::Vector& x ) { return 4.0 + 2.0 * x[0]; } );
+    setMfemKinematicElementPenalty( scheme_id, modulus );
+  }
+  setMfemUseCommonPlaneFormulation( scheme_id, true, false );
+  setMfemKinematicPenaltyScale( scheme_id, lower_scale, upper_scale );
+  const auto& scheme = CouplingSchemeManager::getInstance().at( scheme_id );
+  auto& mesh_data = *scheme.getMfemMeshData();
+  RealT dt = 10.0;
+  const auto update_contact = [&]() {
+    updateMfemParallelDecomposition( 1, true );
+    dt = 10.0;
+    ASSERT_EQ( update( 0, 0.0, dt ), 0 );
+  };
+  const auto check_modulus_samples = [&]( std::initializer_list<RealT> expected ) {
+    for ( const auto* mesh : { &scheme.getMesh1(), &scheme.getMesh2() } ) {
+      const auto samples = mesh->getElementData().m_mat_mod;
+      ArrayT<RealT, 1, MemorySpace::Host> host_samples( samples );
+      int count = static_cast<int>( host_samples.size() );
+      MPI_Allreduce( MPI_IN_PLACE, &count, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
+      EXPECT_EQ( count, expected.size() );
+      if ( !host_samples.empty() ) {
+        ASSERT_EQ( host_samples.size(), expected.size() );
+        std::sort( host_samples.begin(), host_samples.end() );
+        auto sample = host_samples.begin();
+        for ( RealT value : expected ) {
+          EXPECT_NEAR( *sample++, value, 1.0e-12 );
+        }
+      }
+    }
+  };
+
+  update_contact();
+  check_modulus_samples( { 4.5, 5.5 } );
+  enableQuadratureSubdivision( scheme_id, true );
+  const std::vector<ContactCflElement> boundary( parent_mesh.GetNBE(), { trace_coefficient } );
+  registerMfemContactCfl( scheme_id, boundary );
+  enableTimestepVote( scheme_id, true );
+  setTimestepCriteria( scheme_id, contact_cfl_only );
+  setExplicitIntegratorStabilityFactor( scheme_id, stability_factor );
+  update_contact();
+  constexpr RealT quadratic_modulus = 5.0;
+  check_modulus_samples( { quadratic_modulus } );
+  // Both sides have the same thickness and contribute the same trace coefficient.
+  constexpr RealT thickness = 1.0 + 0.5 * penetration;
+  const auto expected_vote = [&]( RealT modulus ) {
+    const RealT stiffness = modulus / ( thickness * ( 1.0 / lower_scale + 1.0 / upper_scale ) );
+    return stability_factor / std::sqrt( stiffness * ( 2.0 * trace_coefficient ) );
+  };
+  EXPECT_NEAR( dt, expected_vote( quadratic_modulus ), 1.0e-10 );
+
+  // After restoring LOR, the stiffer of the two aligned pairs must control the vote.
+  enableQuadratureSubdivision( scheme_id, false );
+  update_contact();
+  check_modulus_samples( { 4.5, 5.5 } );
+  EXPECT_NEAR( dt, expected_vote( 5.5 ), 1.0e-10 );
+  enableTimestepVote( scheme_id, false );
+
+  constexpr int new_lor_factor = 3;
+  setMfemLORFactor( scheme_id, new_lor_factor );
+  EXPECT_FALSE( mesh_data.HasMaterialModulus() );
+  {
+    mfem::ConstantCoefficient modulus( quadratic_modulus );
+    updateMfemMaterialModulus( scheme_id, modulus );
+  }
+  update_contact();
+  check_modulus_samples( { quadratic_modulus, quadratic_modulus, quadratic_modulus } );
+  finalize();
+}
+
+INSTANTIATE_TEST_SUITE_P( execution_modes, MfemCommonPlaneLorCflTest, tribol::detail::enabledExecutionModes() );
+
 INSTANTIATE_TEST_SUITE_P( quadrature, MfemCommonPlaneTest,
                           testing::Values( one_point_polynomial_order, two_point_polynomial_order,
                                            three_point_polynomial_order ) );
@@ -1175,6 +1616,11 @@ int main( int argc, char** argv )
   MPI_Init( &argc, &argv );
   testing::InitGoogleTest( &argc, argv );
   axom::slic::SimpleLogger logger;
+#if defined( TRIBOL_USE_CUDA ) && defined( MFEM_USE_CUDA )
+  mfem::Device device( "cuda" );
+#elif defined( TRIBOL_USE_HIP ) && defined( MFEM_USE_HIP )
+  mfem::Device device( "hip" );
+#endif
   const int test_status = RUN_ALL_TESTS();
   MPI_Finalize();
   return test_status;

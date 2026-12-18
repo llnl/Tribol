@@ -462,7 +462,7 @@ struct PenaltyEnforcementOptions {
   bool kinematic_calc_set{ false };
   bool rate_calc_set{ false };
 
-  RealT tiny_length{ 1.e-12 };   ///! Small length to avoid division by zero
+  RealT tiny_length{ 1.e-12 };   ///! Retained for compatibility; Common Plane uses the measured element thickness.
   RealT tiny_penalty{ 1.e-12 };  ///! Small penalty to avoid division by zero
 };
 
@@ -473,6 +473,47 @@ struct EnforcementOptions {
  public:
   PenaltyEnforcementOptions penalty_options;
   LagrangeMultiplierImplicitOptions lm_implicit_options;
+};
+
+/** @brief Host data for one surface element and its adjacent volume element.
+ *
+ * The trace coefficient bounds the integral of squared surface displacement divided by the volume mass quadratic
+ * form. For a single face of an affine tensor-product element with constant density and exact integration, use
+ * (p + 1)^2 / (density * height), where p is the volume basis order and height is volume divided by face area.
+ * For multiple loaded faces or repeated coverage, the bound must cover their combined contributions.
+ * Set the coefficient to zero for a rigid side. For a local bulk timestep before safety factors, supply
+ * bulk_frequency_squared = (stability_factor / local_bulk_timestep)^2. Zero omits the bulk contribution.
+ */
+struct ContactCflElement {
+  RealT inverse_mass_per_area;         ///< Surface trace coefficient in area per mass (length per mass in 2D).
+  RealT bulk_frequency_squared = 0.0;  ///< Local undamped bulk angular frequency squared, before safety factors.
+};
+
+/**
+ * @brief Selects which allowable-timestep criteria are active during timestep voting.
+ */
+struct TimestepCriteria {
+  /** @brief Limit further closing motion when penetration already exceeds the allowed fraction of thickness. */
+  bool current_gap = true;
+  /** @brief Limit closing motion if the projected penetration exceeds the allowed fraction of thickness. */
+  bool velocity_projection = true;
+  bool contact_cfl = true;  ///< Combine normal penalty and adjacent bulk frequencies on active pairs.
+
+  /** @brief Return true if at least one timestep criterion is enabled. */
+  TRIBOL_HOST_DEVICE constexpr bool anyEnabled() const { return current_gap || velocity_projection || contact_cfl; }
+
+  /** @brief Return true if any enabled criterion reads nodal velocities. */
+  TRIBOL_HOST_DEVICE constexpr bool requiresVelocity() const { return current_gap || velocity_projection; }
+
+  /** @brief Return true if any enabled criterion reads element thicknesses. */
+  TRIBOL_HOST_DEVICE constexpr bool requiresElementThickness() const { return current_gap || velocity_projection; }
+
+  /** @brief Compare the enabled criteria. @param other Selection to compare with this one. */
+  TRIBOL_HOST_DEVICE constexpr bool operator==( const TimestepCriteria& other ) const
+  {
+    return current_gap == other.current_gap && velocity_projection == other.velocity_projection &&
+           contact_cfl == other.contact_cfl;
+  }
 };
 
 /*!
@@ -490,8 +531,9 @@ struct Parameters {
       0.95;  ///! Max allowable interpenetration as percent of element thickness for contact candidacy
   RealT timestep_pen_frac =
       3.0e-1;  ///! Max allowable interpenetration as percent of element thickness prior to triggering timestep vote
-  RealT timestep_scale =
-      1.0;  ///! Scale factor (>0) applied to the timestep vote giving users some control over the vote
+  ///! Dimensionless explicit-integrator stability factor for CFL limits (2.0 for central difference).
+  RealT explicit_integrator_stability_factor = 2.0;
+  TimestepCriteria timestep_criteria{};  ///! Active timestep criteria when enable_timestep_vote is true.
 
   int vis_cycle_incr = 100;           ///! Frequency for visualizations dumps
   VisType vis_type = VIS_NONE;        ///! Type of interface physics visualization output

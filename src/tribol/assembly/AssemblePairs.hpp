@@ -140,22 +140,23 @@ struct ResidualOnly {
   /**
    * @brief Evaluate and assemble pair residuals without allocating matrix storage.
    * @tparam Exec Concrete execution mode for evaluation and assembly kernels.
-   * @tparam PairFunction Fixed pair function with one residual entry per coordinate.
+   * @tparam Factory Supplies a pair function with one residual entry per coordinate.
    * @param pairs Accepted element pairs; not retained.
    * @param mesh1 Current first mesh; not retained.
    * @param mesh2 Current second mesh; not retained.
-   * @param pair_function Configured residual function.
+   * @param make_pair_function Device-callable factory supplying a configured residual function for each pair.
    * @return Owned residual; df_dx and other outputs are absent. Empty or inactive pairs produce a zero residual.
    * @note Reports a SLIC error if pair geometry or assembly dimensions are invalid.
    * @note Reports a SLIC error if quadrature capacity or the supported assembly index range is exceeded.
    */
-  template <ExecutionMode Exec, PairFunctionType PairFunction>
+  template <ExecutionMode Exec, PairFunctionFactory Factory>
   ContactFormulationResult computeResidual( const ArrayT<InterfacePair>& pairs, MeshData::Viewer mesh1,
-                                            MeshData::Viewer mesh2, const PairFunction& pair_function ) const
+                                            MeshData::Viewer mesh2, Factory make_pair_function ) const
   {
+    using PairFunction = detail::FactoryPairFunction<Factory>;
     static_assert( PairFunction::size_values == PairFunction::size_coords,
                    "Pair residuals must match coordinate DOFs." );
-    auto all_pair_values = evaluatePairValues<Exec>( pairs, mesh1, mesh2, pair_function );
+    auto all_pair_values = evaluatePairValues<Exec>( pairs, mesh1, mesh2, std::move( make_pair_function ) );
     checkPairQuadratureMetadata<Exec>( all_pair_values.quadratureMetadata() );
 
     auto assembler = detail::makeResidualVectorAssembler( mesh_data, mesh1, mesh2 );
@@ -165,6 +166,23 @@ struct ResidualOnly {
     ContactFormulationResult result;
     result.residual.reset( assembler.assemble( Exec ).release() );
     return result;
+  }
+
+  /**
+   * @brief Assemble the residual from the same configured function on every pair.
+   * @tparam Exec Concrete execution mode for pair evaluation and assembly.
+   * @tparam PairFunction Pair function with one residual entry per coordinate.
+   * @param pairs Accepted element pairs in execution-accessible memory.
+   * @param mesh1 Current first mesh.
+   * @param mesh2 Current second mesh.
+   * @param pair_function Fixed residual function.
+   * @return Owned residual, with a zero vector for empty or inactive pairs.
+   */
+  template <ExecutionMode Exec, PairFunctionType PairFunction>
+  ContactFormulationResult computeResidual( const ArrayT<InterfacePair>& pairs, MeshData::Viewer mesh1,
+                                            MeshData::Viewer mesh2, const PairFunction& pair_function ) const
+  {
+    return computeResidual<Exec>( pairs, mesh1, mesh2, detail::FixedPairFunctionFactory{ pair_function } );
   }
 };
 
@@ -177,22 +195,24 @@ struct ResidualAndJacobian {
   /**
    * @brief Evaluate pair residuals and their Jacobians with Enzyme and assemble both outputs.
    * @tparam Exec Concrete execution mode for evaluation and assembly kernels.
-   * @tparam PairFunction Fixed pair function with one residual entry per coordinate.
+   * @tparam Factory Supplies a pair function with one residual entry per coordinate.
    * @param pairs Accepted element pairs; not retained.
    * @param mesh1 Current first mesh; not retained.
    * @param mesh2 Current second mesh; not retained.
-   * @param pair_function Configured residual function.
+   * @param make_pair_function Device-callable factory supplying a configured residual function before coordinate
+   * differentiation.
    * @return Owned residual and df_dx; other outputs are absent. Empty or inactive pairs produce allocated zero outputs.
    * @note Reports a SLIC error if pair geometry or assembly dimensions are invalid.
    * @note Reports a SLIC error if quadrature capacity or the supported assembly index range is exceeded.
    */
-  template <ExecutionMode Exec, PairFunctionType PairFunction>
+  template <ExecutionMode Exec, PairFunctionFactory Factory>
   ContactFormulationResult computeResidual( const ArrayT<InterfacePair>& pairs, MeshData::Viewer mesh1,
-                                            MeshData::Viewer mesh2, const PairFunction& pair_function ) const
+                                            MeshData::Viewer mesh2, Factory make_pair_function ) const
   {
+    using PairFunction = detail::FactoryPairFunction<Factory>;
     static_assert( PairFunction::size_values == PairFunction::size_coords,
                    "Pair residuals must match coordinate DOFs." );
-    auto all_pair_values = evaluatePairValuesAndJacobians<Exec>( pairs, mesh1, mesh2, pair_function );
+    auto all_pair_values = evaluatePairValuesAndJacobians<Exec>( pairs, mesh1, mesh2, std::move( make_pair_function ) );
     checkPairQuadratureMetadata<Exec>( all_pair_values.quadratureMetadata() );
 
     const auto all_pair_values_view = all_pair_values.view();
@@ -202,6 +222,23 @@ struct ResidualAndJacobian {
         [=] TRIBOL_HOST_DEVICE( IndexT pair, IndexT row, IndexT column ) {
           return all_pair_values_view.jacobian( pair, row, column );
         } );
+  }
+
+  /**
+   * @brief Assemble the residual and Jacobian from the same configured function on every pair.
+   * @tparam Exec Concrete execution mode for pair evaluation and assembly.
+   * @tparam PairFunction Pair function with one residual entry per coordinate.
+   * @param pairs Accepted element pairs in execution-accessible memory.
+   * @param mesh1 Current first mesh.
+   * @param mesh2 Current second mesh.
+   * @param pair_function Fixed residual function.
+   * @return Owned residual and Jacobian, with allocated zero outputs for empty or inactive pairs.
+   */
+  template <ExecutionMode Exec, PairFunctionType PairFunction>
+  ContactFormulationResult computeResidual( const ArrayT<InterfacePair>& pairs, MeshData::Viewer mesh1,
+                                            MeshData::Viewer mesh2, const PairFunction& pair_function ) const
+  {
+    return computeResidual<Exec>( pairs, mesh1, mesh2, detail::FixedPairFunctionFactory{ pair_function } );
   }
 };
 

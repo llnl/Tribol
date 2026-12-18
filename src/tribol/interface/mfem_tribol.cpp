@@ -379,6 +379,11 @@ void setMfemUseCommonPlaneFormulation( IndexT cs_id, bool enabled, bool compute_
   // A Jacobian-enabled formulation retains MfemJacobianData by reference. Destroy it before replacing transfer data,
   // then let the next update construct one formulation from the completed configuration.
   cs->invalidateContactFormulation();
+  if ( !cs->getParameters().use_common_plane_formulation &&
+       cs->getEnforcementOptions().penalty_options.kinematic_calculation == KINEMATIC_ELEMENT ) {
+    // The penalty may have been configured before the reference coordinates were registered.
+    cs->getMfemMeshData()->ComputeElementThicknesses();
+  }
   if ( compute_jacobian && !cs->getParameters().use_quadrature_subdivision ) {
     cs->getMfemMeshData()->EnableLORJacobianTransfer();
   }
@@ -492,6 +497,10 @@ void setMfemKinematicElementPenalty( IndexT cs_id, mfem::Coefficient& modulus_co
   SLIC_ERROR_ROOT_IF( !cs->hasMfemData(),
                       "Coupling scheme does not contain MFEM data. "
                       "Create the coupling scheme using registerMfemCouplingScheme() to set the penalty." );
+  if ( cs->getParameters().use_common_plane_formulation && !cs->getMfemMeshData()->HasReferenceCoords() ) {
+    SLIC_ERROR_ROOT( "Common Plane element penalty requires registerMfemReferenceCoords()." );
+    return;
+  }
   setPenaltyOptions( cs_id, KINEMATIC, KINEMATIC_ELEMENT );
   cs->getMfemMeshData()->ClearAllPenaltyData();
   cs->getMfemMeshData()->ComputeElementThicknesses();
@@ -554,13 +563,25 @@ void setMfemKinematicPenaltyScale( IndexT cs_id, RealT mesh1_scale, RealT mesh2_
                       "setMfemKinematicElementPenalty() first." );
   if ( cs->getParameters().use_common_plane_formulation ) {
     const auto& data = *cs->getMfemMeshData();
-    const RealT penalty1 = *data.GetMesh1KinematicConstantPenalty() * mesh1_scale;
-    const RealT penalty2 = *data.GetMesh2KinematicConstantPenalty() * mesh2_scale;
-    if ( !detail::isValidPenaltyStiffness( penalty1 ) || !detail::isValidPenaltyStiffness( penalty2 ) ||
-         !detail::isValidPenaltyStiffness(
-             SeriesPenaltyStiffness{}.computeEffectiveStiffness( penalty1, penalty2 ) ) ) {
-      SLIC_ERROR_ROOT( "Contact penalty stiffness must be positive and finite." );
+    if ( !detail::isValidPenaltyStiffness( mesh1_scale ) || !detail::isValidPenaltyStiffness( mesh2_scale ) ) {
+      SLIC_ERROR_ROOT( "Contact penalty scales must be positive and finite." );
       return;
+    }
+    if ( penalty_opts.kinematic_calculation == KINEMATIC_CONSTANT ) {
+      const auto* mesh1_penalty = data.GetMesh1KinematicConstantPenalty();
+      const auto* mesh2_penalty = data.GetMesh2KinematicConstantPenalty();
+      if ( !mesh1_penalty || !mesh2_penalty ) {
+        SLIC_ERROR_ROOT( "Call setMfemKinematicConstantPenalty() before setting constant penalty scales." );
+        return;
+      }
+      const RealT penalty1 = *mesh1_penalty * mesh1_scale;
+      const RealT penalty2 = *mesh2_penalty * mesh2_scale;
+      if ( !detail::isValidPenaltyStiffness( penalty1 ) || !detail::isValidPenaltyStiffness( penalty2 ) ||
+           !detail::isValidPenaltyStiffness(
+               SeriesPenaltyStiffness{}.computeEffectiveStiffness( penalty1, penalty2 ) ) ) {
+        SLIC_ERROR_ROOT( "Contact penalty stiffness must be positive and finite." );
+        return;
+      }
     }
   }
   cs->getMfemMeshData()->SetMesh1KinematicPenaltyScale( mesh1_scale );
@@ -579,11 +600,7 @@ void updateMfemElemThickness( IndexT cs_id )
                               cs_id ) );
   SLIC_ERROR_ROOT_IF( !cs->hasMfemData(),
                       "Coupling scheme does not contain MFEM data. "
-                      "Create the coupling scheme using registerMfemCouplingScheme() to set the penalty." );
-  auto penalty_opts = cs->getEnforcementOptions().penalty_options;
-  SLIC_ERROR_ROOT_IF(
-      !penalty_opts.kinematic_calc_set && penalty_opts.kinematic_calculation != KINEMATIC_ELEMENT,
-      "Thickness can only be updated when kinematic penalty has been set using setMfemKinematicElementPenalty()." );
+                      "Create the coupling scheme using registerMfemCouplingScheme() to update element thickness." );
   cs->getMfemMeshData()->ComputeElementThicknesses();
 }
 
@@ -597,10 +614,13 @@ void updateMfemMaterialModulus( IndexT cs_id, mfem::Coefficient& modulus_coeffic
   SLIC_ERROR_ROOT_IF( !cs->hasMfemData(),
                       "Coupling scheme does not contain MFEM data. "
                       "Create the coupling scheme using registerMfemCouplingScheme() to set the penalty." );
-  auto penalty_opts = cs->getEnforcementOptions().penalty_options;
-  SLIC_ERROR_ROOT_IF( !penalty_opts.kinematic_calc_set && penalty_opts.kinematic_calculation != KINEMATIC_ELEMENT,
-                      "Material modulus can only be updated when kinematic penalty has been set using "
-                      "setMfemKinematicElementPenalty()." );
+  const auto& penalty_opts = cs->getEnforcementOptions().penalty_options;
+  if ( !penalty_opts.kinematic_calc_set || penalty_opts.kinematic_calculation != KINEMATIC_ELEMENT ) {
+    SLIC_ERROR_ROOT(
+        "Material modulus can only be updated when kinematic penalty has been set using "
+        "setMfemKinematicElementPenalty()." );
+    return;
+  }
   cs->getMfemMeshData()->SetMaterialModulus( modulus_coefficient );
 }
 
@@ -617,6 +637,27 @@ void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v )
   cs->getMfemMeshData()->SetParentVelocity( v );
 }
 
+void registerMfemContactCfl( IndexT cs_id, std::span<const ContactCflElement> boundary )
+{
+  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
+  if ( !cs || !cs->hasMfemData() || cs->getContactMethod() != COMMON_PLANE || cs->getEnforcementMethod() != PENALTY ) {
+    SLIC_ERROR( "registerMfemContactCfl requires an MFEM Common Plane penalty scheme." );
+    return;
+  }
+  auto& data = *cs->getMfemMeshData();
+  const auto& mesh = *data.GetParentCoords().ParFESpace()->GetParMesh();
+  int invalid = std::ssize( boundary ) != mesh.GetNBE();
+  MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, mesh.GetComm() );
+  if ( invalid ) {
+    SLIC_ERROR( "Provide one CFL entry per local parent boundary element." );
+    return;
+  }
+  data.SetContactCfl( { boundary.begin(), boundary.end() } );
+  // Discard old views until the new entries have been transferred to both contact meshes.
+  registerContactCfl( data.GetMesh1ID(), {} );
+  registerContactCfl( data.GetMesh2ID(), {} );
+}
+
 void registerMfemReferenceCoords( IndexT cs_id, const mfem::ParGridFunction& reference_coords )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
@@ -629,6 +670,10 @@ void registerMfemReferenceCoords( IndexT cs_id, const mfem::ParGridFunction& ref
       "Coupling scheme does not contain MFEM data. "
       "Create the coupling scheme using registerMfemCouplingScheme() to register reference coordinates." );
   cs->getMfemMeshData()->SetParentReferenceCoords( reference_coords );
+  if ( cs->getParameters().use_common_plane_formulation &&
+       cs->getEnforcementOptions().penalty_options.kinematic_calculation == KINEMATIC_ELEMENT ) {
+    cs->getMfemMeshData()->ComputeElementThicknesses();
+  }
 }
 
 void getMfemResponse( IndexT cs_id, mfem::Vector& r )
@@ -895,6 +940,17 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id )
   return nullptr;
 }
 
+std::unique_ptr<mfem::HypreParMatrix> getMfemContactPressureJacobian( IndexT cs_id )
+{
+  auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
+  SLIC_ERROR_ROOT_IF( !cs, "getMfemContactPressureJacobian(): coupling scheme does not exist." );
+  if ( cs->hasContactFormulation() ) {
+    return copyResultMatrix( cs->getContactFormulationResult().pressure_jacobian );
+  }
+  SLIC_ERROR_ROOT( "getMfemContactPressureJacobian() requires a contact formulation." );
+  return nullptr;
+}
+
 std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id,
                                                                   shared::MemorySpace destination_memory_space )
 {
@@ -1028,6 +1084,10 @@ void updateMfemParallelDecomposition( int n_ranks, bool force_new_redecomp )
         effective_binning_proximity *= static_cast<RealT>( mfem_data->GetLORFactor() );
       }
       auto residual_gap = cs.getParameters().residual_gap;
+      if ( cs.getParameters().enable_timestep_vote && cs.getParameters().timestep_criteria.requiresElementThickness() &&
+           !mfem_data->HasElemThickness() ) {
+        mfem_data->ComputeElementThicknesses();
+      }
       // creates a new redecomp mesh based on updated coordinates (if criteria is met) and updates transfer operators
       // and displacement, velocity, and response grid functions based on new redecomp mesh
       auto new_redecomp =
@@ -1051,6 +1111,15 @@ void updateMfemParallelDecomposition( int n_ranks, bool force_new_redecomp )
         auto v_ptrs = mfem_data->GetRedecompVelocityPtrs();
         registerNodalVelocities( mesh_ids[0], v_ptrs[0], v_ptrs[1], v_ptrs[2] );
         registerNodalVelocities( mesh_ids[1], v_ptrs[0], v_ptrs[1], v_ptrs[2] );
+      }
+      if ( mfem_data->HasContactCfl() ) {
+        const auto fields = mfem_data->UpdateContactCfl( new_redecomp );
+        registerContactCfl( mesh_ids[0], fields.first );
+        registerContactCfl( mesh_ids[1], fields.second );
+      }
+      if ( mfem_data->HasElemThickness() ) {
+        registerRealElementField( mesh_ids[0], ELEMENT_THICKNESS, mfem_data->GetRedecompElemThickness1() );
+        registerRealElementField( mesh_ids[1], ELEMENT_THICKNESS, mfem_data->GetRedecompElemThickness2() );
       }
       if ( mfem_data->HasReferenceCoords() ) {
         auto xref_ptrs = mfem_data->GetRedecompReferenceCoordsPtrs();
@@ -1081,15 +1150,17 @@ void updateMfemParallelDecomposition( int n_ranks, bool force_new_redecomp )
       auto& penalty_opts = cs.getEnforcementOptions().penalty_options;
       if ( penalty_opts.kinematic_calc_set ) {
         if ( penalty_opts.kinematic_calculation == KINEMATIC_ELEMENT ) {
-          SLIC_ERROR_ROOT_IF( !mfem_data->GetRedecompElemThickness1() || !mfem_data->GetRedecompElemThickness2(),
-                              "No element thickness data available.  Call setMfemKinematicElementPenalty()." );
-          SLIC_ERROR_ROOT_IF(
-              !mfem_data->GetRedecompMaterialModulus1() || !mfem_data->GetRedecompMaterialModulus2(),
-              "Material modulus data has not been registered.  Call setMfemKinematicElementPenalty()." );
-          setKinematicElementPenalty( mesh_ids[0], mfem_data->GetRedecompMaterialModulus1(),
-                                      mfem_data->GetRedecompElemThickness1() );
-          setKinematicElementPenalty( mesh_ids[1], mfem_data->GetRedecompMaterialModulus2(),
-                                      mfem_data->GetRedecompElemThickness2() );
+          if ( !mfem_data->HasElemThickness() ) {
+            SLIC_ERROR_ROOT( "No element thickness data available. Call setMfemKinematicElementPenalty()." );
+          }
+          if ( !mfem_data->HasMaterialModulus() ) {
+            SLIC_ERROR_ROOT(
+                "Material modulus is missing on the active mesh. Call setMfemKinematicElementPenalty() "
+                "or updateMfemMaterialModulus() after changing the LOR refinement factor." );
+          } else {
+            registerRealElementField( mesh_ids[0], BULK_MODULUS, mfem_data->GetRedecompMaterialModulus1() );
+            registerRealElementField( mesh_ids[1], BULK_MODULUS, mfem_data->GetRedecompMaterialModulus2() );
+          }
         } else if ( penalty_opts.kinematic_calculation == KINEMATIC_CONSTANT ) {
           SLIC_ERROR_ROOT_IF(
               !mfem_data->GetMesh1KinematicConstantPenalty() || !mfem_data->GetMesh2KinematicConstantPenalty(),
