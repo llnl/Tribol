@@ -324,10 +324,9 @@ ParSparseMat::ParSparseMat( MemorySpace memory_space, std::unique_ptr<mfem::Hypr
 {
 }
 
-ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_Int local_num_rows,
-                            HYPRE_BigInt global_num_rows, HYPRE_BigInt global_num_cols, HYPRE_Int* row_offsets,
-                            HYPRE_BigInt* column_indices, RealT* values, HYPRE_BigInt* row_starts,
-                            HYPRE_BigInt* col_starts )
+ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, int local_num_rows, HYPRE_BigInt global_num_rows,
+                            HYPRE_BigInt global_num_cols, int* row_offsets, HYPRE_BigInt* column_indices, RealT* values,
+                            HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts )
     : ParSparseMatView( nullptr, MemorySpace::Host )
 {
   owned_mat_ = createOwnedHypreParMatrix( MemorySpace::Host, comm, local_num_rows, global_num_rows, global_num_cols,
