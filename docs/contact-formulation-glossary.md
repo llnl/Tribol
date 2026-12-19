@@ -109,7 +109,7 @@ separate conditions.
 | Geometric gap | A signed measure of separation between contacting geometries. The formulation defines how it is measured and which sign denotes opening or penetration. |
 | Gap offset | A prescribed shift of the geometric gap used to define the contact constraint; called `residual_gap` in configuration. |
 | Weighted gap | The basis-weighted gap integral `G_i = integral(N_i * gap dS)` over the chosen integration domain, where N_i is a basis function and dS is the physical integration measure. |
-| Tributary area | The basis-weighted integration measure `A_i = integral(N_i dS)`. For line contact, this quantity has units of length. |
+| Tributary area | The basis-weighted integration measure `A_i = integral(N_i dS)`. For Cartesian line contact this quantity has units of length; a revolved surface measure gives units of area. |
 | Normalized gap | The weighted gap divided by its tributary area, `G_i / A_i`, where A_i is nonzero. |
 | Penalty stiffness | A coefficient controlling the strength of a penalty relation between contact-constraint violation and the resulting contact response. |
 | Contact pressure | A scalar describing normal contact traction per unit integration measure. Its sign convention is defined by the formulation. |
@@ -167,7 +167,8 @@ An **incoming timestep** is the simulation timestep used to project the gap. A *
 on the timestep for the current configuration. Positive infinity means no criterion imposed a limit.
 
 A **trace coefficient** bounds the integral of squared displacement over a contact surface relative to the mass
-quadratic form of the adjacent volume element. Its units are area per mass in 3D and length per mass in 2D.
+quadratic form of the adjacent volume element. Its units are area per mass for surface measures and length per mass for
+Cartesian line measures. The surface measure and mass must use the same angular normalization for axisymmetric contact.
 
 A **local bulk frequency** is the angular frequency associated with the adjacent volume element's undamped timestep
 limit. A **contact CFL vote** accounts for the normal penalty and any supplied local bulk frequencies on active pairs.

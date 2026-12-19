@@ -21,6 +21,7 @@
 #endif
 
 #include "tribol/physics/Physics.hpp"
+#include "tribol/physics/ContactFormulationFactory.hpp"
 #include "tribol/physics/timestep/TimestepCalculator.hpp"
 #include "tribol/integ/QuadratureRuleGeneratorFactory.hpp"
 
@@ -241,6 +242,26 @@ void setQuadratureOrder( IndexT cs_id, int order )
 }
 
 //------------------------------------------------------------------------------
+void setAxisymmetricIntegration( IndexT cs_id, bool enabled, int radial_component, RealT angular_measure )
+{
+  auto* cs = CouplingSchemeManager::getInstance().findData( cs_id );
+  if ( !cs ) {
+    SLIC_ERROR_ROOT( "setAxisymmetricIntegration requires a registered coupling scheme." );
+    return;
+  }
+  const AxisymmetricIntegrationMeasure measure{ enabled, radial_component, angular_measure };
+  if ( !detail::validateAxisymmetricIntegration( *cs, measure ) ) {
+    return;
+  }
+  if ( !( cs->getParameters().axisymmetric_integration == measure ) ) {
+    cs->getParameters().axisymmetric_integration = measure;
+    if ( cs->usesContactFormulation() ) {
+      cs->invalidateContactFormulation();
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
 void enableQuadratureSubdivision( IndexT cs_id, bool enabled, int num_subdivisions )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
@@ -297,6 +318,11 @@ void setTimestepCriteria( IndexT cs_id, TimestepCriteria criteria )
   SLIC_ERROR_ROOT_IF(
       !cs, "tribol::setTimestepCriteria(): call tribol::registerCouplingScheme() prior to calling this routine." );
 
+  if ( cs->getParameters().axisymmetric_integration.enabled && cs->getParameters().enable_timestep_vote &&
+       criteria.contact_cfl ) {
+    SLIC_ERROR_ROOT( "Axisymmetric contact CFL voting is not supported." );
+    return;
+  }
   if ( !( cs->getParameters().timestep_criteria == criteria ) ) {
     cs->getParameters().timestep_criteria = criteria;
     if ( cs->usesContactFormulation() ) {
@@ -512,6 +538,12 @@ void enableTimestepVote( IndexT cs_id, const bool enable )
   SLIC_ERROR_ROOT_IF(
       !cs, "tribol::enableTimestepVote(): call tribol::registerCouplingScheme() " << "prior to calling this routine." );
 
+  if ( enable && cs->getParameters().axisymmetric_integration.enabled &&
+       cs->getParameters().timestep_criteria.contact_cfl ) {
+    SLIC_ERROR_ROOT(
+        "Axisymmetric contact CFL voting is not supported; select penetration criteria before enabling voting." );
+    return;
+  }
   if ( cs->getParameters().enable_timestep_vote != enable ) {
     cs->getParameters().enable_timestep_vote = enable;
     if ( cs->usesContactFormulation() ) {

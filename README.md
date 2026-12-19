@@ -7,6 +7,10 @@ enforce zero-interpenetration constraints between surfaces. Tribol provides a un
 contact algorithms, including contact search, detection and enforcement, thereby enabling the research and development 
 of advanced contact algorithms.
 
+MFEM formulation-based Common Plane and Energy Mortar support an optional axisymmetric integration measure. See
+[axisymmetric contact integration](docs/axisymmetric-contact.md) for coordinate conventions, angular normalization,
+and timestep support.
+
 ## Quick Start Guide
 
 ### Clone the repository

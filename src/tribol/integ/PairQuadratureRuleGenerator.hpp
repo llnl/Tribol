@@ -138,6 +138,19 @@ class PairQuadratureRuleGenerator {
     return mapping_.template mapToElements<max_num_points>( geometry1, geometry2, integration_surface_rule.getView() );
   }
 
+  /** @brief Apply optional mapping-specific validity checks to an entire edge before subdivision.
+   * @tparam Geometry Geometry of a linear or quadratic surface element.
+   * @param geometry Current surface-element geometry.
+   * @return Mapping validation result, or true if the mapping has no additional geometry checks. */
+  template <typename Geometry>
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE bool validGeometry( const Geometry& geometry ) const
+  {
+    if constexpr ( requires { mapping_.validGeometry( geometry ); } ) {
+      return mapping_.validGeometry( geometry );
+    }
+    return true;
+  }
+
  private:
   Mapping mapping_{};  ///< Owned mapping configuration; no generated surfaces or coordinate views are retained.
   IntegrationSurfaceRuleGenerator

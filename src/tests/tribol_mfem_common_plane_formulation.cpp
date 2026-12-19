@@ -319,6 +319,155 @@ TEST_P( MfemCommonPlaneTest, residual_only_matches_legacy_without_matrix_transfe
   EXPECT_LT( parallelL2Norm( scaled_residual_difference ), residual_tolerance );
 }
 
+// The interface radius is 0.995. Both nonmatching surfaces must use that one radius, independent of MPI decomposition.
+TEST_P( MfemCommonPlaneTest, axisymmetric_registration_rebuilds_and_preserves_force_normalization )
+{
+  enableCommonPlaneFormulation( false );
+  redecomposeAndUpdate();
+  const auto cartesian_residual = getMfemContactResidual( coupling_scheme_id );
+  setAxisymmetricIntegration( coupling_scheme_id, true, 1, 1.0 );
+  EXPECT_FALSE( couplingScheme().hasContactFormulation() );
+  redecomposeAndUpdate();
+  auto difference = getMfemContactResidual( coupling_scheme_id );
+  difference.Add( -0.995, cartesian_residual );
+  EXPECT_LT( parallelL2Norm( difference ), 1.0e-11 );
+
+  setAxisymmetricIntegration( coupling_scheme_id, true, 1 );
+  redecomposeAndUpdate();
+  difference = getMfemContactResidual( coupling_scheme_id );
+  difference.Add( -0.995 * AxisymmetricIntegrationMeasure::full_revolution, cartesian_residual );
+  EXPECT_LT( parallelL2Norm( difference ), 1.0e-11 );
+
+  // Using x as radius sweeps out an annular axial contact surface from r=0 to r=1.
+  setAxisymmetricIntegration( coupling_scheme_id, true, 0, 1.0 );
+  redecomposeAndUpdate();
+  mfem::ParGridFunction lower_indicator( coordinate_space_.get() );
+  lower_indicator = 0.0;
+  const auto upper_nodes = upperBodyNodes();
+  for ( int node = 0; node < upper_nodes.Size(); ++node ) {
+    if ( !upper_nodes[node] ) {
+      lower_indicator[coordinate_space_->DofToVDof( node, 1 )] = 1.0;
+    }
+  }
+  mfem::Vector lower_true;
+  lower_indicator.GetTrueDofs( lower_true );
+  const auto annular_residual = getMfemContactResidual( coupling_scheme_id );
+  int rank = 0;
+  MPI_Comm_rank( parent_mesh_->GetComm(), &rank );
+  if ( rank != 0 ) {
+    EXPECT_EQ( couplingScheme().getMesh1().numberOfElements(), 0 );
+    EXPECT_EQ( couplingScheme().getMesh2().numberOfElements(), 0 );
+  }
+  EXPECT_NEAR( mfem::InnerProduct( parent_mesh_->GetComm(), lower_true, annular_residual ), 0.0075, 1.0e-11 );
+
+  // Distribute the contact solve across all ranks and compare against the solve with empty contact ranks.
+  int rank_count = 1;
+  MPI_Comm_size( parent_mesh_->GetComm(), &rank_count );
+  updateMfemParallelDecomposition( rank_count, true );
+  RealT dt = 1.0;
+  ASSERT_EQ( update( 0, 0.0, dt ), 0 );
+  difference = getMfemContactResidual( coupling_scheme_id );
+  difference -= annular_residual;
+  EXPECT_LT( parallelL2Norm( difference ), 1.0e-11 );
+
+  setAxisymmetricIntegration( coupling_scheme_id, false );
+  redecomposeAndUpdate();
+  difference = getMfemContactResidual( coupling_scheme_id );
+  difference -= cartesian_residual;
+  EXPECT_LT( parallelL2Norm( difference ), 1.0e-11 );
+}
+
+// Exercise the factory's element-penalty and higher-order paths on every compiled execution backend.
+TEST_P( MfemCommonPlaneTest, axisymmetric_element_penalty_supports_lor_and_native_quadratic )
+{
+  finalize();
+  parent_mesh_->SetCurvature( 2 );
+  coordinates_.reset();
+  coordinate_space_.reset();
+  coordinate_collection_ = std::make_unique<mfem::H1_FECollection>( 2, 2 );
+  coordinate_space_ =
+      std::make_unique<mfem::ParFiniteElementSpace>( parent_mesh_.get(), coordinate_collection_.get(), 2 );
+  coordinates_ = std::make_unique<mfem::ParGridFunction>( coordinate_space_.get() );
+  parent_mesh_->GetNodes( *coordinates_ );
+  mfem::ParGridFunction reference( *coordinates_ );
+  mfem::ParGridFunction velocity( coordinate_space_.get() );
+  velocity = 0.0;
+  mfem::ConstantCoefficient modulus( 4.0 );
+  for ( const auto mode : { ExecutionMode::Sequential
+#ifdef TRIBOL_USE_OPENMP
+                            ,
+                            ExecutionMode::OpenMP
+#endif
+#ifdef TRIBOL_USE_CUDA
+                            ,
+                            ExecutionMode::Cuda
+#endif
+#ifdef TRIBOL_USE_HIP
+                            ,
+                            ExecutionMode::Hip
+#endif
+        } ) {
+    SCOPED_TRACE( static_cast<int>( mode ) );
+    finalize();
+    registerScheme( mode );
+    registerMfemReferenceCoords( coupling_scheme_id, reference );
+    registerMfemVelocity( coupling_scheme_id, velocity );
+    setMfemKinematicElementPenalty( coupling_scheme_id, modulus );
+    enableCommonPlaneFormulation( false );
+    for ( const bool native : { false, true } ) {
+      SCOPED_TRACE( native );
+      enableQuadratureSubdivision( coupling_scheme_id, native );
+      setAxisymmetricIntegration( coupling_scheme_id, false );
+      redecomposeAndUpdate();
+      const auto cartesian = getMfemContactResidual( coupling_scheme_id );
+      setAxisymmetricIntegration( coupling_scheme_id, true, 1, 1.0 );
+      setTimestepCriteria( coupling_scheme_id, { true, true, false } );
+      enableTimestepVote( coupling_scheme_id, true );
+      redecomposeAndUpdate();
+      auto difference = getMfemContactResidual( coupling_scheme_id );
+      difference.Add( -0.995, cartesian );
+      EXPECT_LT( parallelL2Norm( difference ), 1.0e-10 );
+      ASSERT_TRUE( couplingScheme().getContactFormulationResult().time_step.has_value() );
+      EXPECT_TRUE( std::isinf( *couplingScheme().getContactFormulationResult().time_step ) );
+      enableTimestepVote( coupling_scheme_id, false );
+    }
+  }
+}
+
+TEST_P( MfemCommonPlaneTest, axisymmetric_configuration_rejects_unsupported_combinations_without_changing_results )
+{
+  EXPECT_SLIC_ERROR( setAxisymmetricIntegration( coupling_scheme_id, true ) );
+  EXPECT_FALSE( couplingScheme().getParameters().axisymmetric_integration.enabled );
+  enableCommonPlaneFormulation( false );
+  setAxisymmetricIntegration( coupling_scheme_id, true, 1, 1.0 );
+  redecomposeAndUpdate();
+  const auto original_residual = getMfemContactResidual( coupling_scheme_id );
+  const auto original_measure = couplingScheme().getParameters().axisymmetric_integration;
+  EXPECT_SLIC_ERROR( setAxisymmetricIntegration( coupling_scheme_id, true, 2, 1.0 ) );
+  EXPECT_SLIC_ERROR( setAxisymmetricIntegration( coupling_scheme_id, true, 1, 0.0 ) );
+  EXPECT_SLIC_ERROR(
+      setAxisymmetricIntegration( coupling_scheme_id, true, 1, std::numeric_limits<RealT>::infinity() ) );
+  EXPECT_SLIC_ERROR( setMfemUseCommonPlaneFormulation( coupling_scheme_id, false ) );
+  EXPECT_SLIC_ERROR( enableTimestepVote( coupling_scheme_id, true ) );
+  EXPECT_TRUE( couplingScheme().getParameters().axisymmetric_integration == original_measure );
+  EXPECT_TRUE( couplingScheme().hasContactFormulation() );
+  auto difference = getMfemContactResidual( coupling_scheme_id );
+  difference -= original_residual;
+  EXPECT_EQ( parallelL2Norm( difference ), 0.0 );
+
+  setTimestepCriteria( coupling_scheme_id, { false, false, false } );
+  enableTimestepVote( coupling_scheme_id, true );
+  EXPECT_SLIC_ERROR( setTimestepCriteria( coupling_scheme_id, { false, false, true } ) );
+  redecomposeAndUpdate();
+  ASSERT_TRUE( couplingScheme().getContactFormulationResult().time_step.has_value() );
+  EXPECT_TRUE( std::isinf( *couplingScheme().getContactFormulationResult().time_step ) );
+  // Setting the measure while CFL is already enabled must fail too, independent of setter order.
+  setAxisymmetricIntegration( coupling_scheme_id, false );
+  setTimestepCriteria( coupling_scheme_id, { false, false, true } );
+  EXPECT_SLIC_ERROR( setAxisymmetricIntegration( coupling_scheme_id, true, 1, 1.0 ) );
+  EXPECT_FALSE( couplingScheme().getParameters().axisymmetric_integration.enabled );
+}
+
 // Changing evaluation mode must rebuild the formulation and release matrix data; unavailable Enzyme must be rejected
 // before changing an active residual-only formulation or clearing its outputs.
 TEST_P( MfemCommonPlaneTest, changes_jacobian_mode_without_changing_residuals )
@@ -744,39 +893,45 @@ TEST_P( MfemCommonPlaneTest, assembled_jacobian_matches_finite_difference )
   mfem::FunctionCoefficient modulus( []( const mfem::Vector& x ) { return 4.0 + x[0]; } );
   setMfemKinematicElementPenalty( coupling_scheme_id, modulus );
   enableCommonPlaneFormulation();
-  redecomposeAndUpdate();
-  auto assembled_jacobian = getMfemDfDx( coupling_scheme_id );
-  ASSERT_NE( assembled_jacobian, nullptr );
-  const mfem::ParGridFunction original_coordinates( *coordinates_ );
-  mfem::VectorFunctionCoefficient coordinate_direction_coefficient( spatial_dim,
-                                                                    []( const mfem::Vector& x, mfem::Vector& v ) {
-                                                                      v.SetSize( spatial_dim );
-                                                                      v[0] = 0.03 * x[0] + 0.01 * x[1];
-                                                                      v[1] = 0.02 * x[0] - 0.04 * x[1];
-                                                                    } );
-  mfem::ParGridFunction coordinate_direction( coordinate_space_.get() );
-  coordinate_direction.ProjectCoefficient( coordinate_direction_coefficient );
-  mfem::Vector coordinate_true_direction;
-  coordinate_direction.GetTrueDofs( coordinate_true_direction );
-  mfem::Vector jacobian_action( coordinate_true_direction.Size() );
-  shared::ConstParSparseMatView( *assembled_jacobian ).mult( coordinate_true_direction, jacobian_action );
-  constexpr RealT finite_difference_step = 1.0e-6;
-  constexpr RealT finite_difference_tolerance = 1.0e-7;
-  *coordinates_ = original_coordinates;
-  coordinates_->Add( finite_difference_step, coordinate_direction );
-  redecomposeAndUpdate();
-  const auto increased_coordinate_residual = getMfemContactResidual( coupling_scheme_id );
-  *coordinates_ = original_coordinates;
-  coordinates_->Add( -finite_difference_step, coordinate_direction );
-  redecomposeAndUpdate();
-  auto finite_difference_error = getMfemContactResidual( coupling_scheme_id );
-  finite_difference_error.Neg();
-  finite_difference_error += increased_coordinate_residual;
-  finite_difference_error /= 2.0 * finite_difference_step;
-  finite_difference_error -= jacobian_action;
-  EXPECT_LT( parallelL2Norm( finite_difference_error ),
-             finite_difference_tolerance * ( 1.0 + parallelL2Norm( jacobian_action ) ) );
-  *coordinates_ = original_coordinates;
+  const mfem::ParGridFunction base_coordinates( *coordinates_ );
+  for ( const bool axisymmetric : { false, true } ) {
+    SCOPED_TRACE( axisymmetric );
+    *coordinates_ = base_coordinates;
+    setAxisymmetricIntegration( coupling_scheme_id, axisymmetric, 1, 1.0 );
+    redecomposeAndUpdate();
+    auto assembled_jacobian = getMfemDfDx( coupling_scheme_id );
+    ASSERT_NE( assembled_jacobian, nullptr );
+    const mfem::ParGridFunction original_coordinates( *coordinates_ );
+    mfem::VectorFunctionCoefficient coordinate_direction_coefficient( spatial_dim,
+                                                                      []( const mfem::Vector& x, mfem::Vector& v ) {
+                                                                        v.SetSize( spatial_dim );
+                                                                        v[0] = 0.03 * x[0] + 0.01 * x[1];
+                                                                        v[1] = 0.02 * x[0] - 0.04 * x[1];
+                                                                      } );
+    mfem::ParGridFunction coordinate_direction( coordinate_space_.get() );
+    coordinate_direction.ProjectCoefficient( coordinate_direction_coefficient );
+    mfem::Vector coordinate_true_direction;
+    coordinate_direction.GetTrueDofs( coordinate_true_direction );
+    mfem::Vector jacobian_action( coordinate_true_direction.Size() );
+    shared::ConstParSparseMatView( *assembled_jacobian ).mult( coordinate_true_direction, jacobian_action );
+    constexpr RealT finite_difference_step = 1.0e-6;
+    constexpr RealT finite_difference_tolerance = 1.0e-7;
+    *coordinates_ = original_coordinates;
+    coordinates_->Add( finite_difference_step, coordinate_direction );
+    redecomposeAndUpdate();
+    const auto increased_coordinate_residual = getMfemContactResidual( coupling_scheme_id );
+    *coordinates_ = original_coordinates;
+    coordinates_->Add( -finite_difference_step, coordinate_direction );
+    redecomposeAndUpdate();
+    auto finite_difference_error = getMfemContactResidual( coupling_scheme_id );
+    finite_difference_error.Neg();
+    finite_difference_error += increased_coordinate_residual;
+    finite_difference_error /= 2.0 * finite_difference_step;
+    finite_difference_error -= jacobian_action;
+    EXPECT_LT( parallelL2Norm( finite_difference_error ),
+               finite_difference_tolerance * ( 1.0 + parallelL2Norm( jacobian_action ) ) );
+    *coordinates_ = original_coordinates;
+  }
 }
 
 // Enabling after legacy evaluation, changing penalties, rebuilding, and disabling must preserve transfers and signs.

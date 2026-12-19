@@ -8,6 +8,7 @@
 
 // Shared includes
 #include "tribol/common/BasicTypes.hpp"
+#include "tribol/integ/AxisymmetricIntegrationMeasure.hpp"
 
 namespace tribol {
 
@@ -558,6 +559,7 @@ struct Parameters {
   ///! Requested polynomial degree to integrate exactly.
   ///! The default (5) corresponds to a three-point Gauss-Legendre rule in 1D.
   int quadrature_order = 5;
+  AxisymmetricIntegrationMeasure axisymmetric_integration{};  ///< Optional meridional surface-of-revolution measure.
   bool use_quadrature_subdivision =
       false;  ///< Use pair-local quadrature subdivision instead of LOR on quadratic edges.
   int num_quadrature_subdivisions = default_num_quadrature_subdivisions;  ///< Uniform subelements per quadratic edge.

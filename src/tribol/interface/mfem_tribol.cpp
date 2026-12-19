@@ -353,6 +353,10 @@ void setMfemUseCommonPlaneFormulation( IndexT cs_id, bool enabled, bool compute_
     return;
   }
   if ( !enabled ) {
+    if ( cs->getParameters().axisymmetric_integration.enabled ) {
+      SLIC_ERROR_ROOT( "Disable axisymmetric integration before switching to legacy Common Plane." );
+      return;
+    }
     if ( cs->getParameters().use_common_plane_formulation ) {
       cs->getParameters().use_common_plane_formulation = false;
       const bool restore_lor = cs->getParameters().use_quadrature_subdivision;

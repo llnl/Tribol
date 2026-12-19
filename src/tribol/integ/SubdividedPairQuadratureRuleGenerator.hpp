@@ -151,6 +151,14 @@ class SubdividedPairQuadratureRuleGenerator {
       return output;
     }
 
+    // Validate the entire curved element, since valid subelement vertices can miss an interior negative radius.
+    if constexpr ( requires { subelement_pair_generator_.validGeometry( geometry1 ); } ) {
+      if ( !subelement_pair_generator_.validGeometry( geometry1 ) ||
+           !subelement_pair_generator_.validGeometry( geometry2 ) ) {
+        output.metadata = { QuadratureStatus::InvalidGeometry, 0 };
+        return output;
+      }
+    }
     IndexT output_point = 0;
     for ( int subelement1 = 0; subelement1 < num_subdivisions_; ++subelement1 ) {
       const auto subelement_geometry1 = makeSubelementGeometry( geometry1, subelement1 );

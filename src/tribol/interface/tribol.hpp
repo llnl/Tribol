@@ -167,6 +167,26 @@ void setEnforcementLocation( IndexT cs_id, EnforcementLocation location );
 void setQuadratureOrder( IndexT cs_id, int order );
 
 /**
+ * @brief Enable a surface-of-revolution integration measure for contact in a meridional plane.
+ * @param cs_id Registered MFEM coupling scheme ID.
+ * @param enabled True for angular_measure * r * ds; false to restore Cartesian line integration.
+ * @param radial_component Radius component in the current two-dimensional coordinates, either 0 or 1.
+ * @param angular_measure Positive finite angular extent in radians; defaults to a full revolution. Use 1 for per-radian
+ * residuals and mass. All coupled quantities must use the same angular normalization.
+ * @note Supported for ContactFormulation-based COMMON_PLANE and both ENERGY_MORTAR enforcement locations. Common Plane
+ * uses the radius on its common line; Energy Mortar uses the radius on geometry1, which supplies its integration
+ * measure. Search, gaps, normals, penalty stiffnesses, and DOFs remain meridional. The axis is at zero in
+ * radial_component.
+ * @note Radius is evaluated from current coordinates during pair integration, including differentiation. Negative
+ * radii produce InvalidGeometry, while an edge on the axis has zero surface measure. A changed setting invalidates the
+ * formulation and previous cached results; call update() to rebuild it. Use identical settings on every MPI rank.
+ * @note Axisymmetric CFL voting is unsupported. Select criteria with contact_cfl=false before enabling timestep voting;
+ * penetration criteria remain available. Unsupported settings report a SLIC error without changing the scheme.
+ */
+void setAxisymmetricIntegration( IndexT cs_id, bool enabled, int radial_component = 0,
+                                 RealT angular_measure = AxisymmetricIntegrationMeasure::full_revolution );
+
+/**
  * @brief Enable or disable uniform surface-element quadrature subdivision and set the number of subdivisions.
  * @param cs_id Registered coupling scheme ID.
  * @param enabled True to use pair-local quadrature subdivision directly on quadratic elements (disabling LOR); false to
@@ -187,6 +207,7 @@ void enableQuadratureSubdivision( IndexT cs_id, bool enabled,
  * @param criteria Struct of boolean flags selecting active criteria.
  * @note All three criteria are selected by default. To request only contact CFL, set current_gap and
  * velocity_projection to false and call enableTimestepVote() with true.
+ * @note Axisymmetric integration requires contact_cfl=false when timestep voting is enabled.
  * @note Use the same criteria on every MPI rank in the coupling scheme.
  */
 void setTimestepCriteria( IndexT cs_id, TimestepCriteria criteria );

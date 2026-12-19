@@ -11,6 +11,7 @@
 #define SRC_TRIBOL_GEOM_COMMONPLANEEDGEMAPPING_HPP_
 
 #include "tribol/geom/LinearEdgeGeometry.hpp"
+#include "tribol/integ/AxisymmetricIntegrationMeasure.hpp"
 #include "tribol/integ/QuadratureCommon.hpp"
 
 namespace tribol {
@@ -19,7 +20,9 @@ namespace tribol {
  * @brief Project two edges' contact interval onto a common line and map points back along its normal.
  *
  * Integration coordinates measure physical distance along a unit tangent. Reference weights therefore already
- * include the physical line measure. No element Jacobian is applied during reverse mapping.
+ * include the physical line measure. No element Jacobian is applied during reverse mapping. Axisymmetric integration
+ * additionally scales each weight by angular extent and current radius on the common line; weights on the axis are
+ * zero.
  */
 struct CommonPlaneEdgeMapping {
   using Geometry1 = LinearEdgeGeometry;               ///< First directed edge.
@@ -34,6 +37,18 @@ struct CommonPlaneEdgeMapping {
     Vector normal;   ///< Unit direction of normal2 minus normal1.
     Vector tangent;  ///< Unit direction along the integration line.
   };
+
+  AxisymmetricIntegrationMeasure integration_measure{};  ///< Optional radius and angular scaling of physical weights.
+
+  /** @brief Check an entire edge against the configured radial domain.
+   * @tparam Geometry Linear or quadratic meridional edge geometry.
+   * @param geometry Current edge geometry.
+   * @return Whether its radius is valid, or true when Cartesian integration is selected. */
+  template <typename Geometry>
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE bool validGeometry( const Geometry& geometry ) const
+  {
+    return integration_measure.validGeometry( geometry );
+  }
 
   /**
    * @brief Compute the common line used for projection and contact tractions.
@@ -63,7 +78,7 @@ struct CommonPlaneEdgeMapping {
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE IntegrationSurface makeIntegrationSurface( const Geometry1& edge1,
                                                                                      const Geometry2& edge2 ) const
   {
-    if ( !validEdges( edge1, edge2 ) ) {
+    if ( !validEdges( edge1, edge2 ) || !validGeometry( edge1 ) || !validGeometry( edge2 ) ) {
       return { MdArray<RealT, 2>{ 0.0, 0.0 }, false };
     }
     if ( !opposingNormals( edge1, edge2 ) ) {
@@ -103,6 +118,11 @@ struct CommonPlaneEdgeMapping {
     } else if ( lower_gap > 0.0 && upper_gap < 0.0 ) {
       lower = lower + ( upper - lower ) * lower_gap / ( lower_gap - upper_gap );
     }
+    if ( integration_measure.enabled &&
+         ( !integration_measure.validRadius( integration_measure.radius( line.origin + lower * line.tangent ) ) ||
+           !integration_measure.validRadius( integration_measure.radius( line.origin + upper * line.tangent ) ) ) ) {
+      return { MdArray<RealT, 2>{ 0.0, 0.0 }, false };
+    }
     return { MdArray<RealT, 2>{ lower, upper }, true };
   }
 
@@ -124,7 +144,7 @@ struct CommonPlaneEdgeMapping {
       const Geometry1& edge1, const Geometry2& edge2, IntegrationSurfaceRuleView<1> reference ) const
   {
     PairQuadratureRule<1, 1, Capacity> output{};
-    if ( !validEdges( edge1, edge2 ) ) {
+    if ( !validEdges( edge1, edge2 ) || !validGeometry( edge1 ) || !validGeometry( edge2 ) ) {
       output.metadata = { QuadratureStatus::InvalidGeometry, 0 };
       return output;
     }
@@ -142,6 +162,16 @@ struct CommonPlaneEdgeMapping {
       return output;
     }
     const auto line = computeCommonPlaneLine( edge1, edge2 );
+    if ( integration_measure.enabled ) {
+      // Reject the complete rule before writing paired coordinates or physical weights.
+      for ( IndexT q = 0; q < num_points; ++q ) {
+        const auto point = line.origin + reference.coords( q, 0 ) * line.tangent;
+        if ( !integration_measure.validRadius( integration_measure.radius( point ) ) ) {
+          output.metadata = { QuadratureStatus::InvalidGeometry, 0 };
+          return output;
+        }
+      }
+    }
     const RealT determinant1 = Vector::cross_product( edge1.direction(), line.normal )[2];
     const RealT determinant2 = Vector::cross_product( edge2.direction(), line.normal )[2];
     for ( IndexT q = 0; q < num_points; ++q ) {
@@ -150,7 +180,8 @@ struct CommonPlaneEdgeMapping {
           2.0 * Vector::cross_product( Vector( edge1.origin(), point ), line.normal )[2] / determinant1 - 1.0;
       output.geom2_parametric_coords( q, 0 ) =
           2.0 * Vector::cross_product( Vector( edge2.origin(), point ), line.normal )[2] / determinant2 - 1.0;
-      output.weights[q] = reference.weights[q];
+      const RealT radius = integration_measure.enabled ? integration_measure.radius( point ) : 0.0;
+      output.weights[q] = reference.weights[q] * integration_measure.factor( radius );
       for ( IndexT component = 0; component < LinearEdgeGeometry::spatial_dim; ++component ) {
         output.integration_surface_normals( q, component ) = line.normal[component];
       }

@@ -46,6 +46,10 @@ std::unique_ptr<ContactFormulation> createContactFormulation( CouplingScheme* cs
     return nullptr;
   }
 
+  if ( !detail::validateAxisymmetricIntegration( *cs, cs->getParameters().axisymmetric_integration ) ) {
+    return nullptr;
+  }
+
   if ( cs->getContactMethod() == COMMON_PLANE && cs->getParameters().use_common_plane_formulation ) {
     if ( !detail::validateCommonPlaneFormulation( *cs, cs->getParameters().common_plane_compute_jacobian ) ) {
       return nullptr;
@@ -70,6 +74,39 @@ std::unique_ptr<ContactFormulation> createContactFormulation( CouplingScheme* cs
 }
 
 namespace detail {
+bool validateAxisymmetricIntegration( CouplingScheme& cs, const AxisymmetricIntegrationMeasure& measure )
+{
+  if ( !measure.enabled ) {
+    return true;
+  }
+  if ( !measure.isValid() ) {
+    SLIC_ERROR_ROOT(
+        "Axisymmetric integration requires radial component 0 or 1 and a positive finite angular measure." );
+    return false;
+  }
+#ifdef BUILD_REDECOMP
+  if ( !cs.usesContactFormulation() || !cs.hasMfemData() ) {
+    SLIC_ERROR_ROOT( "Axisymmetric integration requires MFEM Energy Mortar or opted-in Common Plane contact." );
+    return false;
+  }
+  const auto& space = *cs.getMfemMeshData()->GetParentCoords().ParFESpace();
+  if ( space.GetParMesh()->Dimension() != 2 || space.GetParMesh()->SpaceDimension() != 2 || space.GetVDim() != 2 ) {
+    SLIC_ERROR_ROOT( "Axisymmetric integration requires two-dimensional meridional coordinates and mesh." );
+    return false;
+  }
+  if ( cs.getParameters().enable_timestep_vote && cs.getParameters().timestep_criteria.contact_cfl ) {
+    SLIC_ERROR_ROOT(
+        "Axisymmetric contact CFL voting is not supported; select penetration criteria before enabling voting." );
+    return false;
+  }
+  return true;
+#else
+  (void)cs;
+  SLIC_ERROR_ROOT( "Axisymmetric integration requires Redecomp." );
+  return false;
+#endif
+}
+
 bool validateCommonPlaneFormulation( CouplingScheme& cs, bool compute_jacobian )
 {
 #ifndef TRIBOL_USE_ENZYME
@@ -216,7 +253,7 @@ std::unique_ptr<ContactFormulation> createCommonPlane( CouplingScheme* cs )
   const bool uses_quadratic_subdivision = coordinate_order == 2 && cs->getParameters().use_quadrature_subdivision;
   const auto make_formulation = [&]( auto penalty ) {
     return createWithQuadratureRuleGenerator(
-        cs->getParameters().quadrature_order, CommonPlaneEdgeMapping{},
+        cs->getParameters().quadrature_order, CommonPlaneEdgeMapping{ cs->getParameters().axisymmetric_integration },
         [&]( auto linear_rule_generator ) -> std::unique_ptr<ContactFormulation> {
           if ( !uses_quadratic_subdivision ) {
             return createCommonPlaneForRuleGenerator<Exec, BasisFunction<EDGE, LINEAR_LAGRANGE>>(
@@ -303,7 +340,7 @@ std::unique_ptr<ContactFormulation> createEnergyMortar( CouplingScheme* cs )
     SLIC_ERROR_ROOT( "Energy Mortar requires penalty enforcement or nodal Lagrange multipliers." );
     return nullptr;
   }
-  const SmoothedProjectedEdgeMapping mapping{};
+  const SmoothedProjectedEdgeMapping mapping{ .integration_measure = cs->getParameters().axisymmetric_integration };
   return createWithQuadratureRuleGenerator(
       cs->getParameters().quadrature_order, mapping, [&]( auto rule_generator ) -> std::unique_ptr<ContactFormulation> {
         return createEnergyMortarForRuleGenerator<Exec>( cs, std::move( rule_generator ) );

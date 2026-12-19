@@ -1043,6 +1043,9 @@ void CouplingScheme::performBinning()
 //------------------------------------------------------------------------------
 int CouplingScheme::apply( int cycle, RealT t, RealT& dt )
 {
+  if ( !detail::validateAxisymmetricIntegration( *this, m_parameters.axisymmetric_integration ) ) {
+    return 1;
+  }
   const RealT current_dt = dt;
   if ( m_parameters.enable_timestep_vote ) {
     // A scheme can return without voting, including when its contact method has no timestep calculation.
@@ -1308,6 +1311,9 @@ void CouplingScheme::buildContactFormulation()
 //------------------------------------------------------------------------------
 bool CouplingScheme::init()
 {
+  if ( !detail::validateAxisymmetricIntegration( *this, m_parameters.axisymmetric_integration ) ) {
+    return false;
+  }
   if ( usesContactFormulation() ) {
     // ContactFormulation constructors validate method-specific settings. Meshes and the execution mode must be current
     // first because the factory captures both in the formulation's search objects.

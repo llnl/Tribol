@@ -520,6 +520,72 @@ class EdgeQuadratureTest : public tribol::detail::ExecutionTest {
 };
 
 // LinearEdgeGeometry owns an endpoint snapshot used for interpolation, projection, normals, length, and Jacobian.
+// At finite radial penetration, Common Plane and Energy Mortar have different integration surfaces.
+TEST_P( EdgeQuadratureTest, axisymmetric_weights_use_the_physical_integration_surface )
+{
+  ArrayT<MdArray<RealT, 2>> results( 1, 1, allocatorId() );
+  const auto result_view = results.view();
+  forAllExec( GetParam(), 1, [=] TRIBOL_HOST_DEVICE( IndexT ) {
+    const MdArray<RealT, 2, 2> coords1{ MdArray<RealT, 2>{ 0.0, 2.0 }, MdArray<RealT, 2>{ 2.0, 2.0 } };
+    const MdArray<RealT, 2, 2> coords2{ MdArray<RealT, 2>{ 2.0, 2.2 }, MdArray<RealT, 2>{ 0.0, 2.2 } };
+    const LinearEdgeGeometry edge1( coords1.view() ), edge2( coords2.view() );
+    const AxisymmetricIntegrationMeasure measure{ true, 1, 1.0 };
+    const auto common = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>{
+        CommonPlaneEdgeMapping{
+            measure } }.generate( edge1, edge2 );
+    const auto mortar = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>>{
+        SmoothedProjectedEdgeMapping{
+            0.0, measure } }.generate( edge1, edge2 );
+    for ( IndexT point = 0; point < 2; ++point ) {
+      result_view[0][0] += common.weights[point];
+      result_view[0][1] += mortar.weights[point];
+    }
+  } );
+  const ArrayT<MdArray<RealT, 2>, 1, MemorySpace::Host> host_results( results );
+  EXPECT_NEAR( host_results[0][0], 4.2, tolerance );
+  EXPECT_NEAR( host_results[0][1], 4.0, tolerance );
+}
+
+// Reject the full curved geometry even when every FE node and every sampled subelement vertex has positive radius.
+TEST( AxisymmetricQuadrature, rejects_negative_radius_between_quadratic_nodes )
+{
+  const AxisymmetricIntegrationMeasure measure{ true, 0, 1.0 };
+  // r(xi) = (xi - 0.3)^2 - 0.01 has positive radii at xi=-1,0,1 and an interior minimum of -0.01.
+  const MdArray<RealT, 3, 2> coords1{ MdArray<RealT, 2>{ 1.68, -1.0 }, MdArray<RealT, 2>{ 0.48, 1.0 },
+                                      MdArray<RealT, 2>{ 0.08, 0.0 } };
+  const MdArray<RealT, 3, 2> coords2{ MdArray<RealT, 2>{ 2.0, 1.0 }, MdArray<RealT, 2>{ 2.0, -1.0 },
+                                      MdArray<RealT, 2>{ 2.0, 0.0 } };
+  using LinearGenerator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>;
+  using Generator =
+      SubdividedPairQuadratureRuleGenerator<QuadraticEdgeGeometry, LinearGenerator, max_num_quadrature_subdivisions>;
+  const auto rule = Generator{ 1, LinearGenerator{ CommonPlaneEdgeMapping{ measure } } }.generate(
+      QuadraticEdgeGeometry( coords1.view() ), QuadraticEdgeGeometry( coords2.view() ) );
+  EXPECT_EQ( rule.metadata.status, QuadratureStatus::InvalidGeometry );
+  EXPECT_EQ( rule.metadata.num_required_points, 0 );
+}
+
+TEST( AxisymmetricQuadrature, rejects_negative_radii_and_allows_zero_measure_on_the_axis )
+{
+  using Generator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>;
+  const MdArray<RealT, 2, 2> coords1{ MdArray<RealT, 2>{ 0.0, 0.0 }, MdArray<RealT, 2>{ 2.0, 0.0 } };
+  const MdArray<RealT, 2, 2> coords2{ MdArray<RealT, 2>{ 2.0, 0.0 }, MdArray<RealT, 2>{ 0.0, 0.0 } };
+  const auto zero = Generator{ CommonPlaneEdgeMapping{ AxisymmetricIntegrationMeasure{ true, 1, 1.0 } } }.generate(
+      LinearEdgeGeometry( coords1.view() ), LinearEdgeGeometry( coords2.view() ) );
+  ASSERT_EQ( zero.metadata.status, QuadratureStatus::Success );
+  ASSERT_EQ( zero.metadata.num_required_points, 2 );
+  EXPECT_EQ( zero.weights[0] + zero.weights[1], 0.0 );
+  auto negative_coords = coords1;
+  negative_coords( 0, 1 ) = -0.01;
+  const auto negative = Generator{ CommonPlaneEdgeMapping{ AxisymmetricIntegrationMeasure{ true, 1, 1.0 } } }.generate(
+      LinearEdgeGeometry( negative_coords.view() ), LinearEdgeGeometry( coords2.view() ) );
+  EXPECT_EQ( negative.metadata.status, QuadratureStatus::InvalidGeometry );
+  EXPECT_EQ( negative.metadata.num_required_points, 0 );
+  const auto invalid_component =
+      Generator{ CommonPlaneEdgeMapping{ AxisymmetricIntegrationMeasure{ true, 2, 1.0 } } }.generate(
+          LinearEdgeGeometry( coords1.view() ), LinearEdgeGeometry( coords2.view() ) );
+  EXPECT_EQ( invalid_component.metadata.status, QuadratureStatus::InvalidGeometry );
+}
+
 TEST_P( EdgeQuadratureTest, owns_coordinate_snapshot )
 {
   enum Result

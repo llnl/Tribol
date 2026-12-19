@@ -8,6 +8,9 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
 ## [Unreleased] - Release date YYYY-MM-DD
 
 ### Added
+- Added optional axisymmetric integration to MFEM formulation-based Common Plane and both Energy Mortar variants through
+  `setAxisymmetricIntegration()`. Radius direction and angular normalization are configurable; native quadratic and
+  LOR Common Plane retain their existing integration paths. Penetration voting is supported; axisymmetric CFL is rejected.
 - Added element penalty to 2D MFEM Common Plane formulations. It uses thickness from registered reference coordinates
   and holds that thickness fixed when calculating the coordinate Jacobian. Quadratic contact keeps separate modulus
   samples for the boundary submesh and LOR mesh so subdivision can be toggled after registration.

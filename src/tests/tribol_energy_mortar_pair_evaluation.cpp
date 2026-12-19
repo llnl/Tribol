@@ -289,6 +289,32 @@ TEST_P( EnergyMortarPairEvaluationTest, integrates_constant_gap )
   checkParallelIntegrals<3>( GetParam(), allocatorId() );
 }
 
+// Weighted gap and tributary area must use the same revolved measure, leaving normalized gap in units of length.
+TEST_P( EnergyMortarPairEvaluationTest, integrates_axisymmetric_energy_and_normalized_nodal_gap )
+{
+  using Generator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>>;
+  using Nodal = PairNodalGapIntegral<Generator, OpposingNormalGap, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
+  using Energy = PairEnergyIntegral<Generator, PenaltyEnergyDensity<OpposingNormalGap>>;
+  ArrayT<MdArray<RealT, 3>> results( 1, 1, allocatorId() );
+  const auto result_view = results.view();
+  forAllExec( GetParam(), 1, [=] TRIBOL_HOST_DEVICE( IndexT ) {
+    const MdArray<RealT, 2, 2> coords1{ MdArray<RealT, 2>{ 1.0, 0.0 }, MdArray<RealT, 2>{ 3.0, 0.0 } };
+    const MdArray<RealT, 2, 2> coords2{ MdArray<RealT, 2>{ 3.1, 0.1 }, MdArray<RealT, 2>{ 0.9, 0.1 } };
+    const Generator generator{ SmoothedProjectedEdgeMapping{ 0.0, AxisymmetricIntegrationMeasure{ true, 0, 1.0 } } };
+    const auto nodal = Nodal{ generator, OpposingNormalGap{} }.evaluate( coords1.view(), coords2.view() );
+    const auto energy = Energy{ generator, { 4.0 } }.evaluate( coords1.view(), coords2.view() );
+    result_view[0][0] = energy.values()[0];
+    for ( IndexT node = 0; node < 2; ++node ) {
+      result_view[0][1] += nodal.tributaryArea( node );
+      result_view[0][2] += nodal.weightedGap( node ) / nodal.tributaryArea( node );
+    }
+  } );
+  const ArrayT<MdArray<RealT, 3>, 1, MemorySpace::Host> host_results( results );
+  EXPECT_NEAR( host_results[0][0], 0.08, tolerance );
+  EXPECT_NEAR( host_results[0][1], 4.0, tolerance );
+  EXPECT_NEAR( host_results[0][2], -0.2, tolerance );
+}
+
 // A residual gap changes the gap value and contact activation without changing the integration surface.
 TEST( EnergyMortarPairValues, residual_gap_shifts_nodal_integrals_and_activates_energy )
 {
@@ -541,6 +567,32 @@ TEST( EnergyMortarPairFiniteDifference, smoothing_branch_with_production_quadrat
   checkRuleGeneratorFiniteDifferences<1>();
   checkRuleGeneratorFiniteDifferences<2>();
   checkRuleGeneratorFiniteDifferences<3>();
+}
+
+TEST( EnergyMortarPairFiniteDifference, differentiates_axisymmetric_energy_and_nodal_integrals )
+{
+  using Generator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>>;
+  using Energy = PairEnergyIntegral<Generator, PenaltyEnergyDensity<OpposingNormalGap>>;
+  using Nodal = PairNodalGapIntegral<Generator, OpposingNormalGap, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
+  const Generator generator{ SmoothedProjectedEdgeMapping{ 0.0, AxisymmetricIntegrationMeasure{ true, 0, 1.0 } } };
+  const MdArray<RealT, Energy::size_coords> coordinates{ 1.0, 0.0, 3.0, 0.0, 3.1, 0.1, 0.9, 0.1 };
+  const Energy energy{ generator, { 4.0 } };
+  const Nodal nodal{ generator, OpposingNormalGap{} };
+  checkFiniteDifferences( energy, coordinates, MdArray<RealT, 1>{ 1.0 } );
+  checkFiniteDifferences( nodal, coordinates, MdArray<RealT, Nodal::size_values>{ 0.3, -0.2, 0.4, 0.1 } );
+  const auto derivatives = EnzymePairDerivative<Energy>::valueJacobianAndHessian(
+      { coordinates.data(), Energy::size_geom1_coords },
+      { coordinates.data() + Energy::size_geom1_coords, Energy::size_geom2_coords }, energy );
+  RealT radial_translation_derivative = 0.0;
+  RealT mixed_derivative = 0.0;
+  for ( IndexT radial = 0; radial < Energy::size_coords; radial += 2 ) {
+    radial_translation_derivative += derivatives.derivatives.jacobian[radial];
+    for ( IndexT axial = Energy::size_geom1_coords + 1; axial < Energy::size_coords; axial += 2 ) {
+      mixed_derivative += derivatives.derivatives.hessian( radial, axial );
+    }
+  }
+  EXPECT_NEAR( radial_translation_derivative, 0.04, tolerance );
+  EXPECT_NEAR( mixed_derivative, 0.8, tolerance );
 }
 
 // Different geometry types must retain all cached coordinate dependencies through both orders of AD.

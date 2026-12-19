@@ -140,6 +140,33 @@ class MfemEnergyMortarFormulationTest : public testing::TestWithParam<std::tuple
   std::unique_ptr<mfem::ParGridFunction> coordinates_;             ///< Registered parent-mesh coordinates.
 };
 
+// Both enforcement locations must rebuild when the measure changes and recover Cartesian outputs when disabled.
+TEST_P( MfemEnergyMortarFormulationTest, axisymmetric_measure_rebuilds_with_consistent_angular_scaling )
+{
+  auto& scheme = tribol::CouplingSchemeManager::getInstance().at( coupling_scheme_id );
+  tribol::setResidualGap( coupling_scheme_id, 1.1 );
+  tribol::updateMfemParallelDecomposition( 1, true );
+  tribol::RealT dt = 1.0;
+  ASSERT_EQ( tribol::update( 0, 0.0, dt ), 0 );
+  ASSERT_TRUE( scheme.getContactFormulationResult().energy.has_value() );
+  tribol::setAxisymmetricIntegration( coupling_scheme_id, true, 0, 1.0 );
+  EXPECT_FALSE( scheme.hasContactFormulation() );
+  ASSERT_EQ( tribol::update( 1, 0.0, dt ), 0 );
+  const auto per_radian = tribol::getMfemContactResidual( coupling_scheme_id );
+  const auto per_radian_energy = *scheme.getContactFormulationResult().energy;
+  EXPECT_GT( per_radian_energy, 0.0 );
+  tribol::setAxisymmetricIntegration( coupling_scheme_id, true, 0 );
+  ASSERT_EQ( tribol::update( 2, 0.0, dt ), 0 );
+  EXPECT_NEAR( *scheme.getContactFormulationResult().energy,
+               tribol::AxisymmetricIntegrationMeasure::full_revolution * per_radian_energy, 1.0e-10 );
+  auto difference = tribol::getMfemContactResidual( coupling_scheme_id );
+  difference.Add( -tribol::AxisymmetricIntegrationMeasure::full_revolution, per_radian );
+  EXPECT_LT( std::sqrt( mfem::InnerProduct( parent_mesh_->GetComm(), difference, difference ) ), 1.0e-9 );
+  tribol::setAxisymmetricIntegration( coupling_scheme_id, false );
+  ASSERT_EQ( tribol::update( 3, 0.0, dt ), 0 );
+  EXPECT_FALSE( scheme.getParameters().axisymmetric_integration.enabled );
+}
+
 // This test ensures every supported enforcement location and quadrature order creates the expected concrete Energy
 // Mortar formulation.
 TEST_P( MfemEnergyMortarFormulationTest, factory_selects_configured_rule_generator )
@@ -938,49 +965,66 @@ TEST_P( MfemEnergyMortarFormulationTest, assembled_residual_and_jacobian_match_d
   mfem::HypreParVector coordinate_true_direction( coordinate_space_.get() );
   coordinate_direction.GetTrueDofs( coordinate_true_direction );
 
-  auto evaluate_at = [&]( tribol::RealT displacement_scale ) {
-    *coordinates_ = base_coordinates;
-    coordinates_->Add( displacement_scale, coordinate_direction );
-    constexpr int contact_rank_count = 1;
-    tribol::updateMfemParallelDecomposition( contact_rank_count, true );
-    return coupling_scheme.getContactFormulation()->computeNodalResiduals( coupling_scheme.getMesh1().getView(),
-                                                                           coupling_scheme.getMesh2().getView(), {} );
-  };
+  const mfem::ParGridFunction original_coordinates( base_coordinates );
+  for ( const bool axisymmetric : { false, true } ) {
+    SCOPED_TRACE( axisymmetric );
+    base_coordinates = original_coordinates;
+    if ( axisymmetric ) {
+      // Keep the contact surfaces away from the axis while perturbing every radial coordinate.
+      for ( int node = 0; node < coordinate_space_->GetNDofs(); ++node ) {
+        base_coordinates[coordinate_space_->DofToVDof( node, 0 )] += 1.0;
+      }
+    }
+    tribol::setAxisymmetricIntegration( coupling_scheme_id, axisymmetric, 0, 1.0 );
+    ASSERT_TRUE( coupling_scheme.init() );
 
-  const auto base_result = evaluate_at( 0.0 );
-  constexpr tribol::RealT step = 1.0e-6;
-  const auto forward_result = evaluate_at( step );
-  const auto backward_result = evaluate_at( -step );
+    auto evaluate_at = [&]( tribol::RealT displacement_scale ) {
+      *coordinates_ = base_coordinates;
+      coordinates_->Add( displacement_scale, coordinate_direction );
+      constexpr int contact_rank_count = 1;
+      tribol::updateMfemParallelDecomposition( contact_rank_count, true );
+      return coupling_scheme.getContactFormulation()->computeNodalResiduals( coupling_scheme.getMesh1().getView(),
+                                                                             coupling_scheme.getMesh2().getView(), {} );
+    };
 
-  const tribol::RealT directional_residual =
-      mfem::InnerProduct( MPI_COMM_WORLD, *base_result.residual, coordinate_true_direction );
-  const tribol::RealT finite_difference_energy = ( *forward_result.energy - *backward_result.energy ) / ( 2.0 * step );
-  EXPECT_NEAR( directional_residual, finite_difference_energy, 1.0e-5 );
+    const auto base_result = evaluate_at( 0.0 );
+    constexpr tribol::RealT step = 1.0e-6;
+    const auto forward_result = evaluate_at( step );
+    const auto backward_result = evaluate_at( -step );
 
-  mfem::Vector jacobian_action( coordinate_space_->GetTrueVSize() );
-  shared::ConstParSparseMatView( *base_result.df_dx ).mult( coordinate_true_direction, jacobian_action );
-  mfem::Vector finite_difference_residual( *forward_result.residual );
-  finite_difference_residual -= *backward_result.residual;
-  finite_difference_residual *= 1.0 / ( 2.0 * step );
-  jacobian_action -= finite_difference_residual;
-  const tribol::RealT jacobian_error =
-      std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, jacobian_action, jacobian_action ) );
-  EXPECT_LT( jacobian_error, 2.0e-4 );
+    const tribol::RealT directional_residual =
+        mfem::InnerProduct( parent_mesh_->GetComm(), *base_result.residual, coordinate_true_direction );
+    const tribol::RealT finite_difference_energy =
+        ( *forward_result.energy - *backward_result.energy ) / ( 2.0 * step );
+    EXPECT_NEAR( directional_residual, finite_difference_energy, 1.0e-5 );
 
-  if ( std::get<0>( GetParam() ) == tribol::EnforcementLocation::Nodal ) {
-    ASSERT_NE( base_result.pressure, nullptr );
-    ASSERT_NE( base_result.pressure_jacobian, nullptr );
-    EXPECT_GT( mfem::InnerProduct( MPI_COMM_WORLD, *base_result.pressure, *base_result.pressure ), 0.0 );
-    mfem::Vector pressure_change( base_result.pressure->Size() );
-    shared::ConstParSparseMatView( *base_result.pressure_jacobian ).mult( coordinate_true_direction, pressure_change );
-    mfem::Vector finite_difference_pressure( *forward_result.pressure );
-    finite_difference_pressure -= *backward_result.pressure;
-    finite_difference_pressure *= 1.0 / ( 2.0 * step );
-    pressure_change -= finite_difference_pressure;
-    const tribol::RealT pressure_error =
-        std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, pressure_change, pressure_change ) );
-    EXPECT_LT( pressure_error, 2.0e-4 );
+    mfem::Vector jacobian_action( coordinate_space_->GetTrueVSize() );
+    shared::ConstParSparseMatView( *base_result.df_dx ).mult( coordinate_true_direction, jacobian_action );
+    mfem::Vector finite_difference_residual( *forward_result.residual );
+    finite_difference_residual -= *backward_result.residual;
+    finite_difference_residual *= 1.0 / ( 2.0 * step );
+    jacobian_action -= finite_difference_residual;
+    const tribol::RealT jacobian_error =
+        std::sqrt( mfem::InnerProduct( parent_mesh_->GetComm(), jacobian_action, jacobian_action ) );
+    EXPECT_LT( jacobian_error, 2.0e-4 );
+
+    if ( std::get<0>( GetParam() ) == tribol::EnforcementLocation::Nodal ) {
+      ASSERT_NE( base_result.pressure, nullptr );
+      ASSERT_NE( base_result.pressure_jacobian, nullptr );
+      EXPECT_GT( mfem::InnerProduct( parent_mesh_->GetComm(), *base_result.pressure, *base_result.pressure ), 0.0 );
+      mfem::Vector pressure_change( base_result.pressure->Size() );
+      shared::ConstParSparseMatView( *base_result.pressure_jacobian )
+          .mult( coordinate_true_direction, pressure_change );
+      mfem::Vector finite_difference_pressure( *forward_result.pressure );
+      finite_difference_pressure -= *backward_result.pressure;
+      finite_difference_pressure *= 1.0 / ( 2.0 * step );
+      pressure_change -= finite_difference_pressure;
+      const tribol::RealT pressure_error =
+          std::sqrt( mfem::InnerProduct( parent_mesh_->GetComm(), pressure_change, pressure_change ) );
+      EXPECT_LT( pressure_error, 2.0e-4 );
+    }
   }
+  *coordinates_ = original_coordinates;
 }
 
 /** @brief Host edges used to register an unsupported contact method. */

@@ -152,6 +152,93 @@ TRIBOL_HOST_DEVICE MdArray<RealT, 2 * NumNodes * LinearEdgeGeometry::spatial_dim
 class CommonPlaneTest : public tribol::detail::ExecutionTest {
  public:
   // NVCC requires functions containing extended device lambdas to have public access.
+  /** @brief Check annular pressure loads with either radial component and both angular normalizations. */
+  void checkAxisymmetricResiduals()
+  {
+    constexpr IndexT num_cases = 6;
+    ArrayT<CommonPlaneResidualValue> results( num_cases, num_cases, allocatorId() );
+    const auto result_view = results.view();
+    forAllExec( GetParam(), num_cases, [=] TRIBOL_HOST_DEVICE( IndexT test_case ) {
+      const int radial_component = test_case % 2;
+      const RealT angular_measure = test_case / 2 == 1 ? AxisymmetricIntegrationMeasure::full_revolution : 1.0;
+      const RealT inner_radius = test_case / 2 == 2 ? 0.0 : 1.0;
+      const RealT outer_radius = inner_radius + 2.0;
+      const Coordinates edge1 =
+          radial_component == 0
+              ? Coordinates{ MdArray<RealT, 2>{ inner_radius, 0.0 }, MdArray<RealT, 2>{ outer_radius, 0.0 } }
+              : Coordinates{ MdArray<RealT, 2>{ 0.0, inner_radius }, MdArray<RealT, 2>{ 0.0, outer_radius } };
+      const Coordinates edge2 =
+          radial_component == 0
+              ? Coordinates{ MdArray<RealT, 2>{ outer_radius, 0.1 }, MdArray<RealT, 2>{ inner_radius, 0.1 } }
+              : Coordinates{ MdArray<RealT, 2>{ -0.1, outer_radius }, MdArray<RealT, 2>{ -0.1, inner_radius } };
+      using RuleGenerator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>;
+      const RuleGenerator generator{
+          CommonPlaneEdgeMapping{ AxisymmetricIntegrationMeasure{ true, radial_component, angular_measure } } };
+      const PairTractionIntegral<RuleGenerator, CommonPlaneTraction, BasisFunction<EDGE, LINEAR_LAGRANGE>> integral{
+          generator, { 1.5 } };
+      result_view[test_case] = integral.evaluate( edge1.view(), edge2.view() );
+    } );
+    const ArrayT<CommonPlaneResidualValue, 1, MemorySpace::Host> host_results( results );
+    for ( IndexT test_case = 0; test_case < num_cases; ++test_case ) {
+      SCOPED_TRACE( test_case );
+      const auto& result = host_results[test_case];
+      ASSERT_EQ( result.quadrature_metadata.status, QuadratureStatus::Success );
+      ASSERT_TRUE( result.has_active_points );
+      const int radial_component = test_case % 2;
+      const int axial_component = 1 - radial_component;
+      const RealT angular_measure = test_case / 2 == 1 ? AxisymmetricIntegrationMeasure::full_revolution : 1.0;
+      const RealT inner_radius = test_case / 2 == 2 ? 0.0 : 1.0;
+      const RealT outer_radius = inner_radius + 2.0;
+      const RealT pressure = 0.15;
+      const RealT sign = radial_component == 0 ? -1.0 : 1.0;
+      const RealT first_load = sign * pressure * angular_measure * 2.0 * ( 2.0 * inner_radius + outer_radius ) / 6.0;
+      const RealT second_load = sign * pressure * angular_measure * 2.0 * ( inner_radius + 2.0 * outer_radius ) / 6.0;
+      EXPECT_NEAR( result.geometry1( 0, axial_component ), first_load, tolerance );
+      EXPECT_NEAR( result.geometry1( 1, axial_component ), second_load, tolerance );
+      EXPECT_NEAR( result.geometry2( 1, axial_component ), -first_load, tolerance );
+      EXPECT_NEAR( result.geometry2( 0, axial_component ), -second_load, tolerance );
+      for ( IndexT node = 0; node < 2; ++node ) {
+        EXPECT_NEAR( result.geometry1( node, radial_component ), 0.0, tolerance );
+        EXPECT_NEAR( result.geometry2( node, radial_component ), 0.0, tolerance );
+      }
+    }
+  }
+
+  /** @brief Check native quadratic contact retains its subelement revolved measure and balances pair loads. */
+  void checkQuadraticAxisymmetricResiduals()
+  {
+    using RuleGenerator = ProjectedQuadraticCommonPlaneRuleGenerator<3>;
+    using Integral = ProjectedQuadraticCommonPlaneIntegral<3>;
+    ArrayT<typename Integral::PairResidual> results( 1, 1, allocatorId() );
+    const auto result_view = results.view();
+    forAllExec( GetParam(), 1, [=] TRIBOL_HOST_DEVICE( IndexT ) {
+      const QuadraticCoordinates edge1{ MdArray<RealT, 2>{ 1.0, 0.0 }, MdArray<RealT, 2>{ 3.0, 0.0 },
+                                        MdArray<RealT, 2>{ 2.0, 0.0 } };
+      const QuadraticCoordinates edge2{ MdArray<RealT, 2>{ 3.0, 0.1 }, MdArray<RealT, 2>{ 1.0, 0.1 },
+                                        MdArray<RealT, 2>{ 2.0, 0.1 } };
+      const RuleGenerator generator{
+          default_num_quadrature_subdivisions,
+          PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<3>>{
+              CommonPlaneEdgeMapping{ AxisymmetricIntegrationMeasure{ true, 0, 1.0 } } } };
+      const Integral integral{ generator, { 1.5 } };
+      result_view[0] = integral.evaluate( edge1.view(), edge2.view() );
+    } );
+    const ArrayT<typename Integral::PairResidual, 1, MemorySpace::Host> host_results( results );
+    const auto& result = host_results[0];
+    ASSERT_EQ( result.quadrature_metadata.status, QuadratureStatus::Success );
+    ASSERT_TRUE( result.has_active_points );
+    RealT first_axial_load = 0.0;
+    RealT second_axial_load = 0.0;
+    for ( IndexT node = 0; node < 3; ++node ) {
+      first_axial_load += result.geometry1( node, 1 );
+      second_axial_load += result.geometry2( node, 1 );
+      EXPECT_NEAR( result.geometry1( node, 0 ), 0.0, tolerance );
+      EXPECT_NEAR( result.geometry2( node, 0 ), 0.0, tolerance );
+    }
+    EXPECT_NEAR( first_axial_load, -0.6, tolerance );
+    EXPECT_NEAR( second_axial_load, 0.6, tolerance );
+  }
+
   /** @brief Check series stiffness for a thin element and failure for invalid thickness on the selected backend. */
   void checkElementPenalty()
   {
@@ -372,6 +459,10 @@ class CommonPlaneTest : public tribol::detail::ExecutionTest {
 };
 
 // Positive thickness below 1.0e-12 enters the calculation directly. Zero, negative, and NaN thickness fail.
+TEST_P( CommonPlaneTest, integrates_axisymmetric_annular_pressure ) { checkAxisymmetricResiduals(); }
+
+TEST_P( CommonPlaneTest, integrates_axisymmetric_native_quadratic_contact ) { checkQuadraticAxisymmetricResiduals(); }
+
 TEST_P( CommonPlaneTest, calculates_element_penalty_without_a_length_offset ) { checkElementPenalty(); }
 
 // Each supported rule must integrate the physical overlap without multiplying by either edge Jacobian again.
@@ -950,6 +1041,32 @@ void checkJacobian()
       EXPECT_EQ( invalid_geometry_derivatives.derivatives.jacobian( row, column ), 0.0 );
     }
   }
+}
+
+// Perturb every coordinate, including radius, so derivatives must include the changing integration measure.
+TEST( CommonPlaneJacobian, differentiates_axisymmetric_measure )
+{
+  using Generator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>;
+  using Integral = PairTractionIntegral<Generator, CommonPlaneTraction, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
+  const Coordinates edge1{ MdArray<RealT, 2>{ 1.0, 0.0 }, MdArray<RealT, 2>{ 3.0, 0.2 } };
+  const Coordinates edge2{ MdArray<RealT, 2>{ 2.8, 0.35 }, MdArray<RealT, 2>{ 1.2, 0.1 } };
+  const Integral integral{ Generator{ CommonPlaneEdgeMapping{ AxisymmetricIntegrationMeasure{ true, 0, 1.0 } } },
+                           { 2.5 } };
+  ASSERT_TRUE( integral.evaluate( edge1.view(), edge2.view() ).has_active_points );
+  checkPairJacobian( integral, edge1, edge2, 3.0e-7 );
+
+  using QuadraticGenerator = ProjectedQuadraticCommonPlaneRuleGenerator<1>;
+  using QuadraticIntegral = ProjectedQuadraticCommonPlaneIntegral<1>;
+  const QuadraticCoordinates quadratic1{ MdArray<RealT, 2>{ 1.0, 0.0 }, MdArray<RealT, 2>{ 3.0, 0.1 },
+                                         MdArray<RealT, 2>{ 2.0, 0.25 } };
+  const QuadraticCoordinates quadratic2{ MdArray<RealT, 2>{ 3.3, 0.35 }, MdArray<RealT, 2>{ 0.9, 0.4 },
+                                         MdArray<RealT, 2>{ 2.15, 0.55 } };
+  const QuadraticIntegral quadratic_integral{
+      QuadraticGenerator{ default_num_quadrature_subdivisions, CommonPlaneRuleGenerator{ CommonPlaneEdgeMapping{
+                                                                   AxisymmetricIntegrationMeasure{ true, 0, 1.0 } } } },
+      { 2.5 } };
+  ASSERT_TRUE( quadratic_integral.evaluate( quadratic1.view(), quadratic2.view() ).has_active_points );
+  checkPairJacobian( quadratic_integral, quadratic1, quadratic2, 5.0e-7 );
 }
 
 // All rules differentiate current normals, interval bounds, edge lengths, and pointwise pressure. A shifted gap
