@@ -169,6 +169,10 @@ ParVector& ParVector::operator=( const ParVector& other )
 ParVector ConstParVectorView::cloneTo( MemorySpace memory_space ) const
 {
   validateMemorySpace();
+  {
+    detail::HypreMemory::ScopedActivation source_memory( memory_space_ );
+    vec_->HypreRead();
+  }
   detail::HypreMemory::ScopedActivation scoped_memory( memory_space );
   auto* source = static_cast<hypre_ParVector*>( *vec_ );
   auto* copy = hypre_ParVectorCloneDeep_v2( source, detail::HypreMemory::location( memory_space ) );
@@ -177,6 +181,25 @@ ParVector ConstParVectorView::cloneTo( MemorySpace memory_space ) const
 
 mfem::HypreParVector* ParVector::release()
 {
+#if TRIBOL_HYPRE_GPU_EXECUTION_ENABLED
+  if ( owned_vec_ && owned_vec_->GetOwnership() ) {
+    auto* hypre_vector = static_cast<hypre_ParVector*>( *owned_vec_ );
+    auto* local_vector = hypre_ParVectorLocalVector( hypre_vector );
+    if ( hypre_VectorOwnsData( local_vector ) && hypre_VectorData( local_vector ) ) {
+      const auto location = hypre_VectorMemoryLocation( local_vector );
+      detail::HypreMemory::ScopedActivation scoped_memory( location );
+      const int size = owned_vec_->Size();
+      mfem::Memory<mfem::real_t> values( size, mfem::GetHypreMemoryType() );
+      values.CopyFrom( owned_vec_->GetMemory(), size );
+      values.UseDevice( owned_vec_->UseDevice() );
+      auto* old_values = hypre_VectorData( local_vector );
+      hypre_VectorOwnsData( local_vector ) = 0;
+      owned_vec_->NewMemoryAndSize( values, size, true );
+      owned_vec_->HypreRead();
+      hypre_TFree( old_values, location );
+    }
+  }
+#endif
   vec_ = nullptr;
   return owned_vec_.release();
 }

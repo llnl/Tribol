@@ -6,6 +6,8 @@
 #include "shared/math/ParSparseMat.hpp"
 
 #include <algorithm>
+#include <limits>
+#include <vector>
 
 #include <_hypre_parcsr_mv.h>
 
@@ -21,6 +23,25 @@ mfem::HypreParMatrix& RequireMatrix( mfem::HypreParMatrix* matrix )
 {
   SLIC_ERROR_IF( matrix == nullptr, "Cannot wrap a null MFEM HYPRE matrix." );
   return *matrix;
+}
+
+int CheckMfemLocalRowCount( int local_num_rows )
+{
+  SLIC_ERROR_IF( local_num_rows < 0, "Cannot create a parallel sparse matrix with a negative local row count." );
+  return local_num_rows;
+}
+
+std::vector<int> CopyMfemRowOffsets( int local_num_rows, const int* row_offsets )
+{
+  SLIC_ERROR_IF( row_offsets == nullptr, "Cannot create a parallel sparse matrix with null row offsets." );
+  std::vector<int> mfem_row_offsets( static_cast<std::size_t>( local_num_rows ) + 1 );
+  for ( std::size_t offset_index = 0; offset_index < mfem_row_offsets.size(); ++offset_index ) {
+    SLIC_ERROR_IF( row_offsets[offset_index] < 0, "MFEM local CSR construction requires nonnegative row offsets." );
+    SLIC_ERROR_IF( row_offsets[offset_index] > std::numeric_limits<int>::max(),
+                   "MFEM local CSR construction requires row offsets to fit in int." );
+    mfem_row_offsets[offset_index] = static_cast<int>( row_offsets[offset_index] );
+  }
+  return mfem_row_offsets;
 }
 
 }  // namespace
@@ -329,8 +350,11 @@ ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, int local_n
                             HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts )
     : ParSparseMatView( nullptr, MemorySpace::Host )
 {
-  owned_mat_ = createOwnedHypreParMatrix( MemorySpace::Host, comm, local_num_rows, global_num_rows, global_num_cols,
-                                          row_offsets, column_indices, values, row_starts, col_starts );
+  const int mfem_local_num_rows = CheckMfemLocalRowCount( local_num_rows );
+  const auto mfem_row_offsets = CopyMfemRowOffsets( local_num_rows, row_offsets );
+  owned_mat_ =
+      createOwnedHypreParMatrix( MemorySpace::Host, comm, mfem_local_num_rows, global_num_rows, global_num_cols,
+                                 mfem_row_offsets.data(), column_indices, values, row_starts, col_starts );
   mat_ = owned_mat_.get();
   moveToMemorySpace( memory_space );
 }

@@ -278,7 +278,14 @@ class ParVector : public ParVectorView {
    */
   ParVector& operator=( const ParVector& other );
 
-  /** @return Owned MFEM vector pointer after transferring responsibility to the caller. */
+  /**
+   * @brief Transfer the MFEM vector to the caller.
+   *
+   * In GPU builds, released vectors that own HYPRE entries switch to MFEM-owned entries. This lets MFEM redirect
+   * the HYPRE data pointer when the caller's HYPRE memory policy changes without freeing the same buffer twice.
+   *
+   * @return Owned MFEM vector pointer, or null if the wrapper is empty.
+   */
   mfem::HypreParVector* release();
   /**
    * @param other Vector in the same memory space.

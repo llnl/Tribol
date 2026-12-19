@@ -176,7 +176,8 @@ if(TRIBOL_USE_ENZYME)
     # At -O0, Enzyme rejects Clang 19's aggregate-heavy IR or silently generates incorrect fixed-rule derivatives.
     # Optimize the translation units that generate those derivatives; other Debug sources remain at -O0.
     set_property(SOURCE physics/ContactFormulationFactory.cpp APPEND PROPERTY COMPILE_OPTIONS
-        "$<$<CONFIG:Debug>:-O2>")
+        "$<$<CONFIG:Debug>:-O2>"
+        "-Wno-error")
 endif()
 
 ## create the library

@@ -139,58 +139,17 @@ else()
     message(STATUS "Shroud support is OFF")
 endif()
 
-
-#---------------------------------------------------------------------------
-# Remove non-existent INTERFACE_INCLUDE_DIRECTORIES from imported targets
-# to work around CMake error
-#---------------------------------------------------------------------------
-set(_imported_targets
-    axom
-    conduit
-    conduit::conduit_mpi
-    conduit::conduit
-    conduit_relay_mpi
-    conduit_relay_mpi_io
-    conduit_blueprint
-    conduit_blueprint_mpi
-    mfem)
-
-foreach(_target ${_imported_targets})
-    if(TARGET ${_target})
-        get_target_property(_dirs ${_target} INTERFACE_INCLUDE_DIRECTORIES)
-        set(_existing_dirs)
-        foreach(_dir ${_dirs})
-            if("${_dir}" MATCHES "^\\$<" OR IS_DIRECTORY "${_dir}")
-                list(APPEND _existing_dirs "${_dir}")
-            endif()
-        endforeach()
-        if(_existing_dirs)
-            if(NOT "${_existing_dirs}" STREQUAL "${_dirs}")
-                message(STATUS "Removed non-existent include directories from target '${_target}'")
-            endif()
-            set_target_properties(${_target} PROPERTIES
-                                    INTERFACE_INCLUDE_DIRECTORIES "${_existing_dirs}" )
-        endif()
-    endif()
-endforeach()
-
-set(_mfem_targets
-    mfem)
-
 # Prevent unhelpful warnings by removing duplicate rpaths set in MFEM's config.mk MFEM_EXT_LIBS
 if(APPLE)
-    foreach(_target ${_mfem_targets})
-        if(TARGET ${_target})
-            get_target_property(_link_str ${_target} INTERFACE_LINK_LIBRARIES)
-            separate_arguments(_link_list UNIX_COMMAND "${_link_str}")
-            list(REMOVE_DUPLICATES _link_list)
-            set_target_properties(${_target} PROPERTIES INTERFACE_LINK_LIBRARIES "${_link_list}")
-        endif()
-    endforeach()
-    unset(_link_str)
-    unset(_link_libs)
+    if(TARGET mfem)
+        get_target_property(_link_str mfem INTERFACE_LINK_LIBRARIES)
+        separate_arguments(_link_list UNIX_COMMAND "${_link_str}")
+        list(REMOVE_DUPLICATES _link_list)
+        set_target_properties(mfem PROPERTIES INTERFACE_LINK_LIBRARIES "${_link_list}")
+        unset(_link_str)
+        unset(_link_libs)
+    endif()
 endif()
-unset(_mfem_targets)
 
 #------------------------------------------------------------------------------
 # Caliper
