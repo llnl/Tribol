@@ -17,7 +17,9 @@
  *
  * ### Memory spaces and MFEM interoperability
  * Operands in every algebra operation must share the same concrete `shared::MemorySpace` (`Host` or `Device`),
- * compatible MPI communicators, and matching partitions; no implicit host/device migration occurs.
+ * compatible MPI communicators and matching partitions. For `A * x`, the input uses the column partition and the
+ * result uses the row partition. Transposition exchanges these roles. Checks compare global sizes and each rank's
+ * own interval without gathering every rank's partition.
  * - `cloneTo(space)` creates an independent `ParSparseMat` copy (even when `space == memorySpace()`).
  * - `copyToMfem()` returns an independent `std::unique_ptr<mfem::HypreParMatrix>` in the caller's active HYPRE memory
  *   space.
@@ -31,8 +33,9 @@
  * ### Deferred vs. eager expressions (`auto` rules)
  * In the expressions below, `a` and `b` are `RealT` scalars; `x`, `y`, `z`, `d`, `l`, and `r` are parallel vectors or
  * views; and `A`, `B`, `P`, and `R` are parallel sparse matrices or views. A fixed set of proxy types defer evaluation
- * to avoid temporary matrices and vectors. Keep referenced operands alive and their layouts fixed until evaluation;
- * assign to `ParVector`/`ParSparseMat` or call `.eval()` for an independent snapshot:
+ * to avoid temporary matrices and vectors. Keep referenced operands alive and their layouts fixed until evaluation.
+ * A deferred expression sees in-place changes to its inputs. Evaluate it before a contact update invalidates a view.
+ * Assign a product to `ParVector` or `ParSparseMat`, or call its `.eval()` method for an independent snapshot.
  * - **Deferred**: `A * x`, `transpose(A)`, `a * A`, `diag(d)`, `diag(l) * A`, `A * diag(r)`, `diag(l) * A * diag(r)`,
  *   `transpose(R) * A`, and `a * A * x + b * y`.
  * - **Eager** (produce an owning result immediately): `A * B`, `A.transpose()`, `A + B`, `A - B`, `-A`, `A * a`,
@@ -44,10 +47,14 @@
  * `A -= B`, and `A *= B` can replace the underlying matrix—evaluate any deferred expressions referencing `A` first.
  *
  * ### Distributed layout checks
- * Passing a `ParVector`, `ConstParVectorView`, or `mfem::HypreParVector` to `A * v` or `evalTo(v)` validates its
- * partition, communicator, and memory space. Passing a plain `mfem::Vector` selects the local-entry interface and
- * checks only local size (distinct MFEM vectors passed to `evalTo()` must have disjoint storage). All ranks in the
- * communicator must evaluate distributed products in the same order, including ranks with zero local rows.
+ * Products with distributed inputs and `evalTo(mfem::HypreParVector&)` validate partition, communicator and memory
+ * space. A plain `mfem::Vector` reference selects the local interface even when the underlying object is distributed.
+ * The caller supplies entries in partition order. We check only local sizes. Distinct MFEM input and output vectors
+ * must have disjoint storage. All ranks must evaluate distributed products in the same order, including empty ranks.
+ *
+ * `diag(d)` references a named vector without allocating a sparse matrix. Left factors scale rows and right factors
+ * scale columns. HYPRE exchanges remote column factors as needed. `rowSums(A)` includes off-rank columns.
+ * `diagonal(A)` requires identical row and column partitions and returns zero for missing diagonal entries.
  *
  * @code
  * auto x = A.domainVector();

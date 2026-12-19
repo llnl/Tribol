@@ -19,15 +19,19 @@
  * Each owner and view records the concrete `shared::MemorySpace` (`Host` or `Device`) of its entries and validates
  * matching memory spaces, communicators, and partitions without implicit data migration. In host-only HYPRE builds,
  * HYPRE allocations tagged as logical device memory reside on the host and are treated as `MemorySpace::Host`.
- * - `read()`, `write()`, and `readWrite()` return `shared::Array1DView` over this rank's entries in `memorySpace()`.
- *   Complete all kernels before modifying, copying, or releasing the vector.
+ * - Adopting an MFEM vector requires ownership of its HYPRE object and entries. Adoption synchronizes the entries
+ *   before setting the MFEM device preference for the vector's memory space.
+ * - `view()` references the distributed vector. For a kernel, use a local `shared::Array1DView` in `memorySpace()`.
+ *   Use `read()` for read-only access, `write()` to overwrite every entry (old values may be discarded), and
+ *   `readWrite()` when an update needs the old values. Finish the kernel before accessing or releasing the vector.
+ *   To inspect device entries on the host, keep the result of `cloneTo(MemorySpace::Host)` alive while reading it.
  * - `localValues()` exposes a `const mfem::Vector&` for read-only local MFEM calls.
  * - `cloneTo(space)` creates an independent `ParVector` copy (even when `space == memorySpace()`).
  * - `copyToMfem()` returns an independent `mfem::HypreParVector` in the caller's active HYPRE memory space.
  * - `release()` / `release(destination)` transfers ownership to a raw `mfem::HypreParVector*`, copying only when the
  *   destination memory space differs. Activate the matching HYPRE policy before using or destroying the returned
- *   pointer. After move or release, an owner supports assignment, destruction, and repeated `release()` (returning
- * null).
+ *   pointer. After a move or release, an owner supports assignment, destruction and repeated `release()` calls that
+ *   return null.
  * - HYPRE memory and execution policies are process-wide; callers must serialize concurrent policy changes.
  *
  * ### Expressions and distributed reductions
@@ -35,9 +39,9 @@
  * scalar multiplication on a named vector (`a * x`) returns a deferred `shared::ScaledVector` so `y += a * x` and
  * `a * x + b * y` run in a single pass; keep `x` alive until evaluation and capture a snapshot with `ParVector` or
  * `.eval()`. Negation (`-x`), right scalar multiplication (`x * a`), and division (`x / a`) evaluate immediately.
- * `dot()`, `normL2()`, `sum()`, `min()`, and `max()` are MPI collectives across all ranks (including ranks with zero
- * local entries). `localNormL2()`, `localMin()`, and `localMax()` operate only on this rank (empty local ranges yield
- * `localMin() = +infinity` and `localMax() = -infinity`).
+ * `dot()`, `normL2()`, `sum()`, `min()`, and `max()` are MPI collectives across all ranks. `localNormL2()`,
+ * `localMin()`, and `localMax()` operate only on this rank (empty local ranges yield `localMin() = +infinity` and
+ * `localMax() = -infinity`).
  *
  * @code
  * shared::ParVector x( shared::MemorySpace::Host, fes );
