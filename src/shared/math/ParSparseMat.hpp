@@ -3,6 +3,74 @@
 //
 // SPDX-License-Identifier: (MIT)
 
+/**
+ * @file
+ * @brief Distributed parallel sparse-matrix types, non-owning views, and lazy algebra wrapping `mfem::HypreParMatrix`.
+ *
+ * ### Ownership and views
+ * `shared::ParSparseMat` is move-only and owns its HYPRE CSR matrix and numerical arrays. `shared::ParSparseMatView`
+ * and `shared::ConstParSparseMatView` are lightweight, trivially copyable, rebindable views referencing an existing
+ * `mfem::HypreParMatrix` without extending its lifetime. Finish all use of a view before destroying, releasing, or
+ * replacing the underlying matrix (for example, views from Tribol MFEM getters expire on the next `update()`,
+ * formulation replacement, or coupling-scheme destruction). Destroy all `ParSparseMat` owners before finalizing HYPRE
+ * and MPI.
+ *
+ * ### Memory spaces and MFEM interoperability
+ * Operands in every algebra operation must share the same concrete `shared::MemorySpace` (`Host` or `Device`),
+ * compatible MPI communicators, and matching partitions; no implicit host/device migration occurs.
+ * - `cloneTo(space)` creates an independent `ParSparseMat` copy (even when `space == memorySpace()`).
+ * - `copyToMfem()` returns an independent `std::unique_ptr<mfem::HypreParMatrix>` in the caller's active HYPRE memory
+ *   space.
+ * - `release()` / `release(destination)` transfers ownership to a raw `mfem::HypreParMatrix*`, copying only when the
+ *   destination memory space differs. Activate the matching HYPRE policy before using or destroying the returned
+ *   matrix.
+ * - Adopting an `mfem::HypreParMatrix` into `ParSparseMat` requires MFEM/HYPRE to own the underlying CSR blocks and
+ *   column map (and the HYPRE matrix handle, which MFEM does not expose publicly); use a view for externally owned
+ *   matrices.
+ *
+ * ### Deferred vs. eager expressions (`auto` rules)
+ * In the expressions below, `a` and `b` are `RealT` scalars; `x`, `y`, `z`, `d`, `l`, and `r` are parallel vectors or
+ * views; and `A`, `B`, `P`, and `R` are parallel sparse matrices or views. A fixed set of proxy types defer evaluation
+ * to avoid temporary matrices and vectors. Keep referenced operands alive and their layouts fixed until evaluation;
+ * assign to `ParVector`/`ParSparseMat` or call `.eval()` for an independent snapshot:
+ * - **Deferred**: `A * x`, `transpose(A)`, `a * A`, `diag(d)`, `diag(l) * A`, `A * diag(r)`, `diag(l) * A * diag(r)`,
+ *   `transpose(R) * A`, and `a * A * x + b * y`.
+ * - **Eager** (produce an owning result immediately): `A * B`, `A.transpose()`, `A + B`, `A - B`, `-A`, `A * a`,
+ *   `A / a`, `rowSums(A)`, `diagonal(A)`, `A * x + B * z`, nested products such as `transpose(P) * (A * (P * x))`,
+ *   and operations consuming temporary owners such as `(A * B) * x` or `rowSums(A + B)`.
+ *
+ * Vector assignment (`y = A * x`, `y = a * A * x + b * y`) reuses compatible storage and protects self-assignment
+ * (`x = A * x`). Matrix scaling (`A = diag(l) * A`, `A *= diag(r)`) updates coefficients in place, whereas `A += B`,
+ * `A -= B`, and `A *= B` can replace the underlying matrix—evaluate any deferred expressions referencing `A` first.
+ *
+ * ### Distributed layout checks
+ * Passing a `ParVector`, `ConstParVectorView`, or `mfem::HypreParVector` to `A * v` or `evalTo(v)` validates its
+ * partition, communicator, and memory space. Passing a plain `mfem::Vector` selects the local-entry interface and
+ * checks only local size (distinct MFEM vectors passed to `evalTo()` must have disjoint storage). All ranks in the
+ * communicator must evaluate distributed products in the same order, including ranks with zero local rows.
+ *
+ * @code
+ * auto x = A.domainVector();
+ * x.fill( 1.0 );
+ *
+ * // Deferred matvec and in-place accumulation.
+ * shared::ParVector y = A * x;
+ * y += 2.0 * transpose( B ) * z;
+ * y = 0.5 * A * x + 2.0 * y;
+ * ( A * mfem_in ).evalTo( mfem_out );
+ *
+ * // Galerkin products, diagonal scaling, and CSR reductions.
+ * shared::ParSparseMat K = transpose( P ) * A * P;
+ * shared::ParSparseMat M = transpose( R ) * diag( d ) * P;
+ * shared::ParSparseMat S = diag( l ) * A * diag( r );
+ * A = diag( l ) * A;
+ * auto sums = rowSums( A );
+ * auto diag_entries = diagonal( A );
+ *
+ * // MFEM interoperability.
+ * std::unique_ptr<mfem::HypreParMatrix> mfem_copy = K.copyToMfem();
+ * @endcode
+ */
 #ifndef SRC_SHARED_MATH_PARSPARSEMAT_HPP_
 #define SRC_SHARED_MATH_PARSPARSEMAT_HPP_
 
@@ -354,11 +422,13 @@ class ParSparseMatView {
 };
 
 /**
- * @brief Owning parallel sparse matrix with explicit host or device CSR storage.
+ * @brief Move-only owning parallel sparse matrix with explicit host or device CSR storage.
  *
- * MemorySpace selects where the CSR row offsets, column indices, and coefficients are stored. MPI row and column
+ * `memorySpace()` selects where the CSR row offsets, column indices, and coefficients reside. MPI row and column
  * partition arrays are copied into host-owned storage so their lifetime is independent of the MFEM finite-element
- * space used to construct the matrix.
+ * space used to construct the matrix. Use `view()` (or implicit conversion from an lvalue) for non-owning access,
+ * `cloneTo()` for an independent copy in a chosen memory space, `copyToMfem()` for an independent
+ * `mfem::HypreParMatrix` under the caller's active HYPRE policy, or `release()` to transfer ownership.
  */
 class ParSparseMat {
  public:

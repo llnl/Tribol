@@ -3,6 +3,61 @@
 //
 // SPDX-License-Identifier: (MIT)
 
+/**
+ * @file
+ * @brief Distributed parallel vector types and non-owning views wrapping `mfem::HypreParVector`.
+ *
+ * ### Ownership and views
+ * `shared::ParVector` owns its HYPRE vector and numerical storage and deep-copies on copy construction or assignment.
+ * `shared::ParVectorView` and `shared::ConstParVectorView` are lightweight, trivially copyable, rebindable references
+ * to an existing `mfem::HypreParVector` (from a `ParVector`, a Tribol contact getter, or external caller storage).
+ * Views never extend lifetime: finish all use of a view before destroying, releasing, or replacing the underlying
+ * vector (for example, views from Tribol MFEM getters expire on the next `update()`, formulation replacement, or
+ * coupling-scheme destruction). Destroy all `ParVector` owners before finalizing HYPRE and MPI.
+ *
+ * ### Memory spaces and MFEM interoperability
+ * Each owner and view records the concrete `shared::MemorySpace` (`Host` or `Device`) of its entries and validates
+ * matching memory spaces, communicators, and partitions without implicit data migration. In host-only HYPRE builds,
+ * HYPRE allocations tagged as logical device memory reside on the host and are treated as `MemorySpace::Host`.
+ * - `read()`, `write()`, and `readWrite()` return `shared::Array1DView` over this rank's entries in `memorySpace()`.
+ *   Complete all kernels before modifying, copying, or releasing the vector.
+ * - `localValues()` exposes a `const mfem::Vector&` for read-only local MFEM calls.
+ * - `cloneTo(space)` creates an independent `ParVector` copy (even when `space == memorySpace()`).
+ * - `copyToMfem()` returns an independent `mfem::HypreParVector` in the caller's active HYPRE memory space.
+ * - `release()` / `release(destination)` transfers ownership to a raw `mfem::HypreParVector*`, copying only when the
+ *   destination memory space differs. Activate the matching HYPRE policy before using or destroying the returned
+ *   pointer. After move or release, an owner supports assignment, destruction, and repeated `release()` (returning
+ * null).
+ * - HYPRE memory and execution policies are process-wide; callers must serialize concurrent policy changes.
+ *
+ * ### Expressions and distributed reductions
+ * In the expressions below, `a` and `b` are `RealT` scalars and `x` and `y` are parallel vectors or views. Left
+ * scalar multiplication on a named vector (`a * x`) returns a deferred `shared::ScaledVector` so `y += a * x` and
+ * `a * x + b * y` run in a single pass; keep `x` alive until evaluation and capture a snapshot with `ParVector` or
+ * `.eval()`. Negation (`-x`), right scalar multiplication (`x * a`), and division (`x / a`) evaluate immediately.
+ * `dot()`, `normL2()`, `sum()`, `min()`, and `max()` are MPI collectives across all ranks (including ranks with zero
+ * local entries). `localNormL2()`, `localMin()`, and `localMax()` operate only on this rank (empty local ranges yield
+ * `localMin() = +infinity` and `localMax() = -infinity`).
+ *
+ * @code
+ * shared::ParVector x( shared::MemorySpace::Host, fes );
+ * x.fill( 1.0 );
+ * auto y = x.cloneTo( shared::MemorySpace::Host );
+ *
+ * // Views are rebindable references to existing storage.
+ * auto view = x.view();
+ * view = y.view();
+ * view.fill( 2.0 );  // Updates y, leaving x unchanged.
+ *
+ * // Left scalar factors fuse into single-pass updates and combinations.
+ * y += 0.5 * x;
+ * shared::ParVector z = 2.0 * x - 3.0 * y;
+ *
+ * // Local entry access and MFEM interoperability.
+ * auto entries = z.readWrite();
+ * mfem::HypreParVector mfem_copy = z.copyToMfem();
+ * @endcode
+ */
 #ifndef SRC_SHARED_MATH_PARVECTOR_HPP_
 #define SRC_SHARED_MATH_PARVECTOR_HPP_
 
@@ -269,7 +324,11 @@ class ParVectorView {
 /**
  * @brief Owning parallel vector with explicit host or device value storage.
  *
- * MemorySpace selects where the vector entries are stored.
+ * `memorySpace()` selects where the vector entries reside. Copy construction and copy assignment deep-copy entries
+ * in the same memory space; move construction and move assignment transfer ownership. Use `view()` (or implicit
+ * conversion from an lvalue) for lightweight non-owning access, `cloneTo()` for an independent copy in a chosen
+ * memory space, `copyToMfem()` for an independent `mfem::HypreParVector` under the caller's active HYPRE policy, or
+ * `release()` to transfer ownership of the underlying `mfem::HypreParVector`.
  */
 class ParVector {
  public:
