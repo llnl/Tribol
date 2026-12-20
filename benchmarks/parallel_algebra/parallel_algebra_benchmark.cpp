@@ -210,6 +210,13 @@ double measure( F& fn, int reps, MemorySpace memory_space )
   return slowest;
 }
 
+/// Global problem dimensions used to describe each timed operation in a suite.
+struct Workload {
+  const char* name;    ///< Workload name.
+  int primary_dofs;    ///< Fine or parent displacement DOFs.
+  int secondary_dofs;  ///< Coarse or contact DOFs.
+};
+
 /// Both assembled outputs of the penalty chain rule.
 struct PenaltyMatrices {
   ParSparseMat hessian;            ///< Contribution from first derivatives of gap and area.
@@ -219,7 +226,7 @@ struct PenaltyMatrices {
 /// @brief Check each output before timing paired operations. Abort if any normalized error reaches the tolerance.
 /// @tparam F Explicit implementation type.
 /// @tparam G Expression implementation type.
-/// @param suite Workload name.
+/// @param workload Name and global dimensions of the workload.
 /// @param name CSV operation name.
 /// @param reps Number of calls per timed batch.
 /// @param cfg Run settings.
@@ -227,11 +234,12 @@ struct PenaltyMatrices {
 /// @param after Expression implementation.
 /// @param probe Domain vector required when the implementations return matrices.
 template <class F, class G>
-void compare( const char* suite, const char* name, int reps, const Config& cfg, F before, G after,
+void compare( const Workload& workload, const char* name, int reps, const Config& cfg, F before, G after,
               const ParVector* probe = nullptr )
 {
   int rank = 0;
   MPI_Comm_rank( kComm, &rank );
+  const char* suite = workload.name;
   const int batches = cfg.batches;
   const auto memory_space = cfg.memory_space;
   auto verify = [&]( const ParVector& ref, const ParVector& expr, const char* output ) {
@@ -294,9 +302,10 @@ void compare( const char* suite, const char* name, int reps, const Config& cfg, 
   if ( rank == 0 ) {
     int ranks = 1;
     MPI_Comm_size( kComm, &ranks );
-    std::printf( "%s,%s,%s,%s,%d,%s,%s,%d,%.9g,%.9g,%.9g,%.9g\n", TRIBOL_BENCHMARK_COMPILER, TRIBOL_BENCHMARK_BUILD,
-                 MFEM_VERSION_STRING, HYPRE_RELEASE_VERSION, ranks, suite, name, reps, median( times1 ),
-                 median( times2 ), median( speed ), err );
+    std::printf( "%s,%s,%s,%s,%d,%s,%s,%d,%d,%d,%.9g,%.9g,%.9g,%.9g\n", TRIBOL_BENCHMARK_COMPILER,
+                 TRIBOL_BENCHMARK_BUILD, MFEM_VERSION_STRING, HYPRE_RELEASE_VERSION, ranks, suite, name, reps,
+                 workload.primary_dofs, workload.secondary_dofs, median( times1 ), median( times2 ), median( speed ),
+                 err );
     std::fflush( stdout );
   }
 }
@@ -306,11 +315,11 @@ void compare( const char* suite, const char* name, int reps, const Config& cfg, 
 /// @param ranks Number of MPI ranks.
 void runUniformSuite( const Config& cfg, int ranks )
 {
-  const char* suite = "uniform";
   const int n = static_cast<int>( std::lround( kParentDofs * cfg.scale ) );
   const auto space = cfg.memory_space;
   auto fine = makePartition( n, ranks );
   auto coarse = makePartition( n / 2, ranks );
+  const Workload suite{ "uniform", fine.size, coarse.size };
 
   auto A = buildPeriodicStencil( space, fine, fine, 8 );
   auto B = buildPeriodicStencil( space, fine, fine, 6 );
@@ -476,10 +485,10 @@ void runUniformSuite( const Config& cfg, int ranks )
 /// @param ranks Number of MPI ranks.
 void runContactSuite( const Config& cfg, int ranks )
 {
-  const char* suite = "contact";
   const auto space = cfg.memory_space;
   auto parent = makePartition( static_cast<int>( std::lround( kParentDofs * cfg.scale ) ), ranks );
   auto contact = makePartition( static_cast<int>( std::lround( kContactDofs * cfg.scale ) ), std::max( 1, ranks / 2 ) );
+  const Workload suite{ "contact", parent.size, contact.size };
   auto G_x = buildContactJacobian( space, contact, parent, 1 );
   auto A_x = buildContactJacobian( space, contact, parent, 7 );
 
@@ -669,7 +678,7 @@ int main( int argc, char** argv )
     axom::slic::SimpleLogger logger;
     if ( rank == 0 ) {
       std::puts(
-          "compiler,build,mfem,hypre,ranks,suite,operation,reps,"
+          "compiler,build,mfem,hypre,ranks,suite,operation,reps,primary_dofs,secondary_dofs,"
           "explicit_us,expression_us,median_ratio,normalized_error" );
       std::fflush( stdout );
     }

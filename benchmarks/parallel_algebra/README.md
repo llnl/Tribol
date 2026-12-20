@@ -33,6 +33,55 @@ python3 benchmarks/parallel_algebra/run_benchmarks.py --build-dir build \
   at launch. Rebuild after changing source so the executable matches that revision. Use `--executable` in place of
   `--build-dir` for a separately built executable.
 
+## Scaling studies and plots
+
+Use `--scales` to sweep global problem sizes. For example, the following command runs both suites with 3,000 through
+60,000 primary DOFs on one and two MPI ranks. It writes the timing results and generates a PNG per operation with
+time, throughput and speedup panels. Install Matplotlib in the Python environment used for plotting
+(`python3 -m pip install matplotlib`). This dependency is optional for CSV-only runs.
+
+```sh
+python3 benchmarks/parallel_algebra/run_benchmarks.py --build-dir build --build \
+  --ranks 1,2 --scales 0.05,0.1,0.25,0.5,1 \
+  --output ../scaling.csv --plot-dir ../scaling-figures
+```
+
+The scales can also be run individually with `--scale`. A single scale and several rank counts constitute a strong
+scaling study, with fixed global dimensions. To study weak scaling, pass `--weak-scaling`. Each input scale then
+specifies the problem size per rank, and the driver multiplies it by the MPI rank count before launching C++.
+For contact weak scaling, use even rank counts starting at two to keep the fraction of ranks owning contact rows
+constant. For example, at scale 0.25, each rank owns 15,000 parent DOFs, and each of the active contact ranks owns
+2,000 contact DOFs.
+
+```sh
+python3 benchmarks/parallel_algebra/run_benchmarks.py --build-dir build \
+  --ranks 2,4,8 --scale 0.25 --weak-scaling --output ../weak.csv --plot-dir ../weak-figures
+```
+
+The figure horizontal axis defaults to global primary DOFs for problem-size sweeps and MPI ranks for strong and weak
+scaling studies. Use `--plot-axis dofs` or `--plot-axis ranks` to select it explicitly. The time, throughput and
+speedup panels use logarithmic axes.
+The colors distinguish MPI rank counts on DOF plots and problem sizes on rank plots. The explicit timings use dashed
+lines and expression timings use solid lines. Error bars span the minimum and maximum launch medians.
+
+Throughput is the global primary DOF count divided by the time per call, expressed in millions of primary DOFs per
+second. Primary DOFs refer to the fine-space DOFs in the uniform suite and parent displacement DOFs in the contact
+suite. This metric describes the rate of processing a problem of a given size, even when an operation works on
+contact or coarse DOFs. It does not measure FLOP/s or the exact number of entries visited.
+
+The break-even plot estimates how many applications of the same operator justify assembling it. It divides the
+measured expression-based RAP assembly time by the time saved per application with the preassembled matrix and
+rounds up to an integer. If the matrix-free application is at least as fast as the assembled one, the plot uses an
+× at the top of the panel to indicate that there is no finite break-even point. These estimates use the reported
+median timings and exclude the memory cost of storing the matrix.
+
+To regenerate the figures with another horizontal axis, use the saved CSV without repeating the MPI launches.
+
+```sh
+python3 benchmarks/parallel_algebra/plot_benchmarks.py ../scaling.csv \
+  --plot-dir ../rank-figures --plot-axis ranks
+```
+
 ## Workloads
 
 At a fixed `--scale`, global indices determine all matrix entries, vector values and inactive rows. Changing the rank
@@ -70,4 +119,10 @@ A batch reports the slowest rank's elapsed microseconds divided by the number of
 - `median_ratio` uses the paired ratio `explicit_us / expression_us` within each batch, then takes the median over
   batches and again over launches. Values above 1.0 favor the expression. The two time columns are summarized
   independently, so their quotient can differ from the reported ratio.
-- `min_ratio` and `max_ratio` give the range of launch medians. `normalized_error` is the largest error across launches.
+- `min_ratio` and `max_ratio` give the range of launch medians. The `explicit_us_min`, `explicit_us_max`,
+  `expression_us_min` and `expression_us_max` columns give the corresponding ranges for the two timings.
+- `primary_dofs` and `secondary_dofs` report the global fine and coarse DOF counts for uniform workloads or the
+  parent and contact DOF counts for contact workloads. They come directly from the executable, including rounding.
+- `base_scale` records the input scale. `scale` is the actual global multiplier passed to the executable, and
+  `scaling` indicates whether the multiplier depends on the MPI rank count (`fixed` or `weak`).
+- `normalized_error` is the largest error across launches.
