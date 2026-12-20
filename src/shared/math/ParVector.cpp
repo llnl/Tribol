@@ -300,12 +300,18 @@ ParVector operator/( ConstParVectorView x, RealT divisor )
 }
 ParVector& ParVector::operator/=( RealT divisor )
 {
-  SLIC_ERROR_IF( divisor == 0.0, "Cannot divide a vector by zero." );
+  if ( divisor == 0.0 ) {
+    SLIC_ERROR( "Cannot divide a vector by zero." );
+    return *this;
+  }
   return *this *= ( 1.0 / divisor );
 }
 ParVector& ParVector::operator+=( ScaledVector term )
 {
   asConst().validateMatchingMemorySpace( term.vector );
+  if ( memory_space_ != term.vector.memorySpace() || asConst().partition() != term.vector.partition() ) {
+    return *this;
+  }
   detail::HypreMemory::ScopedActivation policy( memory_space_ );
   owned_vec_->Add( term.scale, term.vector.get() );
   return *this;
@@ -373,6 +379,9 @@ ParVector ConstParVectorView::inverse( RealT tol ) const
 ParVector& ParVector::multiplyInPlace( const ConstParVectorView& other )
 {
   asConst().validateMatchingMemorySpace( other );
+  if ( memory_space_ != other.memorySpace() || asConst().partition() != other.partition() ) {
+    return *this;
+  }
   const int size = owned_vec_->Size();
   if ( size > 0 ) {
     const bool use_device = detail::HypreMemory::usesDevice( memorySpace() );
@@ -386,6 +395,9 @@ ParVector& ParVector::multiplyInPlace( const ConstParVectorView& other )
 ParVector& ParVector::divideInPlace( const ConstParVectorView& other, RealT tol )
 {
   asConst().validateMatchingMemorySpace( other );
+  if ( memory_space_ != other.memorySpace() || asConst().partition() != other.partition() ) {
+    return *this;
+  }
   const int size = owned_vec_->Size();
   if ( size > 0 ) {
     const bool use_device = detail::HypreMemory::usesDevice( memorySpace() );

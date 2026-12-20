@@ -1047,6 +1047,29 @@ TEST_P( ParSparseMatMemorySpaceTest, DiagonalFromVector )
   }
 }
 
+// With SLIC abort disabled, invalid matvec output dimensions must report an error without writing past the buffer.
+TEST_P( ParSparseMatMemorySpaceTest, InvalidMatVecOutputDoesNotOverwriteGuard )
+{
+  int ranks = 1;
+  MPI_Comm_size( MPI_COMM_WORLD, &ranks );
+  const HYPRE_BigInt global_size = 2 * ranks;
+  auto starts = GetRowStarts( MPI_COMM_WORLD, global_size );
+  auto A = shared::ParSparseMat::diagonalMatrix( GetParam(), MPI_COMM_WORLD, global_size, starts.GetData(), 3.0 );
+  auto x = A.domainVector();
+  x.fill( 1.0 );
+
+  shared::RealT buffer[2] = { -1.0, 42.0 };
+  mfem::Vector short_output( buffer, 1 );
+  const bool previous_abort = axom::slic::isAbortOnErrorsEnabled();
+  axom::slic::disableAbortOnError();
+  ( A * x ).evalTo( short_output );
+  if ( previous_abort ) {
+    axom::slic::enableAbortOnError();
+  }
+  EXPECT_EQ( buffer[0], -1.0 );
+  EXPECT_EQ( buffer[1], 42.0 );
+}
+
 INSTANTIATE_TEST_SUITE_P( MemorySpaces, ParSparseMatMemorySpaceTest, testing::ValuesIn( SupportedMemorySpaces() ),
                           MemorySpaceName );
 

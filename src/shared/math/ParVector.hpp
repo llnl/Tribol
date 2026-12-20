@@ -109,7 +109,11 @@ class ConstParVectorView {
    */
   Array1DView<const RealT> read() const;
 
-  /** @return Local entries for MFEM operations that do not require the parallel vector or its partition. */
+  /**
+   * @return Local entries for read-only MFEM operations that do not require the parallel vector or its partition.
+   * @note Do not mutate entries through MFEM's legacy non-const `mfem::Vector::GetData() const`; use `read()` for
+   * const-safe pointer access.
+   */
   const mfem::Vector& localValues() const { return *vec_; }
 
   /** @return Number of locally owned vector entries. */

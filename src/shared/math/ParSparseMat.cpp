@@ -196,11 +196,17 @@ void ParSparseMatView::scaleDiagonal( const ConstParVectorView* left, const Cons
 {
   if ( left ) {
     asConst().validateMatchingMemorySpace( *left );
-    SLIC_ERROR_IF( left->partition() != asConst().rows(), "Incompatible row factors." );
+    if ( left->memorySpace() != memory_space_ || left->partition() != asConst().rows() ) {
+      SLIC_ERROR_IF( left->partition() != asConst().rows(), "Incompatible row factors." );
+      return;
+    }
   }
   if ( right ) {
     asConst().validateMatchingMemorySpace( *right );
-    SLIC_ERROR_IF( right->partition() != asConst().columns(), "Incompatible column factors." );
+    if ( right->memorySpace() != memory_space_ || right->partition() != asConst().columns() ) {
+      SLIC_ERROR_IF( right->partition() != asConst().columns(), "Incompatible column factors." );
+      return;
+    }
   }
   ConstParSparseMatView::invokeWithHypreMemorySpace( memory_space_, [&]() {
     auto factors = []( const ConstParVectorView* v ) -> hypre_ParVector* {
@@ -268,7 +274,10 @@ ParSparseMat operator/( ConstParSparseMatView matrix, RealT divisor )
 }
 ParSparseMat& ParSparseMat::operator/=( RealT divisor )
 {
-  SLIC_ERROR_IF( divisor == 0.0, "Cannot divide a matrix by zero." );
+  if ( divisor == 0.0 ) {
+    SLIC_ERROR( "Cannot divide a matrix by zero." );
+    return *this;
+  }
   return *this *= ( 1.0 / divisor );
 }
 ParSparseMat MatrixAction::plus( MatrixAction rhs ) const
@@ -423,10 +432,16 @@ void MatVecProduct::apply( mfem::Vector& output, RealT alpha, RealT beta ) const
 {
   const auto& matrix = action_.matrix;
   matrix.validateMemorySpace();
-  SLIC_ERROR_IF( input_->Size() != ( action_.transposed ? matrix.height() : matrix.width() ),
-                 "Matrix-vector input size changed before evaluation." );
+  const int expected_input_size = action_.transposed ? matrix.height() : matrix.width();
+  if ( input_->Size() != expected_input_size ) {
+    SLIC_ERROR( "Matrix-vector input size changed before evaluation." );
+    return;
+  }
   const int rows = action_.transposed ? matrix.width() : matrix.height();
-  SLIC_ERROR_IF( output.Size() != rows, "Matrix-vector output has the wrong local size." );
+  if ( output.Size() != rows ) {
+    SLIC_ERROR( "Matrix-vector output has the wrong local size." );
+    return;
+  }
   ConstParSparseMatView::invokeWithHypreMemorySpace( matrix.memorySpace(), [&]() {
     // MFEM requires disjoint input and output. Copy only when the same vector appears on both sides.
     mfem::Vector saved;
@@ -444,7 +459,10 @@ void MatVecProduct::apply( mfem::Vector& output, RealT alpha, RealT beta ) const
 
 void MatVecProduct::evalTo( mfem::HypreParVector& output ) const
 {
-  SLIC_ERROR_IF( !compatible( ConstParVectorView( output ) ), "Incompatible distributed output vector." );
+  if ( !compatible( ConstParVectorView( output ) ) ) {
+    SLIC_ERROR( "Incompatible distributed output vector." );
+    return;
+  }
   apply( output, 1.0, 0.0 );
 }
 
@@ -484,20 +502,29 @@ ParVector& ParVector::operator=( const MatVecUpdate& update )
 }
 void ParVector::accumulate( const MatVecUpdate& update )
 {
-  SLIC_ERROR_IF( !update.product.compatible( *this ), "Incompatible update destination." );
+  if ( !update.product.compatible( *this ) ) {
+    SLIC_ERROR( "Incompatible update destination." );
+    return;
+  }
   update.product.apply( *owned_vec_, 1.0, update.addend.scale );
 }
 
 ParVector& ParVector::operator+=( const MatVecProduct& product )
 {
-  SLIC_ERROR_IF( !product.compatible( *this ), "Incompatible product destination." );
+  if ( !product.compatible( *this ) ) {
+    SLIC_ERROR( "Incompatible product destination." );
+    return *this;
+  }
   product.apply( *owned_vec_, 1.0, 1.0 );
   return *this;
 }
 
 ParVector& ParVector::operator-=( const MatVecProduct& product )
 {
-  SLIC_ERROR_IF( !product.compatible( *this ), "Incompatible product destination." );
+  if ( !product.compatible( *this ) ) {
+    SLIC_ERROR( "Incompatible product destination." );
+    return *this;
+  }
   product.apply( *owned_vec_, -1.0, 1.0 );
   return *this;
 }
