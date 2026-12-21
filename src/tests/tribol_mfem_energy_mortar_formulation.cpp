@@ -144,7 +144,8 @@ class MfemEnergyMortarFormulationTest : public testing::TestWithParam<std::tuple
 // residual by 2*pi between per-radian and full-revolution modes, and restore Cartesian integration when disabled.
 TEST_P( MfemEnergyMortarFormulationTest, axisymmetric_measure_rebuilds_with_consistent_angular_scaling )
 {
-  constexpr int radial_component_x = 0;  // (r, z) coordinates: x in [0, 1] sweeps a unit disk.
+  constexpr auto radial_component_x =
+      tribol::RadialComponent::X;  // (r, z) coordinates: x in [0, 1] sweeps a unit disk.
   constexpr tribol::RealT per_radian = 1.0;
   constexpr int contact_rank_count = 1;
   // The fixture's opposing unit-square boundaries are separated by 1.0 in y; a residual gap of 1.1 activates contact
@@ -824,7 +825,8 @@ TEST( MfemEnergyMortarFormulation, axisymmetric_nodal_lagrange_multiplier_scales
   constexpr int top_boundary_attr = 3;     // SquareMesh y = 1 boundary (mortar geometry2).
   constexpr int lower_mesh_id = 0;
   constexpr int upper_mesh_id = 1;
-  constexpr int radial_component_y = 1;  // (z, r) coordinates: y is radius r.
+  constexpr auto radial_component_y = tribol::RadialComponent::Y;  // (z, r) coordinates: y is radius r.
+  constexpr int y_component = 1;
   constexpr tribol::RealT per_radian = 1.0;
   constexpr tribol::RealT angular_measure = 3.0;
   constexpr tribol::RealT radial_shift = 2.0;
@@ -841,7 +843,7 @@ TEST( MfemEnergyMortarFormulation, axisymmetric_nodal_lagrange_multiplier_scales
   // Shift the unit square by +2 in y so geometry1 (bottom boundary) lies at constant radius r = 2 and geometry2 (top
   // boundary) lies at r = 3.
   for ( int node = 0; node < coordinate_space.GetNDofs(); ++node ) {
-    coordinates[coordinate_space.DofToVDof( node, radial_component_y )] += radial_shift;
+    coordinates[coordinate_space.DofToVDof( node, y_component )] += radial_shift;
   }
   [[maybe_unused]] FinalizeAfterTest finalize_after_test;
   tribol::registerMfemCouplingScheme(
@@ -1088,8 +1090,9 @@ TEST_P( MfemEnergyMortarFormulationTest, assembled_residual_and_jacobian_match_d
         base_coordinates[coordinate_space_->DofToVDof( node, 0 )] += 1.0;
       }
     }
-    tribol::setAxisymmetricIntegration( coupling_scheme_id,
-                                        { .enabled = axisymmetric, .radial_component = 0, .angular_measure = 1.0 } );
+    tribol::setAxisymmetricIntegration(
+        coupling_scheme_id,
+        { .enabled = axisymmetric, .radial_component = tribol::RadialComponent::X, .angular_measure = 1.0 } );
     ASSERT_TRUE( coupling_scheme.init() );
 
     auto evaluate_at = [&]( tribol::RealT displacement_scale ) {

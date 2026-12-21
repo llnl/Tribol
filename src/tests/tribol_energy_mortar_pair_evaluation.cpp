@@ -292,7 +292,7 @@ TEST_P( EnergyMortarPairEvaluationTest, integrates_constant_gap )
 // Weighted gap and tributary area must use the same revolved measure, leaving normalized gap in units of length.
 TEST_P( EnergyMortarPairEvaluationTest, integrates_axisymmetric_energy_and_normalized_nodal_gap )
 {
-  constexpr int radial_component_x = 0;  // (r, z) coordinates: component 0 is radius r.
+  constexpr auto radial_component_x = RadialComponent::X;  // (r, z) coordinates: component 0 is radius r.
   constexpr RealT per_radian = 1.0;
   constexpr RealT no_smoothing = 0.0;
   constexpr RealT penalty = 4.0;
@@ -586,7 +586,7 @@ TEST( EnergyMortarPairFiniteDifference, smoothing_branch_with_production_quadrat
 // radial-translation and mixed radial-axial derivatives, and verify both Enzyme wrappers preserve NegativeRadius.
 TEST( EnergyMortarPairFiniteDifference, differentiates_axisymmetric_energy_and_nodal_integrals )
 {
-  constexpr int radial_component_x = 0;  // (r, z) coordinates: component 0 is radius r, component 1 is axial z.
+  constexpr auto radial_component_x = RadialComponent::X;  // (r, z) coordinates: component 0 is radius r.
   constexpr RealT per_radian = 1.0;
   constexpr RealT no_smoothing = 0.0;
   constexpr RealT penalty = 4.0;

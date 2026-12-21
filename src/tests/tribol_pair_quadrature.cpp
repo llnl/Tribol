@@ -529,7 +529,7 @@ class EdgeQuadratureTest : public tribol::detail::ExecutionTest {
 // Common Plane uses the midpoint of paired points (r = 2.1), while Energy Mortar uses geometry1 (r = 2.0).
 TEST_P( EdgeQuadratureTest, axisymmetric_weights_use_the_physical_integration_surface )
 {
-  constexpr int radial_component_y = 1;  // (z, r) coordinates: component 0 is axial z, component 1 is radius r.
+  constexpr auto radial_component_y = RadialComponent::Y;  // (z, r) coordinates: component 1 is radius r.
   constexpr RealT per_radian = 1.0;
   constexpr RealT no_smoothing = 0.0;
   constexpr IndexT num_quadrature_points = 2;
@@ -566,7 +566,7 @@ TEST_P( EdgeQuadratureTest, axisymmetric_weights_use_the_physical_integration_su
 // midpoints shifts the common-plane line into negative radius.
 TEST( AxisymmetricQuadrature, common_plane_uses_paired_midpoint_radius_for_inclined_edges_near_axis )
 {
-  constexpr int radial_component_x = 0;  // (r, z) coordinates: component 0 is radius r.
+  constexpr auto radial_component_x = RadialComponent::X;  // (r, z) coordinates: component 0 is radius r.
   constexpr RealT per_radian = 1.0;
   constexpr IndexT num_quadrature_points = 2;
   // Long inclined edge1 from (0, 0) to (2, 4) meets short horizontal edge2 from (1, 0.1) to (0, 0.1) near the axis.
@@ -589,7 +589,7 @@ TEST( AxisymmetricQuadrature, common_plane_uses_paired_midpoint_radius_for_incli
 // Warn on the full curved geometry even when every FE node and every sampled subelement vertex has positive radius.
 TEST( AxisymmetricQuadrature, warns_on_negative_radius_between_quadratic_nodes )
 {
-  constexpr int radial_component_x = 0;  // (r, z) coordinates: component 0 is radius r.
+  constexpr auto radial_component_x = RadialComponent::X;  // (r, z) coordinates: component 0 is radius r.
   constexpr RealT per_radian = 1.0;
   constexpr int num_subdivisions = 1;
   const AxisymmetricIntegrationMeasure measure{ radial_component_x, per_radian };
@@ -610,12 +610,13 @@ TEST( AxisymmetricQuadrature, warns_on_negative_radius_between_quadratic_nodes )
   EXPECT_GT( rule.metadata.num_required_points, 0 );
 }
 
-// Check boundary behavior at r = 0 (zero measure, no warning), r < 0 (Success with NegativeRadius warning), and an
-// out-of-range radial_component (InvalidGeometry error).
+// Check boundary behavior at r = 0 (zero measure, no warning), r < 0 (Success with NegativeRadius warning), and invalid
+// measure settings rejected at construction.
 TEST( AxisymmetricQuadrature, warns_on_negative_radii_and_allows_zero_measure_on_the_axis )
 {
-  constexpr int radial_component_y = 1;  // (z, r) coordinates: component 1 is radius r.
-  constexpr int invalid_radial_component = 2;
+  constexpr auto radial_component_y = RadialComponent::Y;  // (z, r) coordinates: component 1 is radius r.
+  constexpr int y_component = 1;
+  constexpr auto invalid_radial_component = static_cast<RadialComponent>( 2 );
   constexpr RealT per_radian = 1.0;
   constexpr IndexT num_quadrature_points = 2;
   using Generator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>,
@@ -634,7 +635,7 @@ TEST( AxisymmetricQuadrature, warns_on_negative_radii_and_allows_zero_measure_on
 
   // Moving one endpoint below the axis must still succeed and record NegativeRadius without aborting SLIC.
   auto negative_coords = coords1;
-  negative_coords( 0, radial_component_y ) = -0.01;
+  negative_coords( 0, y_component ) = -0.01;
   const auto negative =
       Generator{ CommonPlaneEdgeMapping{}, AxisymmetricIntegrationMeasure{ radial_component_y, per_radian } }.generate(
           LinearEdgeGeometry( negative_coords.view() ), LinearEdgeGeometry( coords2.view() ) );
@@ -645,11 +646,10 @@ TEST( AxisymmetricQuadrature, warns_on_negative_radii_and_allows_zero_measure_on
   metadata[0] = negative.metadata;
   EXPECT_NO_THROW( checkPairQuadratureMetadata<ExecutionMode::Sequential>( metadata ) );
 
-  // A radial component outside {0, 1} is an invalid configuration and must return InvalidGeometry.
-  const auto invalid_component =
-      Generator{ CommonPlaneEdgeMapping{}, AxisymmetricIntegrationMeasure{ invalid_radial_component, per_radian } }
-          .generate( LinearEdgeGeometry( coords1.view() ), LinearEdgeGeometry( coords2.view() ) );
-  EXPECT_EQ( invalid_component.metadata.status, QuadratureStatus::InvalidGeometry );
+  // Invalid measure settings are rejected at construction so every constructed measure maintains its invariant.
+  EXPECT_SLIC_ERROR( AxisymmetricIntegrationMeasure( invalid_radial_component, per_radian ) );
+  EXPECT_SLIC_ERROR( AxisymmetricIntegrationMeasure( radial_component_y, 0.0 ) );
+  EXPECT_SLIC_ERROR( AxisymmetricIntegrationMeasure( radial_component_y, std::numeric_limits<RealT>::infinity() ) );
 }
 
 TEST_P( EdgeQuadratureTest, owns_coordinate_snapshot )

@@ -325,8 +325,8 @@ TEST_P( MfemCommonPlaneTest, residual_only_matches_legacy_without_matrix_transfe
 // restoration when disabled.
 TEST_P( MfemCommonPlaneTest, axisymmetric_registration_rebuilds_and_preserves_force_normalization )
 {
-  constexpr int radial_component_x = 0;  // (r, z) coordinates: x is radius, y is axial.
-  constexpr int radial_component_y = 1;  // (z, r) coordinates: y is radius, x is axial.
+  constexpr auto radial_component_x = RadialComponent::X;  // (r, z) coordinates: x is radius, y is axial.
+  constexpr auto radial_component_y = RadialComponent::Y;  // (z, r) coordinates: y is radius, x is axial.
   constexpr int y_component = 1;
   constexpr RealT per_radian = 1.0;
   // Midpoint radius of the two parallel horizontal contact boundaries: 0.5 * (1.0 + 0.99) = 0.995.
@@ -400,7 +400,8 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_element_penalty_supports_lor_and_nativ
 {
   constexpr int quadratic_order = 2;
   constexpr int spatial_dim = 2;
-  constexpr int radial_component_y = 1;  // (z, r) coordinates: constant interface midpoint radius 0.995.
+  constexpr auto radial_component_y =
+      RadialComponent::Y;  // (z, r) coordinates: constant interface midpoint radius 0.995.
   constexpr RealT per_radian = 1.0;
   constexpr RealT interface_midpoint_radius = 0.995;
   constexpr RealT bulk_modulus = 4.0;
@@ -486,8 +487,8 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_element_penalty_supports_lor_and_nativ
 // init() and update() (including when SLIC aborts are disabled).
 TEST_P( MfemCommonPlaneTest, axisymmetric_configuration_allows_any_setter_order_and_validates_on_init )
 {
-  constexpr int radial_component_y = 1;
-  constexpr int invalid_radial_component = 2;
+  constexpr auto radial_component_y = RadialComponent::Y;
+  constexpr auto invalid_radial_component = static_cast<RadialComponent>( 2 );
   constexpr RealT per_radian = 1.0;
 
   // Setters accept valid axisymmetric options before opting into the Common Plane formulation.
@@ -977,8 +978,9 @@ TEST_P( MfemCommonPlaneTest, assembled_jacobian_matches_finite_difference )
   for ( const bool axisymmetric : { false, true } ) {
     SCOPED_TRACE( axisymmetric );
     *coordinates_ = base_coordinates;
-    setAxisymmetricIntegration( coupling_scheme_id,
-                                { .enabled = axisymmetric, .radial_component = 1, .angular_measure = 1.0 } );
+    setAxisymmetricIntegration(
+        coupling_scheme_id,
+        { .enabled = axisymmetric, .radial_component = RadialComponent::Y, .angular_measure = 1.0 } );
     redecomposeAndUpdate();
     auto assembled_jacobian = getMfemDfDx( coupling_scheme_id );
     ASSERT_NE( assembled_jacobian, nullptr );

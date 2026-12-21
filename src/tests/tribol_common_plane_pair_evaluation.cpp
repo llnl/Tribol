@@ -191,8 +191,9 @@ class CommonPlaneTest : public tribol::detail::ExecutionTest {
       // two-point Gauss-Legendre rule (exact through degree 3) integrates every nodal residual exactly.
       using RuleGenerator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>,
                                                         AxisymmetricIntegrationMeasure>;
-      const RuleGenerator generator{ CommonPlaneEdgeMapping{},
-                                     AxisymmetricIntegrationMeasure{ radial_component, angular_measure } };
+      const RuleGenerator generator{
+          CommonPlaneEdgeMapping{},
+          AxisymmetricIntegrationMeasure{ static_cast<RadialComponent>( radial_component ), angular_measure } };
       const PairTractionIntegral<RuleGenerator, CommonPlaneTraction, BasisFunction<EDGE, LINEAR_LAGRANGE>> integral{
           generator, { 1.5 } };
       result_view[test_case] = integral.evaluate( edge1.view(), edge2.view() );
@@ -251,10 +252,11 @@ class CommonPlaneTest : public tribol::detail::ExecutionTest {
                                         MdArray<RealT, 2>{ 2.0, 0.0 } };
       const QuadraticCoordinates edge2{ MdArray<RealT, 2>{ 3.0, 0.1 }, MdArray<RealT, 2>{ 1.0, 0.1 },
                                         MdArray<RealT, 2>{ 2.0, 0.1 } };
-      const RuleGenerator generator{ default_num_quadrature_subdivisions,
-                                     PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<3>,
-                                                                 AxisymmetricIntegrationMeasure>{
-                                         CommonPlaneEdgeMapping{}, AxisymmetricIntegrationMeasure{ 0, 1.0 } } };
+      const RuleGenerator generator{
+          default_num_quadrature_subdivisions,
+          PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<3>,
+                                      AxisymmetricIntegrationMeasure>{
+              CommonPlaneEdgeMapping{}, AxisymmetricIntegrationMeasure{ RadialComponent::X, 1.0 } } };
       const Integral integral{ generator, { 1.5 } };
       result_view[0] = integral.evaluate( edge1.view(), edge2.view() );
     } );
@@ -1085,7 +1087,7 @@ void checkJacobian()
 // across linear, curved quadratic, and inclined near-axis pairs, and preserve negative-radius warnings.
 TEST( CommonPlaneJacobian, differentiates_axisymmetric_measure )
 {
-  constexpr int radial_component_x = 0;  // (r, z) coordinates: component 0 is radius r, component 1 is axial z.
+  constexpr auto radial_component_x = RadialComponent::X;  // (r, z) coordinates: component 0 is radius r.
   constexpr int axial_component_y = 1;
   constexpr RealT per_radian = 1.0;
   constexpr RealT penalty = 2.5;

@@ -162,13 +162,13 @@ class SubdividedPairQuadratureRuleGenerator {
     QuadratureWarning warning = QuadratureWarning::None;
     // Validate the entire curved element, since valid subelement vertices can miss an interior negative radius.
     if constexpr ( IntegrationMeasure::depends_on_position ) {
-      const auto geom1_check = subelement_pair_generator_.integrationMeasure().checkGeometry( geometry1 );
-      const auto geom2_check = subelement_pair_generator_.integrationMeasure().checkGeometry( geometry2 );
-      if ( !geom1_check.valid || !geom2_check.valid ) {
+      const auto geom1_status = subelement_pair_generator_.integrationMeasure().checkGeometry( geometry1 );
+      const auto geom2_status = subelement_pair_generator_.integrationMeasure().checkGeometry( geometry2 );
+      if ( geom1_status == MeasureCheckStatus::Invalid || geom2_status == MeasureCheckStatus::Invalid ) {
         output.metadata = { QuadratureStatus::InvalidGeometry, 0 };
         return output;
       }
-      if ( geom1_check.warning != QuadratureWarning::None || geom2_check.warning != QuadratureWarning::None ) {
+      if ( geom1_status == MeasureCheckStatus::NegativeRadius || geom2_status == MeasureCheckStatus::NegativeRadius ) {
         warning = QuadratureWarning::NegativeRadius;
       }
     }

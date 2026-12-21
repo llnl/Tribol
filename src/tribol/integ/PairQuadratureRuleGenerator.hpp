@@ -83,8 +83,8 @@ concept CompatibleQuadratureMappingAndGenerator =
  */
 template <typename Mapping, typename Generator, typename Measure>
 concept CompatibleQuadratureMeasure =
-    IntegrationMeasureForGeometry<Measure, typename Mapping::Geometry1> &&
-    IntegrationMeasureForGeometry<Measure, typename Mapping::Geometry2> &&
+    CompatibleIntegrationMeasure<Measure, typename Mapping::Geometry1> &&
+    CompatibleIntegrationMeasure<Measure, typename Mapping::Geometry2> &&
     ( !Measure::depends_on_position ||
       requires( const Mapping& mapping, const typename Mapping::Geometry1& geometry1,
                 const typename Mapping::Geometry2& geometry2,
@@ -162,14 +162,14 @@ class PairQuadratureRuleGenerator {
   {
     QuadratureWarning warning = QuadratureWarning::None;
     if constexpr ( Measure::depends_on_position ) {
-      const auto geom1_check = measure_.checkGeometry( geometry1 );
-      const auto geom2_check = measure_.checkGeometry( geometry2 );
-      if ( !geom1_check.valid || !geom2_check.valid ) {
+      const auto geom1_status = measure_.checkGeometry( geometry1 );
+      const auto geom2_status = measure_.checkGeometry( geometry2 );
+      if ( geom1_status == MeasureCheckStatus::Invalid || geom2_status == MeasureCheckStatus::Invalid ) {
         Rule invalid{};
         invalid.metadata = { QuadratureStatus::InvalidGeometry, 0 };
         return invalid;
       }
-      if ( geom1_check.warning != QuadratureWarning::None || geom2_check.warning != QuadratureWarning::None ) {
+      if ( geom1_status == MeasureCheckStatus::NegativeRadius || geom2_status == MeasureCheckStatus::NegativeRadius ) {
         warning = QuadratureWarning::NegativeRadius;
       }
     }
@@ -195,15 +195,6 @@ class PairQuadratureRuleGenerator {
             &output.geom2_parametric_coords( q, 0 ), Geometry2::parametric_dim };
         const auto point =
             mapping_.integrationSurfacePoint( geometry1, geometry2, parametric_coords1, parametric_coords2 );
-        const auto point_check = measure_.checkPoint( point );
-        if ( !point_check.valid ) {
-          Rule invalid{};
-          invalid.metadata = { QuadratureStatus::InvalidGeometry, 0 };
-          return invalid;
-        }
-        if ( point_check.warning != QuadratureWarning::None ) {
-          warning = QuadratureWarning::NegativeRadius;
-        }
         output.weights[q] *= measure_.factor( point );
       }
       output.metadata.warning = warning;
@@ -228,8 +219,8 @@ class PairQuadratureRuleGenerator {
  */
 template <typename Generator>
 concept PairRuleGenerator =
-    IntegrationMeasureForGeometry<typename Generator::IntegrationMeasure, typename Generator::Geometry1> &&
-    IntegrationMeasureForGeometry<typename Generator::IntegrationMeasure, typename Generator::Geometry2> &&
+    CompatibleIntegrationMeasure<typename Generator::IntegrationMeasure, typename Generator::Geometry1> &&
+    CompatibleIntegrationMeasure<typename Generator::IntegrationMeasure, typename Generator::Geometry2> &&
     requires( const Generator& generator, const typename Generator::Geometry1& geometry1,
               const typename Generator::Geometry2& geometry2 ) {
       typename Generator::Rule;

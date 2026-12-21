@@ -170,9 +170,10 @@ void setQuadratureOrder( IndexT cs_id, int order );
  * @brief Configure an optional surface-of-revolution integration measure for contact in a meridional plane.
  *
  * Changes the integration measure from Cartesian `ds` to `angular_measure * r * ds`, where `r` is the current
- * coordinate in `options.radial_component` (0 for `(r, z)` or 1 for `(z, r)`) with the symmetry axis at zero. The
- * default `angular_measure` is `2*pi` (full revolution); use `1.0` for per-radian quantities or another positive
- * finite angle for a sector. The caller's bulk mass, forces, and energies must use the same angular normalization.
+ * coordinate in `options.radial_component` (`RadialComponent::X` for `(r, z)` or `RadialComponent::Y` for `(z, r)`)
+ * with the symmetry axis at zero. The default `angular_measure` is `2*pi` (full revolution); use `1.0` for per-radian
+ * quantities or another positive finite angle for a sector. The caller's bulk mass, forces, and energies must use the
+ * same angular normalization.
  *
  * Supported for 2D MFEM ContactFormulation-based COMMON_PLANE (linear, LOR, and native quadratic subdivision, with
  * constant or element penalty) and both nodal and quadrature-point ENERGY_MORTAR. Legacy Common Plane and other
@@ -181,15 +182,16 @@ void setQuadratureOrder( IndexT cs_id, int order );
  * Example for an MFEM Common Plane scheme in `(z, r)` coordinates with per-radian normalization:
  * @code{.cpp}
  * tribol::setMfemUseCommonPlaneFormulation(cs_id, true, false);  // Residual only.
- * tribol::setAxisymmetricIntegration(cs_id, {.enabled = true, .radial_component = 1, .angular_measure = 1.0});
+ * tribol::setAxisymmetricIntegration(
+ *     cs_id, {.enabled = true, .radial_component = tribol::RadialComponent::Y, .angular_measure = 1.0});
  * tribol::updateMfemParallelDecomposition();
  * tribol::update(cycle, time, dt);
  * auto residual = tribol::getMfemContactResidual(cs_id);
  * @endcode
  *
  * @param cs_id Registered coupling scheme ID.
- * @param options Struct selecting whether axisymmetric integration is enabled, the radial coordinate component (0 or
- * 1), and the positive finite angular extent in radians.
+ * @param options Struct selecting whether axisymmetric integration is enabled, the radial coordinate component
+ * (`RadialComponent::X` or `RadialComponent::Y`), and the positive finite angular extent in radians.
  * @note Search, gaps, normals, penalty stiffnesses, element thicknesses, and DOFs remain meridional. Common Plane
  * evaluates the current radius at the midpoint of the two paired physical points on geometry1 and geometry2 (using the
  * linear subelement chord midpoint for native quadratic subdivision); Energy Mortar evaluates the current radius on
