@@ -2149,9 +2149,9 @@ class JacobianAssembler {
 struct MfemJacobianPath {
   /**
    * @brief Create an empty transfer path for one common algebra memory space.
-   * @param memory_space Memory space required for every retained operator in this path.
+   * @param path_memory_space Memory space required for every retained operator in this path.
    */
-  explicit MfemJacobianPath( shared::MemorySpace memory_space ) : memory_space( memory_space ) {}
+  explicit MfemJacobianPath( shared::MemorySpace path_memory_space ) : memory_space( path_memory_space ) {}
 
   /// Common memory space for retained operators and Jacobian algebra.
   shared::MemorySpace memory_space;

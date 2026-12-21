@@ -445,7 +445,7 @@ TEST_F( ParSparseMatTest, DeviceClonesPreserveOffRankEntries )
     GTEST_SKIP() << "Off-rank clone coverage requires at least two MPI ranks.";
   }
 
-  constexpr HYPRE_Int local_num_rows = 1;
+  constexpr int local_num_rows = 1;
   const HYPRE_BigInt global_size = num_ranks;
   int row_offsets[]{ 0, 1 };
   HYPRE_BigInt column_indices[]{ ( rank + 1 ) % num_ranks };
