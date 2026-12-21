@@ -50,7 +50,7 @@ struct TestControlParameters {
         const_penalty( 1.0 ),
         enable_timestep_vote( false ),
         timestep_pen_frac( 0.30 ),
-        timestep_scale( 1.0 )
+        explicit_integrator_stability_factor( 2.0 )
   {
   }
 
@@ -71,7 +71,8 @@ struct TestControlParameters {
   RealT const_penalty;
   bool enable_timestep_vote;
   RealT timestep_pen_frac;
-  RealT timestep_scale;
+  RealT explicit_integrator_stability_factor;  ///< Explicit integrator stability factor for CFL criteria.
+  TimestepCriteria timestep_criteria{};        ///< Active timestep criteria when enable_timestep_vote is true.
 };
 
 /*!

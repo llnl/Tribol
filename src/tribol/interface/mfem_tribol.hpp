@@ -11,6 +11,7 @@
 #ifdef BUILD_REDECOMP
 
 #include "mfem.hpp"
+#include <span>
 
 #include "shared/common/ExecModel.hpp"
 #include "tribol/common/Parameters.hpp"
@@ -68,7 +69,7 @@ void registerMfemCouplingScheme( IndexT cs_id, int mesh_id_1, int mesh_id_2, con
 
 /**
  * @brief Enable the ContactFormulation-based common plane formulation.
- * @param cs_id MFEM COMMON_PLANE coupling scheme with positive constant penalties already configured.
+ * @param cs_id MFEM COMMON_PLANE coupling scheme with constant or element penalty already configured.
  * @param enabled True selects the new formulation; false restores the legacy response path.
  * @param compute_jacobian Whether to calculate df_dx. Defaults to true to preserve residual-and-Jacobian evaluation.
  * False calculates residuals without Enzyme, Jacobian buffers, or matrix transfers. Ignored when enabled is false.
@@ -77,9 +78,12 @@ void registerMfemCouplingScheme( IndexT cs_id, int mesh_id_1, int mesh_id_2, con
  *
  * Supports 2D MFEM frictionless penalty contact on linear coordinates, higher-order coordinates with LOR subdivision,
  * or quadratic coordinates with pair-local quadrature subdivision enabled via enableQuadratureSubdivision().
- * Use getMfemContactResidual() and, when requested, getMfemDfDx() after update(), rather than getMfemResponse(). The
- * returned vector is a contact residual; its negative is the physical force returned by legacy Common Plane. Nodal
- * gaps, energy, and timestep output are unsupported.
+ * Element penalty requires reference coordinates registered through registerMfemReferenceCoords(). Thickness is
+ * measured in the reference configuration and held fixed along with the modulus and scales during coordinate
+ * differentiation. Call updateMfemParallelDecomposition() before update() to transfer the reference thickness to the
+ * contact meshes. Use getMfemContactResidual() and, when requested, getMfemDfDx() after update(), rather than
+ * getMfemResponse(). The returned vector is a contact residual; its negative is the physical force returned by legacy
+ * Common Plane. Nodal gaps and energy output are unsupported.
  */
 void setMfemUseCommonPlaneFormulation( IndexT cs_id, bool enabled, bool compute_jacobian = true );
 
@@ -106,6 +110,8 @@ void setMfemUseCommonPlaneFormulation( IndexT cs_id, bool enabled, bool compute_
  *
  * @param [in] cs_id The ID of the coupling scheme
  * @param [in] lor_factor The refinement factor of the LOR mesh
+ * @note If changing the refinement factor after registration of element material modulus, update the modulus
+ * on the new LOR mesh before calling updateMfemParallelDecomposition().
  */
 void setMfemLORFactor( IndexT cs_id, int lor_factor );
 
@@ -145,7 +151,9 @@ void setMfemKinematicConstantPenalty( IndexT cs_id, RealT mesh1_penalty, RealT m
  *
  * @note modulus_coefficient attributes correspond to the boundary attributes of the parent mesh
  *
- * @note modulus_coefficient is only evaluated on the parent-linked boundary submesh
+ * @note For quadratic coordinates, Tribol samples the coefficient on the boundary submesh and the configured LOR mesh
+ * during this call. The samples let enableQuadratureSubdivision() switch between those meshes. After changing the LOR
+ * refinement factor, call updateMfemMaterialModulus() to sample modulus on the new LOR mesh.
  *
  * @param cs_id The ID of the coupling scheme with the MFEM mesh
  * @param modulus_coefficient MFEM coefficient defining bulk modulus over the parent-linked boundary submesh
@@ -192,7 +200,8 @@ void setMfemRatePercentPenalty( IndexT cs_id, RealT mesh1_ratio, RealT mesh2_rat
  * @param mesh2_scale Scaling coefficient of the kinematic penalty for the second contact surface mesh
  *
  * This setter stores both scales on the coupling scheme. If CommonPlaneFormulation is enabled, it invalidates the
- * current formulation; the next update() rebuilds it using each mesh's constant penalty multiplied by its new scale.
+ * current formulation. Constant penalties are scaled when rebuilding the formulation. For element penalty, call
+ * updateMfemParallelDecomposition() before update() to apply the new scales to the registered element fields.
  * ENERGY_MORTAR does not use these scales.
  * @note Reports a SLIC error, leaving the existing scales unchanged, if a Common Plane scaled mesh penalty is
  * nonpositive or nonfinite.
@@ -237,8 +246,8 @@ void updateMfemElemThickness( IndexT cs_id );
  * @param cs_id The ID of the coupling scheme with the MFEM mesh
  * @param modulus_coefficient Coefficient field projected onto the domain
  *
- * @note Material modulus is autoamtically set when setMfemKinematicElementPenalty() is called. Call this method to
- * update material bulk moduli.
+ * @note Refreshes the samples used by setMfemKinematicElementPenalty(), including both modes of quadratic contact.
+ * Call updateMfemParallelDecomposition() before update() to transfer the new samples.
  */
 void updateMfemMaterialModulus( IndexT cs_id, mfem::Coefficient& modulus_coefficient );
 
@@ -254,6 +263,15 @@ void updateMfemMaterialModulus( IndexT cs_id, mfem::Coefficient& modulus_coeffic
 void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v );
 
 /**
+ * @brief Copy contact CFL fields on all ranks before updateMfemParallelDecomposition().
+ * @param cs_id Registered MFEM Common Plane penalty scheme.
+ * @param boundary One host entry per local parent boundary element in MFEM order. Only contact entries are used.
+ * See ContactCflElement for units and the relation to the local bulk timestep.
+ * LOR children inherit their parent values. Repeat registration and decomposition update when values change.
+ */
+void registerMfemContactCfl( IndexT cs_id, std::span<const ContactCflElement> boundary );
+
+/**
  * @brief Registers a reference coord field on a MFEM mesh-defined coupling scheme
  *
  * @pre Coupling scheme cs_id must be registered using
@@ -261,6 +279,8 @@ void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v );
  *
  * @param [in] cs_id The ID of the coupling scheme with the MFEM mesh
  * @param [in] reference_coords MFEM reference coord ParGridFunction defined over the parent mesh
+ * @note Replacing the reference field on an enabled Common Plane element-penalty formulation recomputes thickness.
+ * Call updateMfemParallelDecomposition() before update() to transfer the recomputed thickness.
  */
 void registerMfemReferenceCoords( IndexT cs_id, const mfem::ParGridFunction& reference_coords );
 
@@ -393,6 +413,17 @@ std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id )
  */
 std::unique_ptr<mfem::HypreParMatrix> getMfemWeightedGapJacobian( IndexT cs_id,
                                                                   shared::MemorySpace destination_memory_space );
+
+/**
+ * @brief Return the derivative of nodal penalty pressure with respect to current parent-mesh coordinates.
+ *
+ * Open and zero-area pressure rows are zero. Returns null when the formulation did not compute nodal penalty pressure.
+ * The returned matrix is an independent copy; the coupling scheme retains its result.
+ *
+ * @param cs_id Coupling scheme id with a registered MFEM mesh.
+ * @return Caller-owned pressure-coordinate Jacobian, or null if unavailable.
+ */
+std::unique_ptr<mfem::HypreParMatrix> getMfemContactPressureJacobian( IndexT cs_id );
 
 /**
  * @brief Returns a legacy-method gap vector to a given mfem::Vector

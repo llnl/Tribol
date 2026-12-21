@@ -195,13 +195,6 @@ class CouplingScheme {
     TRIBOL_HOST_DEVICE inline ContactPlanePair& getContactPlanePair( IndexT id ) const;
 
     /**
-     * @brief Get the timestep scale
-     *
-     * @return timestep scale
-     */
-    TRIBOL_HOST_DEVICE RealT getTimestepScale() const { return m_parameters.timestep_scale; }
-
-    /**
      * @brief Get the gap tolerance that determines in contact face-pairs
      *
      * @return the gap tolerance for the common plane method
@@ -652,11 +645,13 @@ class CouplingScheme {
   int apply( int cycle, RealT t, RealT& dt );
 
   /**
-   * @brief Wrapper around method specific calculation of the Tribol timestep vote
+   * @brief Calculate the timestep vote for the configured contact method.
    *
-   * @param [in,out] dt simulation timestep at given cycle
+   * @param [in,out] dt Incoming timestep for velocity projection. Voting replaces it with the minimum vote or
+   * positive infinity when no criterion votes. Disabled voting leaves it unchanged.
+   * @return True on success. On failure return false and leave dt unchanged.
    */
-  void computeTimeStep( RealT& dt );
+  bool computeTimeStep( RealT& dt );
 
   /**
    * @brief Set the output directory for file output
@@ -950,11 +945,13 @@ class CouplingScheme {
 #endif /* BUILD_REDECOMP */
 
   /**
-   * @brief Computes common-plane specific time step vote
+   * @brief Reduce Common Plane timestep votes across the participating ranks.
    *
-   * @param [in,out] dt simulation timestep at given cycle
+   * @param [in,out] dt Incoming timestep for velocity projection. Returns the minimum vote or positive infinity
+   * when no criterion votes.
+   * @return True on success. On failure return false and leave dt unchanged.
    */
-  void computeCommonPlaneTimeStep( RealT& dt );
+  bool computeCommonPlaneTimeStep( RealT& dt );
 
  private:
   /** @brief Track whether formulation-based contact is disabled, stale, or ready for use. */

@@ -175,7 +175,8 @@ struct NodalPenaltyEnforcement {
    * @param pair_function Configured nodal-integral pair function.
    * @param quantities Assembled weighted gaps and areas, consumed for the result.
    * @param inputs Unused caller-supplied fields.
-   * @return Owned gaps, pressure, energy, residual, weighted-gap Jacobian, and df_dx; df_dp is absent.
+   * @return Owned gaps, pressure, pressure Jacobian, energy, residual, weighted-gap Jacobian, and df_dx; df_dp is
+   * absent.
    */
   template <ExecutionMode Exec, PairFunctionType PairFunction>
   ContactFormulationResult computeResidual( const ArrayT<InterfacePair>& pairs, MeshData::Viewer mesh1,
@@ -241,11 +242,21 @@ struct NodalPenaltyEnforcement {
     jacobian += mixed.transpose();
     jacobian += shared::ParSparseMat::weightedRap( d2energy_dtributary_area2, tributary_area_jacobian );
 
+    // Pressure is the weighted gap divided by tributary area; changing overlap changes both, even at fixed gap.
+    const auto make_diagonal = [&]( const shared::ParVector& values ) {
+      const auto& fes = submesh_data.GetSubmeshFESpace();
+      return shared::ParSparseMat::diagonalMatrix( algebra_memory_space, fes.GetComm(), fes.GlobalTrueVSize(),
+                                                   fes.GetTrueDofOffsets(), values.get() );
+    };
+    auto pressure_jacobian = make_diagonal( d2energy_dweighted_gap2 ) * weighted_gap_jacobian;
+    pressure_jacobian += make_diagonal( d2energy_dweighted_gap_dtributary_area ) * tributary_area_jacobian;
+
     auto result = computeGaps( quantities );
     result.energy = energy;
     result.residual.reset( assembled_residual.release() );
     result.df_dx.reset( jacobian.release() );
     result.pressure.reset( gap_weights.release() );
+    result.pressure_jacobian.reset( pressure_jacobian.release() );
     return result;
   }
 

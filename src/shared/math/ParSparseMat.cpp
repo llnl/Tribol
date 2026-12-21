@@ -97,15 +97,16 @@ void ConstParSparseMatView::normalizeHostMatrixOwnership( mfem::HypreParMatrix* 
   if ( mat->OwnsColMap() != 1 ) {
     const HYPRE_Int offd_col_count = hypre_CSRMatrixNumCols( hypre_ParCSRMatrixOffd( hypre_mat ) );
     auto* hypre_col_map = hypre_ParCSRMatrixColMapOffd( hypre_mat );
-    auto mfem_col_map =
-        offd_col_count > 0 ? std::make_unique<HYPRE_BigInt[]>( static_cast<std::size_t>( offd_col_count ) ) : nullptr;
+    // HypreParMatrix releases this map through MFEM's host allocator, which may use Umpire rather than new[].
+    mfem::Array<HYPRE_BigInt> mfem_col_map;
     if ( offd_col_count > 0 ) {
-      std::copy_n( hypre_col_map, offd_col_count, mfem_col_map.get() );
+      mfem_col_map.SetSize( offd_col_count );
+      std::copy_n( hypre_col_map, offd_col_count, mfem_col_map.GetData() );
     }
     if ( mat->OwnsColMap() == -1 ) {
       hypre_TFree( hypre_col_map, HYPRE_MEMORY_HOST );
     }
-    hypre_ParCSRMatrixColMapOffd( hypre_mat ) = mfem_col_map.release();
+    mfem_col_map.StealData( &hypre_ParCSRMatrixColMapOffd( hypre_mat ) );
   }
 
   constexpr int hypre_owned_host_arrays = -1;
@@ -323,10 +324,9 @@ ParSparseMat::ParSparseMat( MemorySpace memory_space, std::unique_ptr<mfem::Hypr
 {
 }
 
-ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_Int local_num_rows,
-                            HYPRE_BigInt global_num_rows, HYPRE_BigInt global_num_cols, HYPRE_Int* row_offsets,
-                            HYPRE_BigInt* column_indices, RealT* values, HYPRE_BigInt* row_starts,
-                            HYPRE_BigInt* col_starts )
+ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, int local_num_rows, HYPRE_BigInt global_num_rows,
+                            HYPRE_BigInt global_num_cols, int* row_offsets, HYPRE_BigInt* column_indices, RealT* values,
+                            HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts )
     : ParSparseMatView( nullptr, MemorySpace::Host )
 {
   owned_mat_ = createOwnedHypreParMatrix( MemorySpace::Host, comm, local_num_rows, global_num_rows, global_num_cols,

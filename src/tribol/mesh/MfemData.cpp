@@ -12,6 +12,7 @@
 #ifdef BUILD_REDECOMP
 
 #include <cmath>
+#include <vector>
 
 #include "axom/slic/interface/slic_macros.hpp"
 
@@ -19,8 +20,6 @@
 #include "tribol/common/LoopExec.hpp"
 
 #include "redecomp/utils/ArrayUtility.hpp"
-
-#include "tribol/common/LoopExec.hpp"
 #include "tribol/common/Atomics.hpp"
 
 namespace tribol {
@@ -66,7 +65,29 @@ std::unique_ptr<shared::ParSparseMat> TryGetMfemTrueRestrictionMatrix(
     return nullptr;
   }
 
-  return std::make_unique<shared::ParSparseMat>( CloneMfemMatrix( R_hypre, shared::MemorySpace::Host ) );
+  auto restriction = CloneMfemMatrix( R_hypre, shared::MemorySpace::Host );
+  int comm_size = 1;
+  MPI_Comm_size( ho_scalar_fes.GetComm(), &comm_size );
+  if ( comm_size == 1 ) {
+    return std::make_unique<shared::ParSparseMat>( std::move( restriction ) );
+  }
+
+  // TODO: Remove this normalization after Tribol's MFEM TPL includes mfem/mfem#5718 (commit 75e96b79fd).
+  // Older MFEM versions scale the rank-local mixed-mass rows before true-dof assembly in the parallel non-EA path.
+  mfem::Vector constants( restriction.width() );
+  constants = 1.0;
+  mfem::Vector row_sums( restriction.height() );
+  restriction.mult( constants, row_sums );
+  auto* row_scaling = row_sums.HostReadWrite();
+  for ( int row = 0; row < row_sums.Size(); ++row ) {
+    SLIC_ERROR_ROOT_IF( !std::isfinite( row_scaling[row] ) || row_scaling[row] == 0.0,
+                        "MFEM's assembled LOR restriction must have finite, nonzero row sums." );
+    row_scaling[row] = 1.0 / row_scaling[row];
+  }
+  auto normalization = shared::ParSparseMat::diagonalMatrix( shared::MemorySpace::Host, restriction.get().GetComm(),
+                                                             restriction.get().GetGlobalNumRows(),
+                                                             restriction.get().GetRowStarts(), row_sums );
+  return std::make_unique<shared::ParSparseMat>( normalization * restriction );
 }
 
 void TDofsListByVDim( const mfem::ParFiniteElementSpace& fes, int vdim, mfem::Array<int>& tdofs_list )
@@ -435,7 +456,12 @@ SubmeshLORTransfer::SubmeshLORTransfer( mfem::ParFiniteElementSpace& submesh_fes
           lor_mesh, std::make_unique<mfem::H1_FECollection>( 1, lor_mesh.SpaceDimension() ), submesh_fes.GetVDim() ) },
       lor_xfer_{ submesh_fes, *lor_gridfn_->ParFESpace() }
 {
-  lor_xfer_.UseEA( use_ea );
+  int comm_size = 1;
+  MPI_Comm_size( submesh_fes.GetComm(), &comm_size );
+  const bool requires_parallel_non_ea_workaround = comm_size > 1;
+  // TODO: Remove the forced-EA workaround after Tribol's MFEM TPL includes mfem/mfem#5718 (commit 75e96b79fd).
+  // Until then, MFEM's parallel non-EA H1 projection can assemble an incorrectly scaled transfer operator.
+  lor_xfer_.UseEA( use_ea || requires_parallel_non_ea_workaround );
   if ( retains_jacobian_transfer ) {
     AssembleJacobianTransfer();
   }
@@ -875,67 +901,34 @@ bool MfemMeshData::UpdateMfemMeshData( RealT binning_proximity_scale, int n_rank
   }
   TRIBOL_MARK_END( "Copy fields to Redecomp mesh" );
 
-  if ( rebuilt && elem_thickness_ ) {
-    if ( !material_modulus_ ) {
-      SLIC_ERROR_ROOT(
-          "Kinematic element penalty requires material modulus information. "
-          "Call registerMfemMaterialModulus() to set this." );
-    }
+  if ( elem_thickness_ && ( rebuilt || thickness_changed_ ) ) {
     TRIBOL_MARK_BEGIN( "Copy element thickness to Redecomp mesh" );
-    redecomp::RedecompTransfer redecomp_xfer;
-    // set element thickness on redecomp mesh
-    redecomp_elem_thickness_ =
-        std::make_unique<mfem::QuadratureFunction>( new mfem::QuadratureSpace( &GetRedecompMesh(), 0 ) );
-    redecomp_elem_thickness_->SetOwnsSpace( true );
-    redecomp_elem_thickness_->UseDevice( use_device_ );
-    *redecomp_elem_thickness_ = 0.0;
-    redecomp_xfer.TransferToSerial( *elem_thickness_, *redecomp_elem_thickness_ );
-    // set element thickness on tribol mesh
-    tribol_elem_thickness_1_ = std::make_unique<ArrayT<RealT>>(
-        GetElemMap1().size(), GetElemMap1().empty() ? 1 : GetElemMap1().size(), allocator_id_ );
-    auto redecomp_t_view = redecomp_elem_thickness_->Read( use_device_ );
-    ArrayViewT<RealT> tribol_t1_view( *tribol_elem_thickness_1_ );
-    ArrayViewT<const int> elem_map1_view( GetElemMap1() );
-    // NOTE: this assumes 1 thickness value per element. This is NOT true, in general, for mfem::QuadratureFunction.
-    forAllExec( exec_mode_, GetElemMap1().size(),
-                [tribol_t1_view, redecomp_t_view, elem_map1_view] TRIBOL_HOST_DEVICE( int i ) {
-                  tribol_t1_view[i] = redecomp_t_view[elem_map1_view[i]];
-                } );
-    tribol_elem_thickness_2_ = std::make_unique<ArrayT<RealT>>(
-        GetElemMap2().size(), GetElemMap2().empty() ? 1 : GetElemMap2().size(), allocator_id_ );
-    ArrayViewT<RealT> tribol_t2_view( *tribol_elem_thickness_2_ );
-    ArrayViewT<const int> elem_map2_view( GetElemMap2() );
-    // NOTE: this assumes 1 thickness value per element. This is NOT true, in general, for mfem::QuadratureFunction.
-    forAllExec( exec_mode_, GetElemMap2().size(),
-                [tribol_t2_view, redecomp_t_view, elem_map2_view] TRIBOL_HOST_DEVICE( int i ) {
-                  tribol_t2_view[i] = redecomp_t_view[elem_map2_view[i]];
-                } );
-    // set material modulus on redecomp mesh
-    redecomp_material_modulus_ =
-        std::make_unique<mfem::QuadratureFunction>( new mfem::QuadratureSpace( &GetRedecompMesh(), 0 ) );
-    redecomp_material_modulus_->SetOwnsSpace( true );
-    redecomp_material_modulus_->UseDevice( use_device_ );
-    *redecomp_material_modulus_ = 0.0;
-    redecomp_xfer.TransferToSerial( *material_modulus_, *redecomp_material_modulus_ );
-    // set material modulus on tribol mesh
-    tribol_material_modulus_1_ = std::make_unique<ArrayT<RealT>>(
-        GetElemMap1().size(), GetElemMap1().empty() ? 1 : GetElemMap1().size(), allocator_id_ );
-    auto redecomp_m_view = redecomp_material_modulus_->Read( use_device_ );
-    ArrayViewT<RealT> tribol_m1_view( *tribol_material_modulus_1_ );
-    // NOTE: this assumes 1 thickness value per element. This is NOT true, in general, for mfem::QuadratureFunction.
-    forAllExec( exec_mode_, GetElemMap1().size(),
-                [tribol_m1_view, redecomp_m_view, elem_map1_view] TRIBOL_HOST_DEVICE( int i ) {
-                  tribol_m1_view[i] = redecomp_m_view[elem_map1_view[i]];
-                } );
-    tribol_material_modulus_2_ = std::make_unique<ArrayT<RealT>>(
-        GetElemMap2().size(), GetElemMap2().empty() ? 1 : GetElemMap2().size(), allocator_id_ );
-    ArrayViewT<RealT> tribol_m2_view( *tribol_material_modulus_2_ );
-    // NOTE: this assumes 1 thickness value per element. This is NOT true, in general, for mfem::QuadratureFunction.
-    forAllExec( exec_mode_, GetElemMap2().size(),
-                [tribol_m2_view, redecomp_m_view, elem_map2_view] TRIBOL_HOST_DEVICE( int i ) {
-                  tribol_m2_view[i] = redecomp_m_view[elem_map2_view[i]];
-                } );
+    if ( auto* lor_mesh = lor_mesh_.get() ) {
+      mfem::QuadratureSpace lor_space( lor_mesh, 0 );
+      mfem::QuadratureFunction lor_thickness( &lor_space );
+      const auto& embeddings = lor_mesh->GetRefinementTransforms().embeddings;
+      for ( int element = 0; element < lor_mesh->GetNE(); ++element ) {
+        // Each refined element inherits the thickness of the volume element adjacent to its submesh element.
+        mfem::Vector submesh_value;
+        mfem::Vector lor_value;
+        elem_thickness_->GetValues( embeddings[element].parent, submesh_value );
+        lor_thickness.GetValues( element, lor_value );
+        lor_value[0] = submesh_value[0];
+      }
+      redecomp_thickness_ = transferElementField( lor_thickness );
+    } else {
+      redecomp_thickness_ = transferElementField( *elem_thickness_ );
+    }
+    thickness_changed_ = false;
     TRIBOL_MARK_END( "Copy element thickness to Redecomp mesh" );
+  }
+
+  if ( HasMaterialModulus() && ( rebuilt || modulus_changed_ ) ) {
+    TRIBOL_MARK_BEGIN( "Copy material modulus to Redecomp mesh" );
+    const auto& modulus = GetLORMesh() ? *lor_material_modulus_ : *submesh_material_modulus_;
+    redecomp_modulus_ = transferElementField( modulus );
+    modulus_changed_ = false;
+    TRIBOL_MARK_END( "Copy material modulus to Redecomp mesh" );
   }
 
   return rebuilt;
@@ -946,6 +939,44 @@ void MfemMeshData::GetParentResponse( mfem::Vector& r ) const
   GetParentRedecompTransfer().RedecompToParent( *redecomp_response_, r );
 }
 
+namespace {
+
+/**
+ * @brief Gather one value per Redecomp element into the ordering of a registered mesh.
+ * @param redecomp_values Values indexed by Redecomp element.
+ * @param element_map Redecomp element index for each element of the registered mesh.
+ * @param exec_mode Execution mode for the gather.
+ * @param allocator_id Allocator for the returned field.
+ * @return Owning array of values in the registered mesh order.
+ */
+ArrayT<RealT> gatherElementField( const RealT* redecomp_values, ArrayViewT<const int> element_map,
+                                  ExecutionMode exec_mode, int allocator_id )
+{
+  ArrayT<RealT> values( element_map.size(), axom::utilities::max( IndexT{ 1 }, element_map.size() ), allocator_id );
+  const auto values_view = values.view();
+  forAllExec( exec_mode, element_map.size(), [=] TRIBOL_HOST_DEVICE( IndexT element ) {
+    values_view[element] = redecomp_values[element_map[element]];
+  } );
+  return values;
+}
+
+}  // namespace
+
+MfemMeshData::ElementFields MfemMeshData::transferElementField( const mfem::QuadratureFunction& field )
+{
+  // Order zero gives one quadrature value per surface element, so the arrays can be indexed by element ID.
+  mfem::QuadratureSpace redecomp_space( &GetRedecompMesh(), 0 );
+  mfem::QuadratureFunction redecomp_field( &redecomp_space );
+  redecomp_field.UseDevice( use_device_ );
+  redecomp_field = 0.0;
+  redecomp::RedecompTransfer transfer;
+  transfer.TransferToSerial( field, redecomp_field );
+
+  const auto* redecomp_values = redecomp_field.Read( use_device_ );
+  return { gatherElementField( redecomp_values, GetElemMap1(), exec_mode_, allocator_id_ ),
+           gatherElementField( redecomp_values, GetElemMap2(), exec_mode_, allocator_id_ ) };
+}
+
 void MfemMeshData::SetParentVelocity( const mfem::ParGridFunction& velocity )
 {
   if ( velocity_ ) {
@@ -953,6 +984,47 @@ void MfemMeshData::SetParentVelocity( const mfem::ParGridFunction& velocity )
   } else {
     velocity_ = std::make_unique<ParentField>( velocity );
   }
+}
+
+std::pair<ArrayViewT<const ContactCflElement>, ArrayViewT<const ContactCflElement>> MfemMeshData::UpdateContactCfl(
+    bool rebuilt )
+{
+  if ( rebuilt || cfl_changed_ ) {
+    auto* lor_mesh = GetLORMesh();
+    mfem::QuadratureSpace surface_space( lor_mesh ? lor_mesh : &submesh_, 0 );
+    mfem::QuadratureSpace redecomp_space( &GetRedecompMesh(), 0 );
+    // One point per surface element stores the trace coefficient and local bulk frequency squared.
+    constexpr int num_components = 2;
+    mfem::QuadratureFunction surface_field( surface_space, num_components );
+    mfem::QuadratureFunction redecomp_field( redecomp_space, num_components );
+    auto* surface_values = surface_field.HostWrite();
+    for ( int i = 0; i < surface_space.GetNE(); ++i ) {
+      // Map each LOR child through the submesh to its parent boundary element before redistribution.
+      const int submesh_element = lor_mesh ? lor_mesh->GetRefinementTransforms().embeddings[i].parent : i;
+      const auto& parent_entry = cfl_boundary_[submesh_.GetParentElementIDMap()[submesh_element]];
+      surface_values[num_components * i] = parent_entry.inverse_mass_per_area;
+      surface_values[num_components * i + 1] = parent_entry.bulk_frequency_squared;
+    }
+    redecomp::RedecompTransfer transfer;
+    transfer.TransferToSerial( surface_field, redecomp_field );
+    const auto* redecomp_values = redecomp_field.Read( use_device_ );
+    // Each registered mesh has its own connectivity order. The returned arrays own the entries after
+    // the temporary Redecomp quadrature field goes out of scope.
+    auto gatherContactCfl = [&]( const Array1D<int>& element_map ) {
+      ArrayT<ContactCflElement> field( element_map.size(), element_map.size(), allocator_id_ );
+      const auto redecomp_elements = element_map.view();
+      const auto output = field.view();
+      forAllExec( exec_mode_, element_map.size(), [=] TRIBOL_HOST_DEVICE( int i ) {
+        const int offset = num_components * redecomp_elements[i];
+        output[i] = { redecomp_values[offset], redecomp_values[offset + 1] };
+      } );
+      return field;
+    };
+    cfl_mesh1_ = gatherContactCfl( GetElemMap1() );
+    cfl_mesh2_ = gatherContactCfl( GetElemMap2() );
+    cfl_changed_ = false;
+  }
+  return { cfl_mesh1_.view(), cfl_mesh2_.view() };
 }
 
 void MfemMeshData::ClearAllPenaltyData()
@@ -965,13 +1037,12 @@ void MfemMeshData::ClearAllPenaltyData()
   viscous_damping_coeff_1_.reset( nullptr );
   viscous_damping_coeff_2_.reset( nullptr );
   elem_thickness_.reset( nullptr );
-  redecomp_elem_thickness_.reset( nullptr );
-  tribol_elem_thickness_1_.reset( nullptr );
-  tribol_elem_thickness_2_.reset( nullptr );
-  material_modulus_.reset( nullptr );
-  redecomp_material_modulus_.reset( nullptr );
-  tribol_material_modulus_1_.reset( nullptr );
-  tribol_material_modulus_2_.reset( nullptr );
+  redecomp_thickness_.reset();
+  thickness_changed_ = false;
+  submesh_material_modulus_.reset();
+  lor_material_modulus_.reset();
+  redecomp_modulus_.reset();
+  modulus_changed_ = false;
 }
 
 void MfemMeshData::ClearRatePenaltyData()
@@ -1000,12 +1071,22 @@ void MfemMeshData::SetLORFactor( int lor_factor )
         "LOR factor not changed." );
     return;
   }
+  if ( lor_mesh_ && lor_factor == lor_factor_ ) {
+    return;
+  }
+  clearRedecompData();
+  // Modulus is sampled on the mesh used during registration. A different LOR mesh requires resampling.
+  lor_material_modulus_.reset();
+  submesh_lor_xfer_.reset();
   lor_factor_ = lor_factor;
-  // note: calls ParMesh's move ctor
-  lor_mesh_ = std::make_unique<mfem::ParMesh>(
-      mfem::ParMesh::MakeRefined( submesh_, lor_factor, mfem::BasisType::ClosedUniform ) );
-  lor_mesh_->EnsureNodes();
-  const bool can_reuse_transfer = cached_lor_transfer_mat_ && cached_lor_factor_ == lor_factor;
+  // Refine the boundary submesh uniformly to create the linear surface elements used by Redecomp.
+  lor_mesh_ = makeLORMesh( lor_factor );
+  buildLORTransfer();
+}
+
+void MfemMeshData::buildLORTransfer()
+{
+  const bool can_reuse_transfer = cached_lor_transfer_mat_ && cached_lor_factor_ == lor_factor_;
   submesh_lor_xfer_ = std::make_unique<SubmeshLORTransfer>( *submesh_xfer_gridfn_.ParFESpace(), *lor_mesh_, use_device_,
                                                             retains_lor_jacobian_transfer_ && !can_reuse_transfer );
   if ( can_reuse_transfer ) {
@@ -1016,13 +1097,17 @@ void MfemMeshData::SetLORFactor( int lor_factor )
   cached_lor_factor_ = 0;
 }
 
-void MfemMeshData::SetLORFieldTransferEnabled( bool enabled )
+std::unique_ptr<mfem::ParMesh> MfemMeshData::makeLORMesh( int lor_factor )
 {
-  if ( enabled == transfers_fields_through_lor_ ) {
-    return;
-  }
+  auto mesh = std::make_unique<mfem::ParMesh>(
+      mfem::ParMesh::MakeRefined( submesh_, lor_factor, mfem::BasisType::ClosedUniform ) );
+  mesh->EnsureNodes();
+  return mesh;
+}
 
-  // ParentField update data retains references to the current transfer, so release every field before replacing it.
+void MfemMeshData::clearRedecompData()
+{
+  // ParentField update data references the current transfer. Release the fields before releasing that transfer.
   coords_.ClearRedecompField();
   if ( reference_coords_ ) {
     reference_coords_->ClearRedecompField();
@@ -1031,10 +1116,26 @@ void MfemMeshData::SetLORFieldTransferEnabled( bool enabled )
     velocity_->ClearRedecompField();
   }
   redecomp_response_.reset();
+  redecomp_thickness_.reset();
+  redecomp_modulus_.reset();
   update_data_.reset();
+}
 
+void MfemMeshData::SetLORFieldTransferEnabled( bool enabled )
+{
+  if ( enabled == transfers_fields_through_lor_ ) {
+    return;
+  }
+
+  clearRedecompData();
   transfers_fields_through_lor_ = enabled;
   if ( !enabled ) {
+    if ( lor_material_modulus_ ) {
+      // The modulus quadrature space refers to the LOR mesh. Keep that mesh and its transfer available for reuse.
+      inactive_lor_mesh_ = std::move( lor_mesh_ );
+      inactive_submesh_lor_xfer_ = std::move( submesh_lor_xfer_ );
+      return;
+    }
     if ( submesh_lor_xfer_ && submesh_lor_xfer_->transfer_mat_ ) {
       cached_lor_transfer_mat_ = std::move( submesh_lor_xfer_->transfer_mat_ );
       cached_lor_factor_ = lor_factor_;
@@ -1046,6 +1147,16 @@ void MfemMeshData::SetLORFieldTransferEnabled( bool enabled )
 
   const int coordinate_order = coords_.GetParentGridFn().FESpace()->FEColl()->GetOrder();
   if ( coordinate_order <= 1 ) {
+    return;
+  }
+  if ( inactive_lor_mesh_ ) {
+    lor_mesh_ = std::move( inactive_lor_mesh_ );
+    submesh_lor_xfer_ = std::move( inactive_submesh_lor_xfer_ );
+    if ( !submesh_lor_xfer_ ) {
+      buildLORTransfer();
+    } else if ( retains_lor_jacobian_transfer_ && !submesh_lor_xfer_->GetTransferMatrix() ) {
+      assembleLORJacobianTransferOnRefinedMesh();
+    }
     return;
   }
   const int restored_lor_factor = lor_factor_ > 1 ? lor_factor_ : coordinate_order;
@@ -1061,13 +1172,17 @@ void MfemMeshData::EnableLORJacobianTransfer()
   if ( update_data_ ) {
     // A decomposition replaces the refined mesh coordinates with projected current coordinates. Build the matrix on
     // a temporary freshly refined mesh so switching from force-only evaluation does not invalidate decomposition data.
-    auto pristine_lor_mesh = mfem::ParMesh::MakeRefined( submesh_, lor_factor_, mfem::BasisType::ClosedUniform );
-    pristine_lor_mesh.EnsureNodes();
-    SubmeshLORTransfer pristine_xfer( *submesh_xfer_gridfn_.ParFESpace(), pristine_lor_mesh, use_device_, true );
-    submesh_lor_xfer_->transfer_mat_ = std::move( pristine_xfer.transfer_mat_ );
+    assembleLORJacobianTransferOnRefinedMesh();
     return;
   }
   submesh_lor_xfer_->AssembleJacobianTransfer();
+}
+
+void MfemMeshData::assembleLORJacobianTransferOnRefinedMesh()
+{
+  auto refined_mesh = makeLORMesh( lor_factor_ );
+  SubmeshLORTransfer refined_xfer( *submesh_xfer_gridfn_.ParFESpace(), *refined_mesh, use_device_, true );
+  submesh_lor_xfer_->transfer_mat_ = std::move( refined_xfer.transfer_mat_ );
 }
 
 void MfemMeshData::ComputeElementThicknesses()
@@ -1081,25 +1196,17 @@ void MfemMeshData::ComputeElementThicknesses()
 
   auto submesh_thickness = std::make_unique<mfem::QuadratureFunction>( new mfem::QuadratureSpace( &submesh_, 0 ) );
   submesh_thickness->SetOwnsSpace( true );
-  // All the elements in the submesh are on the contact surface. The algorithm
-  // works as follows:
-  // 1) For each submesh element, find the corresponding parent volume element
-  // 2) Compute the thickness of the parent volume element (det J at element
-  //    centroid)
-  // 3) If no LOR mesh, store this on a quadrature function on the submesh
-  // 4) If there is an LOR mesh, use the CoarseFineTransformation to find the
-  //    LOR elements linked to the HO mesh and store the thickness of the HO
-  //    element on all of its linked LOR elements.
+  // Store one thickness per submesh element so the values remain available when the LOR mesh changes.
+  // For each surface element, measure its adjacent parent volume element in the surface-normal direction.
   for ( int submesh_e{ 0 }; submesh_e < submesh_.GetNE(); ++submesh_e ) {
-    // Step 1
+    // Recover the adjacent volume element through the parent boundary element.
     auto parent_bdr_e = submesh_.GetParentElementIDMap()[submesh_e];
     auto& parent_mesh = const_cast<mfem::ParMesh&>( parent_mesh_ );
     auto& face_el_tr = *parent_mesh.GetBdrFaceTransformations( parent_bdr_e );
     auto mask = face_el_tr.GetConfigurationMask();
     auto parent_e = ( mask & mfem::FaceElementTransformations::HAVE_ELEM1 ) ? face_el_tr.Elem1No : face_el_tr.Elem2No;
 
-    // Step 2
-    // normal = (dx/dxi x dx/deta) / || dx/dxi x dx/deta || on parent volume boundary element centroid
+    // Evaluate the unnormalized boundary normal at the reference origin from the supplied coordinate field.
     auto& parent_fes = *thickness_coords.ParFESpace();
     mfem::Array<int> be_dofs;
     parent_fes.GetBdrElementDofs( parent_bdr_e, be_dofs );
@@ -1112,19 +1219,17 @@ void MfemMeshData::ComputeElementThicknesses()
       elem_coords.SetRow( d, elemvect );
     }
     auto& be = *parent_fes.GetBE( parent_bdr_e );
-    // create an integration point at the element centroid
     mfem::IntegrationPoint ip;
     ip.Init( 0 );
     mfem::DenseMatrix dshape( be_dofs.Size(), submesh_.Dimension() );
-    // calculate shape function derivatives at the surface element centroid
     be.CalcDShape( ip, dshape );
     mfem::DenseMatrix dxdxi_mat( parent_mesh_.Dimension(), submesh_.Dimension() );
     mfem::Mult( elem_coords, dshape, dxdxi_mat );
     mfem::Vector norm( parent_mesh_.Dimension() );
     mfem::CalcOrtho( dxdxi_mat, norm );
 
-    // This mirrors mfem::Mesh::GetElementSize(i, dir), but builds the element Jacobian from thickness_coords so it also
-    // works when the parent mesh does not store coordinates in a Nodes GridFunction.
+    // Build the volume element Jacobian at the reference origin using the same coordinate field. Its transpose
+    // maps the unit surface normal to the reference axes, giving the directional length used by the criteria.
     mfem::Array<int> elem_dofs;
     parent_fes.GetElementDofs( parent_e, elem_dofs );
     mfem::DenseMatrix elem_coords_vol( parent_mesh_.Dimension(), elem_dofs.Size() );
@@ -1147,36 +1252,44 @@ void MfemMeshData::ComputeElementThicknesses()
     J.MultTranspose( norm, d_hat );
     RealT h = std::sqrt( ( d_hat * d_hat ) / ( norm * norm ) );
 
-    // Step 3
     mfem::Vector quad_val;
     submesh_thickness->GetValues( submesh_e, quad_val );
     quad_val[0] = h;
   }
 
-  // Step 4
-  if ( GetLORMesh() ) {
-    elem_thickness_ = std::make_unique<mfem::QuadratureFunction>( new mfem::QuadratureSpace( GetLORMesh(), 0 ) );
-    elem_thickness_->SetOwnsSpace( true );
-    for ( int lor_e{ 0 }; lor_e < GetLORMesh()->GetNE(); ++lor_e ) {
-      auto submesh_e = GetLORMesh()->GetRefinementTransforms().embeddings[lor_e].parent;
-      mfem::Vector submesh_val;
-      submesh_thickness->GetValues( submesh_e, submesh_val );
-      mfem::Vector lor_val;
-      elem_thickness_->GetValues( lor_e, lor_val );
-      lor_val[0] = submesh_val[0];
-    }
-  } else {
-    elem_thickness_ = std::move( submesh_thickness );
-  }
+  elem_thickness_ = std::move( submesh_thickness );
+  thickness_changed_ = true;
 }
 
 void MfemMeshData::SetMaterialModulus( mfem::Coefficient& modulus_field )
 {
-  material_modulus_ = std::make_unique<mfem::QuadratureFunction>(
-      new mfem::QuadratureSpace( GetLORMesh() ? GetLORMesh() : &submesh_, 0 ) );
-  material_modulus_->SetOwnsSpace( true );
-  // TODO: why isn't Project() const?
-  modulus_field.Project( *material_modulus_ );
+  const auto sample_modulus = [&]( mfem::ParMesh& mesh ) {
+    auto samples = std::make_unique<mfem::QuadratureFunction>( new mfem::QuadratureSpace( &mesh, 0 ) );
+    samples->SetOwnsSpace( true );
+    modulus_field.Project( *samples );
+    return samples;
+  };
+
+  const int coordinate_order = coords_.GetParentGridFn().FESpace()->FEColl()->GetOrder();
+  const bool supports_subdivision = coordinate_order == 2 && parent_mesh_.SpaceDimension() == 2;
+  auto* active_lor = GetLORMesh();
+  if ( supports_subdivision && !active_lor ) {
+    if ( !inactive_lor_mesh_ ) {
+      lor_factor_ = lor_factor_ > 1 ? lor_factor_ : coordinate_order;
+      inactive_lor_mesh_ = makeLORMesh( lor_factor_ );
+    } else if ( inactive_submesh_lor_xfer_ ) {
+      auto& submesh_coords = static_cast<mfem::ParGridFunction&>( *submesh_.GetNodes() );
+      auto& lor_coords = static_cast<mfem::ParGridFunction&>( *inactive_lor_mesh_->GetNodes() );
+      inactive_submesh_lor_xfer_->SubmeshToLOR( submesh_coords, lor_coords );
+    }
+  }
+  // Quadratic contact can use either mesh. Sample both while the caller's coefficient is available.
+  auto* sampling_lor = active_lor ? active_lor : inactive_lor_mesh_.get();
+  auto lor_samples = sampling_lor ? sample_modulus( *sampling_lor ) : nullptr;
+  auto submesh_samples = !active_lor || supports_subdivision ? sample_modulus( submesh_ ) : nullptr;
+  lor_material_modulus_ = std::move( lor_samples );
+  submesh_material_modulus_ = std::move( submesh_samples );
+  modulus_changed_ = true;
 }
 
 MfemMeshData::UpdateData::UpdateData( mfem::ParSubMesh& submesh, mfem::ParMesh* lor_mesh,

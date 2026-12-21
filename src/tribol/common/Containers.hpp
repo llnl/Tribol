@@ -121,8 +121,8 @@ class DeviceArray : public DeviceArrayData<T> {
    * @param size Number of entries.
    */
   TRIBOL_HOST_DEVICE DeviceArray( IndexT size ) : DeviceArrayData<T>( size ) {}
-  /// Destroy the array.
-  TRIBOL_DEFAULT_HOST_DEVICE ~DeviceArray() = default;
+  /** @brief Release the owned array through the storage base on host or device. */
+  TRIBOL_HOST_DEVICE ~DeviceArray() override {}
 
   /**
    * @brief Deep-copy construct an array.
@@ -204,8 +204,8 @@ class DeviceArray2D : public DeviceArrayData<T> {
       : DeviceArrayData<T>( width * height ), height_{ height }, width_{ width }
   {
   }
-  /// Destroy the two-dimensional array.
-  TRIBOL_DEFAULT_HOST_DEVICE ~DeviceArray2D() = default;
+  /** @brief Release the owned array through the storage base on host or device. */
+  TRIBOL_HOST_DEVICE ~DeviceArray2D() override {}
 
   /**
    * @brief Deep-copy construct a two-dimensional array.

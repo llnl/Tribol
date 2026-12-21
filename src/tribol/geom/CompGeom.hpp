@@ -40,7 +40,7 @@ class CompGeomPair {
   {
   }
 
-  TRIBOL_DEFAULT_HOST_DEVICE virtual ~CompGeomPair() = default;
+  TRIBOL_HOST_DEVICE virtual ~CompGeomPair() = default;
 
  public:
   int m_dim;            ///< Spatial dimension.
@@ -64,7 +64,7 @@ class ContactPlanePair : public CompGeomPair {
    */
   TRIBOL_HOST_DEVICE inline ContactPlanePair( InterfacePair* pair, const Parameters& params, const int dim );
 
-  TRIBOL_DEFAULT_HOST_DEVICE ~ContactPlanePair() = default;
+  TRIBOL_HOST_DEVICE ~ContactPlanePair() override = default;
 
   /*!
    * \brief Compute a local basis on the contact plane
@@ -396,7 +396,7 @@ class CommonPlanePair : public ContactPlanePair {
    * \brief Destructor
    *
    */
-  TRIBOL_DEFAULT_HOST_DEVICE ~CommonPlanePair() = default;
+  TRIBOL_HOST_DEVICE ~CommonPlanePair() override = default;
 
   /*!
    * \brief check to see if common plane face-pairs are interacting
@@ -591,7 +591,7 @@ class MortarPlanePair : public ContactPlanePair {
    * \brief Destructor
    *
    */
-  TRIBOL_DEFAULT_HOST_DEVICE ~MortarPlanePair() = default;
+  TRIBOL_HOST_DEVICE ~MortarPlanePair() override = default;
   /*!
    * \brief check to see if mortar plane face-pairs are interacting
    *
@@ -689,7 +689,7 @@ class AlignedMortarPlanePair : public ContactPlanePair {
    * \brief Destructor
    *
    */
-  TRIBOL_DEFAULT_HOST_DEVICE ~AlignedMortarPlanePair() = default;
+  TRIBOL_HOST_DEVICE ~AlignedMortarPlanePair() override = default;
 
   /*!
    * \brief check to see if aligned mortar plane face-pairs are interacting

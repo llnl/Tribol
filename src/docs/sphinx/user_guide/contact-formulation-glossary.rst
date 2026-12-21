@@ -333,3 +333,23 @@ An empty optional or null output pointer means that quantity was not calculated 
 calculated zero is an available result. Returned outputs remain valid after another calculation or destruction of the
 formulation, provided their associated MFEM spaces and MPI communicator remain alive. Formulations retain fixed
 configuration and references to transfer data, but do not retain mesh views or previously returned outputs.
+
+Timestep voting
+===============
+
+
+Incoming timestep
+   The simulation timestep used to project the gap.
+
+Timestep vote
+   An upper limit on the timestep for the current configuration. Positive infinity means no criterion imposed a limit.
+
+Trace coefficient
+   A bound on the integral of squared displacement over a contact surface relative to the mass quadratic form of the
+   adjacent volume element. Its units are area per mass in 3D and length per mass in 2D.
+
+Local bulk frequency
+   The angular frequency associated with the adjacent volume element's undamped timestep limit.
+
+Contact CFL vote
+   A timestep vote that accounts for the normal penalty and any supplied local bulk frequencies on active pairs.
