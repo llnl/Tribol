@@ -85,15 +85,14 @@ template <typename Mapping, typename Generator, typename Measure>
 concept CompatibleQuadratureMeasure =
     CompatibleIntegrationMeasure<Measure, typename Mapping::Geometry1> &&
     CompatibleIntegrationMeasure<Measure, typename Mapping::Geometry2> &&
-    ( !Measure::depends_on_position ||
-      requires( const Mapping& mapping, const typename Mapping::Geometry1& geometry1,
-                const typename Mapping::Geometry2& geometry2,
-                MdSpan<const RealT, Mapping::Geometry1::parametric_dim> parametric_coords1,
-                MdSpan<const RealT, Mapping::Geometry2::parametric_dim> parametric_coords2 ) {
-        {
-          mapping.integrationSurfacePoint( geometry1, geometry2, parametric_coords1, parametric_coords2 )
-        } -> std::same_as<typename Mapping::Geometry1::Point>;
-      } );
+    ( Measure::is_unit || requires( const Mapping& mapping, const typename Mapping::Geometry1& geometry1,
+                                    const typename Mapping::Geometry2& geometry2,
+                                    MdSpan<const RealT, Mapping::Geometry1::parametric_dim> parametric_coords1,
+                                    MdSpan<const RealT, Mapping::Geometry2::parametric_dim> parametric_coords2 ) {
+      {
+        mapping.integrationSurfacePoint( geometry1, geometry2, parametric_coords1, parametric_coords2 )
+      } -> std::same_as<typename Mapping::Geometry1::Point>;
+    } );
 
 /**
  * @brief Generate quadrature points in each element's parametric coordinates and physical weights, without retaining
@@ -161,7 +160,7 @@ class PairQuadratureRuleGenerator {
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE Rule generate( const Geometry1& geometry1, const Geometry2& geometry2 ) const
   {
     QuadratureWarning warning = QuadratureWarning::None;
-    if constexpr ( Measure::depends_on_position ) {
+    if constexpr ( !Measure::is_unit ) {
       const auto geom1_check = measure_.checkGeometry( geometry1 );
       const auto geom2_check = measure_.checkGeometry( geometry2 );
       if ( !geom1_check.valid || !geom2_check.valid ) {
@@ -185,7 +184,7 @@ class PairQuadratureRuleGenerator {
     if ( output.metadata.status != QuadratureStatus::Success ) {
       return output;
     }
-    if constexpr ( Measure::depends_on_position ) {
+    if constexpr ( !Measure::is_unit ) {
       for ( IndexT q = 0; q < output.metadata.num_required_points; ++q ) {
         const MdSpan<const RealT, Geometry1::parametric_dim> parametric_coords1{
             &output.geom1_parametric_coords( q, 0 ), Geometry1::parametric_dim };

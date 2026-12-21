@@ -40,7 +40,7 @@ struct MeasureCheckResult {
 template <typename Measure, typename Geometry>
 concept CompatibleIntegrationMeasure =
     requires( const Measure& measure, const Geometry& geometry, const typename Geometry::Point& point ) {
-      { Measure::depends_on_position } -> std::convertible_to<bool>;
+      { Measure::is_unit } -> std::convertible_to<bool>;
       { measure.checkGeometry( geometry ) } -> std::same_as<MeasureCheckResult>;
       { measure.factor( point ) } -> std::same_as<RealT>;
     };
@@ -52,7 +52,7 @@ concept CompatibleIntegrationMeasure =
  * surface contact.
  */
 struct CartesianIntegrationMeasure {
-  static constexpr bool depends_on_position = false;  ///< Weight factor is constant unity, independent of position.
+  static constexpr bool is_unit = true;  ///< Weight factor is constant unity with no geometry checks.
 
   /** @brief Validate an entire surface element geometry. @tparam Geometry Surface element geometry type.
    * @return Always `{true, QuadratureWarning::None}`. */
@@ -85,7 +85,7 @@ struct CartesianIntegrationMeasure {
  */
 class AxisymmetricIntegrationMeasure {
  public:
-  static constexpr bool depends_on_position = true;  ///< Weight factor depends on current integration-surface radius.
+  static constexpr bool is_unit = false;  ///< Weight factor depends on current integration-surface radius.
   static constexpr RealT full_revolution = 2.0 * std::numbers::pi_v<RealT>;  ///< Angular extent of a full revolution.
 
   /** @brief Construct a validated axisymmetric integration measure.
