@@ -147,8 +147,7 @@ class TimestepCalculatorExecutionTest : public tribol::detail::ExecutionTest {};
 TEST_P( TimestepCalculatorExecutionTest, combines_frequencies_only_on_active_pairs )
 {
   using namespace tribol;
-  using RuleGenerator =
-      PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<1>, CartesianIntegrationMeasure>;
+  using RuleGenerator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<1>>;
   using Basis = BasisFunction<EDGE, LINEAR_LAGRANGE>;
   const PairTractionIntegral<RuleGenerator, CommonPlanePenaltyTraction<>, Basis> integral( RuleGenerator{}, { 4.0 } );
   const auto connectivity1 = copyToExecutionSpace<IndexT>( { 1, 0 } );

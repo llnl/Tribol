@@ -51,8 +51,7 @@ constexpr int three_point_polynomial_order = EdgeQuadratureRuleGenerator<3>::pol
 template <int NumPoints>
 bool usesCommonPlaneRule( const ContactFormulation* formulation )
 {
-  using RuleGenerator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>,
-                                                    CartesianIntegrationMeasure>;
+  using RuleGenerator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>>;
   using Expected =
       CommonPlaneFormulation<ExecutionMode::Sequential, RuleGenerator, CommonPlaneGap, ResidualAndJacobian>;
   return dynamic_cast<const Expected*>( formulation ) != nullptr;
@@ -670,8 +669,7 @@ TEST_P( MfemCommonPlaneTest, accepts_average_penalty_stiffness )
     SCOPED_TRACE( static_cast<int>( execution_mode ) );
     auto average_penalty_formulation = dispatchExecutionMode( execution_mode, [&]<ExecutionMode Exec>() {
       return createWithQuadratureRuleGenerator(
-          GetParam(), CommonPlaneEdgeMapping{}, CartesianIntegrationMeasure{},
-          [&]( auto rule_generator ) -> std::unique_ptr<ContactFormulation> {
+          GetParam(), CommonPlaneEdgeMapping{}, [&]( auto rule_generator ) -> std::unique_ptr<ContactFormulation> {
             auto coarse_search =
                 createCoarseSearch( couplingScheme().spatialDim(), couplingScheme().getBinningMethod(), execution_mode,
                                     couplingScheme().getEffectiveBinningProximityScale(), 0.0 );

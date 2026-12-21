@@ -39,8 +39,7 @@ using namespace tribol;
 constexpr RealT tolerance = 1.0e-12;  ///< Roundoff allowance for geometry and exact polynomial integrals.
 using Coordinates = MdArray<RealT, LinearEdgeGeometry::num_vertices, LinearEdgeGeometry::spatial_dim>;
 using QuadraticCoordinates = MdArray<RealT, QuadraticEdgeGeometry::num_nodes, QuadraticEdgeGeometry::spatial_dim>;
-using CommonPlaneRuleGenerator =
-    PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<1>, CartesianIntegrationMeasure>;
+using CommonPlaneRuleGenerator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<1>>;
 using CommonPlaneTraction = CommonPlanePenaltyTraction<CommonPlaneGap>;
 using CommonPlaneResidualValue = PairTractionIntegral<CommonPlaneRuleGenerator, CommonPlaneTraction,
                                                       BasisFunction<EDGE, LINEAR_LAGRANGE>>::PairResidual;
@@ -326,12 +325,10 @@ class CommonPlaneTest : public tribol::detail::ExecutionTest {
       forAllExec( GetParam(), 1, [=] TRIBOL_HOST_DEVICE( IndexT ) {
         const Coordinates edge1{ MdArray<RealT, 2>{ 0.0, 0.0 }, MdArray<RealT, 2>{ 2.0, 0.0 } };
         const Coordinates edge2{ MdArray<RealT, 2>{ 2.0, separation }, MdArray<RealT, 2>{ 0.0, separation } };
-        const PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>,
-                                          CartesianIntegrationMeasure>
+        const PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>>
             rule_generator;
         const PairTractionIntegral<
-            PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>,
-                                        CartesianIntegrationMeasure>,
+            PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>>,
             CommonPlanePenaltyTraction<OffsetGap<CommonPlaneGap>>, BasisFunction<EDGE, LINEAR_LAGRANGE>>
             pair_integral{
                 rule_generator,
@@ -372,9 +369,7 @@ class CommonPlaneTest : public tribol::detail::ExecutionTest {
       const Coordinates edge1{ MdArray<RealT, 2>{ 0.0, 0.0 }, MdArray<RealT, 2>{ 4.0, 0.0 } };
       const Coordinates edge2{ MdArray<RealT, 2>{ 3.0, 0.2 }, MdArray<RealT, 2>{ 1.0, 0.2 } };
       const LinearEdgeGeometry geometry1( edge1.view() ), geometry2( edge2.view() );
-      const PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>,
-                                        CartesianIntegrationMeasure>
-          rule_generator;
+      const PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>> rule_generator;
       const auto quadrature_rule = rule_generator.generate( geometry1, geometry2 );
       const auto quadrature_points = quadrature_rule.getView();
       for ( int q = 0; q < NumPoints; ++q ) {
@@ -440,15 +435,13 @@ class CommonPlaneTest : public tribol::detail::ExecutionTest {
         const Coordinates edge2{ MdArray<RealT, 2>{ 1.0, separation - slope },
                                  MdArray<RealT, 2>{ -1.0, separation + slope } };
         const LinearEdgeGeometry geometry1( edge1.view() ), geometry2( edge2.view() );
-        const PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>,
-                                          CartesianIntegrationMeasure>
+        const PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>>
             rule_generator;
         const auto quadrature_rule = rule_generator.generate( geometry1, geometry2 );
         const auto line = CommonPlaneEdgeMapping::computeCommonPlaneLine( geometry1, geometry2 );
         overlap_results_view[0].interval = CommonPlaneEdgeMapping{}.makeIntegrationSurface( geometry1, geometry2 );
         const PairTractionIntegral<
-            PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>,
-                                        CartesianIntegrationMeasure>,
+            PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>>,
             CommonPlanePenaltyTraction<OffsetGap<CommonPlaneGap>>, BasisFunction<EDGE, LINEAR_LAGRANGE>>
             pair_integral{ rule_generator, { 1.0, OffsetGap{ CommonPlaneGap{}, residual_gap } } };
         overlap_results_view[0].residual = pair_integral.evaluate( edge1.view(), edge2.view() );
@@ -561,15 +554,13 @@ TEST_P( CommonPlaneTest, balances_rotated_pair_forces_and_moments )
   const Coordinates edge1 = transform( reference_edge1 );
   const Coordinates edge2 = transform( reference_edge2 );
 
-  using Integral = PairTractionIntegral<
-      PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<3>, CartesianIntegrationMeasure>,
-      CommonPlanePenaltyTraction<CommonPlaneGap>, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
+  using Integral =
+      PairTractionIntegral<PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<3>>,
+                           CommonPlanePenaltyTraction<CommonPlaneGap>, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
   ArrayT<Integral::PairResidual> pair_residuals( 1, 1, allocatorId() );
   const auto pair_residuals_view = pair_residuals.view();
   forAllExec( GetParam(), 1, [=] TRIBOL_HOST_DEVICE( IndexT ) {
-    const PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<3>,
-                                      CartesianIntegrationMeasure>
-        rule_generator;
+    const PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<3>> rule_generator;
     const Integral pair_integral{ rule_generator, { penalty_stiffness } };
     pair_residuals_view[0] = pair_integral.evaluate( edge1.view(), edge2.view() );
   } );
@@ -619,9 +610,7 @@ TEST_P( CommonPlaneTest, reports_geometry_and_capacity_status )
     const Coordinates disjoint{ MdArray<RealT, 2>{ 5.0, 0.1 }, MdArray<RealT, 2>{ 3.0, 0.1 } };
     const Coordinates cooriented{ MdArray<RealT, 2>{ 0.0, 0.1 }, MdArray<RealT, 2>{ 2.0, 0.1 } };
     const Coordinates perpendicular{ MdArray<RealT, 2>{ 1.0, -1.0 }, MdArray<RealT, 2>{ 1.0, 1.0 } };
-    const PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<3>,
-                                      CartesianIntegrationMeasure>
-        rule_generator;
+    const PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<3>> rule_generator;
     quadrature_metadata_view[InvalidFirstGeometry] =
         rule_generator.generate( LinearEdgeGeometry( invalid.view() ), LinearEdgeGeometry( edge2.view() ) ).metadata;
     quadrature_metadata_view[InvalidSecondGeometry] =
@@ -701,8 +690,7 @@ struct NodalPressureTraction {
 // lies below geometry1, giving an opening Common Plane gap, but the prescribed pressure still contributes.
 TEST_P( CommonPlaneTest, integrates_supplied_traction_with_independent_bases )
 {
-  using RuleGenerator =
-      PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>, CartesianIntegrationMeasure>;
+  using RuleGenerator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>;
   using Integral = PairTractionIntegral<RuleGenerator, NodalPressureTraction, BasisFunction<EDGE, LINEAR_LAGRANGE>,
                                         BasisFunction<EDGE, QUADRATIC_LAGRANGE>>;
   static_assert( PairFunctionType<Integral> );
@@ -866,8 +854,7 @@ TEST_P( CommonPlaneTest, activates_each_quadrature_point_after_gap_offset )
     forAllExec( GetParam(), 1, [=] TRIBOL_HOST_DEVICE( IndexT ) {
       const Coordinates edge1{ MdArray<RealT, 2>{ -1.0, -0.25 }, MdArray<RealT, 2>{ 1.0, 0.25 } };
       const Coordinates edge2{ MdArray<RealT, 2>{ 1.0, -0.25 }, MdArray<RealT, 2>{ -1.0, 0.25 } };
-      const PairTractionIntegral<PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>,
-                                                             CartesianIntegrationMeasure>,
+      const PairTractionIntegral<PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>,
                                  CommonPlanePenaltyTraction<OffsetGap<CommonPlaneGap>>,
                                  BasisFunction<EDGE, LINEAR_LAGRANGE>>
           pair_integral{ {}, { 1.0, OffsetGap{ CommonPlaneGap{}, residual_gap } } };
@@ -895,12 +882,11 @@ TEST_P( CommonPlaneTest, activates_each_quadrature_point_after_gap_offset )
 
 /** @brief Supply a nonzero entry even for inactive or invalid pairs to check pair-output masking. */
 struct UnmaskedResidualPairFunction
-    : PairTractionIntegral<PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>,
-                                                       CartesianIntegrationMeasure>,
+    : PairTractionIntegral<PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>,
                            CommonPlanePenaltyTraction<CommonPlaneGap>, BasisFunction<EDGE, LINEAR_LAGRANGE>> {
-  using PairTractionIntegral<
-      PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>, CartesianIntegrationMeasure>,
-      CommonPlanePenaltyTraction<CommonPlaneGap>, BasisFunction<EDGE, LINEAR_LAGRANGE>>::PairTractionIntegral;
+  using PairTractionIntegral<PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>,
+                             CommonPlanePenaltyTraction<CommonPlaneGap>,
+                             BasisFunction<EDGE, LINEAR_LAGRANGE>>::PairTractionIntegral;
 
   /** @brief Evaluate the pair and overwrite one residual entry regardless of state.
    * @param coords1 First edge coordinates. @param coords2 Second edge coordinates.
@@ -908,8 +894,7 @@ struct UnmaskedResidualPairFunction
   TRIBOL_HOST_DEVICE PairResidual evaluate( Coords1 coords1, Coords2 coords2 ) const
   {
     auto pair_residual =
-        PairTractionIntegral<PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>,
-                                                         CartesianIntegrationMeasure>,
+        PairTractionIntegral<PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>,
                              CommonPlanePenaltyTraction<CommonPlaneGap>,
                              BasisFunction<EDGE, LINEAR_LAGRANGE>>::evaluate( coords1, coords2 );
     pair_residual.geometry1( 0, 0 ) = 1.0;
@@ -920,9 +905,9 @@ struct UnmaskedResidualPairFunction
 // Force-only evaluation must keep pair slots distinct and preserve active zero-gap and invalid-geometry state.
 TEST_P( CommonPlaneTest, value_evaluation_returns_forces_and_quadrature_without_derivatives )
 {
-  using PairIntegral = PairTractionIntegral<
-      PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>, CartesianIntegrationMeasure>,
-      CommonPlanePenaltyTraction<CommonPlaneGap>, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
+  using PairIntegral =
+      PairTractionIntegral<PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>,
+                           CommonPlanePenaltyTraction<CommonPlaneGap>, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
   const PairIntegral pair_integral{ {}, { 1.0 } };
   // Mesh1 contains one horizontal edge at y=0. Mesh2 contains four oppositely directed candidates: a penetrating edge
   // at y=0.1, an open edge at y=-0.1, a coincident edge, and a collapsed edge with both nodes at the origin.
@@ -1045,12 +1030,9 @@ template <int NumPoints>
 void checkJacobian()
 {
   using PairIntegral =
-      PairTractionIntegral<PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>,
-                                                       CartesianIntegrationMeasure>,
+      PairTractionIntegral<PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>>,
                            CommonPlanePenaltyTraction<OffsetGap<CommonPlaneGap>>, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
-  const PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>,
-                                    CartesianIntegrationMeasure>
-      rule_generator;
+  const PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>> rule_generator;
   // The longer second edge in the offset case keeps the limiting overlap endpoint unchanged under perturbation.
   const Coordinates edge1_cases[] = { Coordinates{ MdArray<RealT, 2>{ 0.0, 0.0 }, MdArray<RealT, 2>{ 2.0, 0.2 } },
                                       Coordinates{ MdArray<RealT, 2>{ -1.0, 0.0 }, MdArray<RealT, 2>{ 1.0, 0.0 } },
@@ -1071,8 +1053,7 @@ void checkJacobian()
   const Coordinates edge1{ MdArray<RealT, 2>{ 0.0, 0.0 }, MdArray<RealT, 2>{ 2.0, 0.0 } };
   const Coordinates edge2{ MdArray<RealT, 2>{ 2.0, 0.0 }, MdArray<RealT, 2>{ 0.0, 0.0 } };
   using UnshiftedIntegral =
-      PairTractionIntegral<PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>,
-                                                       CartesianIntegrationMeasure>,
+      PairTractionIntegral<PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>>,
                            CommonPlanePenaltyTraction<CommonPlaneGap>, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
   const UnshiftedIntegral unshifted_pair_integral{ rule_generator, { 1.0 } };
   const auto zero_gap_residual = unshifted_pair_integral.evaluate( edge1.view(), edge2.view() );

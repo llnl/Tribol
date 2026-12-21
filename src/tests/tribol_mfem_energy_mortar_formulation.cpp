@@ -55,8 +55,7 @@ bool usesEnergyMortarRule( const tribol::ContactFormulation* formulation, tribol
 {
   using namespace tribol;
   using RuleGenerator =
-      PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>,
-                                  CartesianIntegrationMeasure>;
+      PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>>;
   if ( location == EnforcementLocation::Nodal ) {
     using Expected = NodalEnergyMortar<ExecutionMode::Sequential, RuleGenerator, OffsetGap<OpposingNormalGap>,
                                        NodalPenaltyEnforcement>;
@@ -472,7 +471,7 @@ TEST_P( MfemEnergyMortarFormulationTest, accepts_series_penalty_stiffness )
     SCOPED_TRACE( static_cast<int>( execution_mode ) );
     auto average_penalty_formulation = dispatchExecutionMode( execution_mode, [&]<ExecutionMode Exec>() {
       return createWithQuadratureRuleGenerator(
-          quadratureOrder(), SmoothedProjectedEdgeMapping{}, CartesianIntegrationMeasure{},
+          quadratureOrder(), SmoothedProjectedEdgeMapping{},
           [&]( auto rule_generator ) -> std::unique_ptr<ContactFormulation> {
             auto coarse_search =
                 createCoarseSearch( coupling_scheme.spatialDim(), coupling_scheme.getBinningMethod(), execution_mode,
@@ -985,8 +984,8 @@ TEST_P( MfemEnergyMortarFormulationTest, nodal_activation_preserves_only_compres
   auto& coupling_scheme = CouplingSchemeManager::getInstance().at( coupling_scheme_id );
   const auto penalty_gap_result = coupling_scheme.getContactFormulation()->computeNodalGaps(
       coupling_scheme.getMesh1().getView(), coupling_scheme.getMesh2().getView() );
-  const auto signed_gap_result = createWithQuadratureRuleGenerator(
-      quadratureOrder(), SmoothedProjectedEdgeMapping{}, CartesianIntegrationMeasure{}, [&]( auto rule_generator ) {
+  const auto signed_gap_result =
+      createWithQuadratureRuleGenerator( quadratureOrder(), SmoothedProjectedEdgeMapping{}, [&]( auto rule_generator ) {
         auto coarse_search = createCoarseSearch( coupling_scheme.spatialDim(), coupling_scheme.getBinningMethod(),
                                                  coupling_scheme.getExecutionMode(),
                                                  coupling_scheme.getEffectiveBinningProximityScale(), 0.0 );
