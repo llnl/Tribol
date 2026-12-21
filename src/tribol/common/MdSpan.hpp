@@ -34,7 +34,7 @@ class MdSpan {
   static_assert( ( ( Extents > 0 ) && ... ), "MdSpan extents must be positive." );
 
  public:
-  using value_type = T;
+  using value_type = T;  ///< Referenced value type.
 
   /** @brief Number of dimensions in the view */
   TRIBOL_HOST_DEVICE static constexpr IndexT rank() { return sizeof...( Extents ); }
