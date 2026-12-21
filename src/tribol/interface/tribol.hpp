@@ -168,21 +168,49 @@ void setQuadratureOrder( IndexT cs_id, int order );
 
 /**
  * @brief Configure an optional surface-of-revolution integration measure for contact in a meridional plane.
+ *
+ * Changes the integration measure from Cartesian `ds` to `angular_measure * r * ds`, where `r` is the current
+ * coordinate in `options.radial_component` (0 for `(r, z)` or 1 for `(z, r)`) with the symmetry axis at zero. The
+ * default `angular_measure` is `2*pi` (full revolution); use `1.0` for per-radian quantities or another positive
+ * finite angle for a sector. The caller's bulk mass, forces, and energies must use the same angular normalization.
+ *
+ * Supported for 2D MFEM ContactFormulation-based COMMON_PLANE (linear, LOR, and native quadratic subdivision, with
+ * constant or element penalty) and both nodal and quadrature-point ENERGY_MORTAR. Legacy Common Plane and other
+ * contact methods do not support this option.
+ *
+ * Example for an MFEM Common Plane scheme in `(z, r)` coordinates with per-radian normalization:
+ * @code{.cpp}
+ * tribol::setMfemUseCommonPlaneFormulation(cs_id, true, false);  // Residual only.
+ * tribol::setAxisymmetricIntegration(cs_id, {.enabled = true, .radial_component = 1, .angular_measure = 1.0});
+ * tribol::updateMfemParallelDecomposition();
+ * tribol::update(cycle, time, dt);
+ * auto residual = tribol::getMfemContactResidual(cs_id);
+ * @endcode
+ *
  * @param cs_id Registered coupling scheme ID.
  * @param options Struct selecting whether axisymmetric integration is enabled, the radial coordinate component (0 or
- * 1), and the positive finite angular extent in radians (defaults to a full 2*pi revolution; use 1 for per-radian
- * residuals and mass). All coupled quantities must use the same angular normalization.
- * @note Supported for MFEM ContactFormulation-based COMMON_PLANE and both ENERGY_MORTAR enforcement locations in 2D.
- * Common Plane uses the radius on its common line; Energy Mortar uses the radius on geometry1, which supplies its
- * integration measure. Search, gaps, normals, penalty stiffnesses, and DOFs remain meridional. The axis is at zero in
- * radial_component.
- * @note Radius is evaluated from current coordinates during pair integration, including differentiation. Finite
- * negative radii emit a SLIC warning without clamping or reflection; nonfinite radii produce InvalidGeometry, and an
- * edge on the axis has zero surface measure. A changed setting invalidates the formulation and previous cached results;
- * call update() to rebuild it. Use identical settings on every MPI rank.
- * @note Cross-setting compatibility (method, MFEM 2D geometry, and contact_cfl=false when timestep voting is enabled)
- * is validated when initializing or updating the coupling scheme, so setters may be called in any order. Invalid
- * radial_component or angular_measure values report a SLIC error immediately without changing the scheme.
+ * 1), and the positive finite angular extent in radians.
+ * @note Search, gaps, normals, penalty stiffnesses, element thicknesses, and DOFs remain meridional. Common Plane
+ * evaluates the current radius at the midpoint of the two paired physical points on geometry1 and geometry2 (using the
+ * linear subelement chord midpoint for native quadratic subdivision); Energy Mortar evaluates the current radius on
+ * geometry1, whose edge supplies its integration measure. These radii can differ at finite penetration.
+ * @note Radius is calculated inside pair evaluation, so coordinate derivatives include changes in radius. Nodal
+ * weighted gap and tributary area use the same measure, preserving normalized gap and contact pressure units. Choose a
+ * quadrature order sufficient for the extra radius factor.
+ * @note Edges may touch the symmetry axis, and edges lying on it have zero integration measure. Finite negative radii
+ * (including interior minima of quadratic edges) emit a SLIC warning without clamping or reflection; nonfinite radii
+ * produce QuadratureStatus::InvalidGeometry.
+ * @note A changed setting invalidates the formulation and previous cached results; call update() to rebuild it. Set
+ * identical options on every MPI rank. Invalid `radial_component` or `angular_measure` values report a SLIC error
+ * immediately without changing the scheme. Cross-setting compatibility (method, 2D MFEM mesh, and `contact_cfl=false`
+ * when timestep voting is enabled) is validated in init() and update(), so setters may be called in any order.
+ * @note Axisymmetric contact CFL voting is unsupported because a valid CFL estimate requires a trace bound matching
+ * the revolved surface measure and axisymmetric mass. Common Plane penetration criteria remain available (Energy
+ * Mortar does not compute timestep votes); select `contact_cfl=false` before calling update():
+ * @code{.cpp}
+ * tribol::setTimestepCriteria(cs_id, {.current_gap = true, .velocity_projection = true, .contact_cfl = false});
+ * tribol::enableTimestepVote(cs_id, true);
+ * @endcode
  */
 void setAxisymmetricIntegration( IndexT cs_id, AxisymmetricIntegrationOptions options );
 

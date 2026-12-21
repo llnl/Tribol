@@ -522,6 +522,12 @@ struct TimestepCriteria {
 
 /**
  * @brief Selects optional surface-of-revolution integration in a two-dimensional meridional plane.
+ *
+ * Replaces the Cartesian line measure `ds` with `angular_measure * r * ds`, where `r` is the current coordinate in
+ * `radial_component` (0 for `(r, z)` or 1 for `(z, r)`) and the symmetry axis lies at zero in that component. The
+ * default `angular_measure` is a full revolution (`2*pi`); use `1.0` for per-radian quantities or any positive finite
+ * angle for a sector. Bulk mass, forces, and energies in the host code must use the same angular normalization.
+ * Spherical measures are not provided by this option.
  */
 struct AxisymmetricIntegrationOptions {
   static constexpr RealT full_revolution = 2.0 * std::numbers::pi_v<RealT>;  ///< Angular extent of a full revolution.
