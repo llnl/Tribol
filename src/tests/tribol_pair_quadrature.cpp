@@ -557,6 +557,23 @@ TEST_P( EdgeQuadratureTest, axisymmetric_weights_use_the_physical_integration_su
   EXPECT_NEAR( host_results[0][1], 4.0, tolerance );
 }
 
+// Inclined nonmatching edges near the axis must stay at nonnegative radius even when the average of their midpoints
+// shifts the common plane line away from the overlap.
+TEST( AxisymmetricQuadrature, common_plane_uses_paired_midpoint_radius_for_inclined_edges_near_axis )
+{
+  const MdArray<RealT, 2, 2> coords1{ MdArray<RealT, 2>{ 0.0, 0.0 }, MdArray<RealT, 2>{ 2.0, 4.0 } };
+  const MdArray<RealT, 2, 2> coords2{ MdArray<RealT, 2>{ 1.0, 0.1 }, MdArray<RealT, 2>{ 0.0, 0.1 } };
+  using Generator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>,
+                                                AxisymmetricIntegrationMeasure>;
+  const auto rule = Generator{ CommonPlaneEdgeMapping{}, AxisymmetricIntegrationMeasure{ 0, 1.0 } }.generate(
+      LinearEdgeGeometry( coords1.view() ), LinearEdgeGeometry( coords2.view() ) );
+  ASSERT_EQ( rule.metadata.status, QuadratureStatus::Success );
+  EXPECT_EQ( rule.metadata.warning, QuadratureWarning::None );
+  ASSERT_EQ( rule.metadata.num_required_points, 2 );
+  EXPECT_GT( rule.weights[0], 0.0 );
+  EXPECT_GT( rule.weights[1], 0.0 );
+}
+
 // Warn on the full curved geometry even when every FE node and every sampled subelement vertex has positive radius.
 TEST( AxisymmetricQuadrature, warns_on_negative_radius_between_quadratic_nodes )
 {
@@ -1298,6 +1315,10 @@ static_assert( CanFormPairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQu
                                                   AxisymmetricIntegrationMeasure> );
 static_assert( CanFormPairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>,
                                                   AxisymmetricIntegrationMeasure> );
+// Measure defaults to CartesianIntegrationMeasure when omitted.
+static_assert( std::same_as<
+               PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>::IntegrationMeasure,
+               CartesianIntegrationMeasure> );
 static_assert( !CanFormPairQuadratureRuleGenerator<ParallelEdgeMapping, EdgeQuadratureRuleGenerator<1>,
                                                    AxisymmetricIntegrationMeasure> );
 static_assert( !CanFormPairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<1>, int> );
@@ -1406,6 +1427,10 @@ TEST( QuadratureRuleGeneratorFactory, selects_generator_by_polynomial_order )
     EXPECT_EQ( num_selected_points, num_expected_points );
     // One valid request must invoke the creation callback exactly once.
     EXPECT_EQ( num_creations, num_previous_creations + 1 );
+    // The 3-argument overload must default to CartesianIntegrationMeasure and select the same rule.
+    EXPECT_EQ( createWithQuadratureRuleGenerator( requested_order, mapping, identify_selected_rule_generator ),
+               num_expected_points );
+    EXPECT_EQ( num_creations, num_previous_creations + 2 );
   }
 }
 

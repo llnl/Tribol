@@ -600,6 +600,19 @@ TEST( EnergyMortarPairFiniteDifference, differentiates_axisymmetric_energy_and_n
   }
   EXPECT_NEAR( radial_translation_derivative, 0.04, tolerance );
   EXPECT_NEAR( mixed_derivative, 0.8, tolerance );
+
+  // Both Enzyme first-order and second-order wrappers must preserve NegativeRadius warnings.
+  const MdArray<RealT, Energy::size_coords> negative_coords{ -0.05, 0.0, 2.0, 0.0, 2.1, 0.1, 0.0, 0.1 };
+  const auto energy_hessian = EnzymePairDerivative<Energy>::valueJacobianAndHessian(
+      { negative_coords.data(), Energy::size_geom1_coords },
+      { negative_coords.data() + Energy::size_geom1_coords, Energy::size_geom2_coords }, energy );
+  EXPECT_EQ( energy_hessian.pair_value.quadrature_metadata.status, QuadratureStatus::Success );
+  EXPECT_EQ( energy_hessian.pair_value.quadrature_metadata.warning, QuadratureWarning::NegativeRadius );
+  const auto nodal_jacobian = EnzymePairDerivative<Nodal>::valuesAndJacobian(
+      { negative_coords.data(), Nodal::size_geom1_coords },
+      { negative_coords.data() + Nodal::size_geom1_coords, Nodal::size_geom2_coords }, nodal );
+  EXPECT_EQ( nodal_jacobian.pair_value.quadrature_metadata.status, QuadratureStatus::Success );
+  EXPECT_EQ( nodal_jacobian.pair_value.quadrature_metadata.warning, QuadratureWarning::NegativeRadius );
 }
 
 // Different geometry types must retain all cached coordinate dependencies through both orders of AD.

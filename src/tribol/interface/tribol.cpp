@@ -1039,6 +1039,11 @@ int update( int cycle, RealT t, RealT& dt )
     const bool scheme_voting_enabled = cs.getParameters().enable_timestep_vote;
     voting_enabled = voting_enabled || scheme_voting_enabled;
 
+    if ( !detail::validateAxisymmetricIntegration( cs, cs.getParameters().axisymmetric_integration ) ) {
+      update_failed = true;
+      continue;
+    }
+
     int invalid_scheme = cs.init() ? 0 : 1;
 #ifdef TRIBOL_USE_MPI
     if ( scheme_voting_enabled && cs.getContactMethod() == COMMON_PLANE ) {

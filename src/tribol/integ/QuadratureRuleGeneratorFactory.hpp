@@ -59,6 +59,22 @@ decltype( auto ) createWithQuadratureRuleGenerator( int order, const Mapping& ma
   return std::forward<Create>( create )( ThreePointRuleGenerator{ mapping, measure } );
 }
 
+/**
+ * @brief Create a Cartesian pair quadrature rule generator with the rule generator selected by polynomial order.
+ * @tparam Mapping Forward and reverse mapping retained by the pair rule generator.
+ * @tparam Create Callable accepting the composed pair rule generator by value.
+ * @param order Requested nonnegative polynomial degree.
+ * @param mapping Mapping object copied into the pair rule generator.
+ * @param create Callback invoked once with the selected Cartesian pair rule generator.
+ * @return Callback result.
+ */
+template <typename Mapping, typename Create>
+decltype( auto ) createWithQuadratureRuleGenerator( int order, const Mapping& mapping, Create&& create )
+{
+  return createWithQuadratureRuleGenerator( order, mapping, CartesianIntegrationMeasure{},
+                                            std::forward<Create>( create ) );
+}
+
 }  // namespace tribol
 
 #endif

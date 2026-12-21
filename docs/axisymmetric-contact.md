@@ -29,10 +29,11 @@ setting the measure. Its existing Enzyme requirement is unchanged.
 
 ## Integration and derivatives
 
-Search, gaps, normals, and degrees of freedom remain in the meridional plane. Common Plane uses the current radius on
-the common integration line, shared by both surfaces. Native quadratic Common Plane uses the same subelement common
-line that supplies its physical line measure. Energy Mortar uses the current radius on geometry1, whose edge supplies
-its integration measure. These radii can differ at finite penetration.
+Search, gaps, normals, and degrees of freedom remain in the meridional plane. Common Plane evaluates the current radius
+at the midpoint of the two paired physical points on geometry1 and geometry2, which traces a shared line parallel to the
+common line inside the convex hull of both edges. Native quadratic Common Plane uses the linear subelement chord
+midpoint consistent with each subelement's physical line measure. Energy Mortar uses the current radius on geometry1,
+whose edge supplies its integration measure. These radii can differ at finite penetration.
 
 The radius is calculated inside pair evaluation, so coordinate derivatives include changes in radius. Energy Mortar
 differentiates the weighted energy; its residual includes the contribution from changing the integration measure.
@@ -55,7 +56,8 @@ Axisymmetric contact CFL voting is not supported. A valid CFL estimate requires 
 measure against the corresponding axisymmetric mass; multiplying quadrature weights does not establish that bound.
 Enabling CFL voting with this measure reports an error rather than producing a Cartesian estimate.
 
-Penetration criteria remain available. Before enabling voting, select criteria with `contact_cfl=false`, for example:
+Common Plane penetration criteria remain available (Energy Mortar does not compute timestep votes). Select criteria
+with `contact_cfl=false` before calling `update()`, for example:
 
 ```cpp
 tribol::setTimestepCriteria(cs_id, {.current_gap = true, .velocity_projection = true, .contact_cfl = false});

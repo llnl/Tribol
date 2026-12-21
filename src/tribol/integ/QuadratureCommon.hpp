@@ -98,36 +98,28 @@ struct QuadratureMetadata {
 
 namespace detail {
 
-/**
- * @brief Find the most severe quadrature error across all pairs using the specified execution policy.
- * @tparam Exec Concrete execution policy.
- * @param metadata One metadata entry per pair in execution-accessible memory.
- * @return Highest-severity status present in the array, or Success when the array is empty.
- */
-template <ExecutionMode Exec>
-QuadratureStatus reduceQuadratureStatus( ArrayViewT<const QuadratureMetadata> metadata )
-{
-  ReduceMax<Exec, int> status( static_cast<int>( QuadratureStatus::Success ) );
-  forAllExec<Exec>( metadata.size(), [=] TRIBOL_HOST_DEVICE( IndexT pair ) {
-    status.max( static_cast<int>( metadata[pair].status ) );
-  } );
-  return static_cast<QuadratureStatus>( status.get() );
-}
+/** @brief Reduced quadrature status and warning across all evaluated pairs. */
+struct ReducedQuadratureDiagnostics {
+  QuadratureStatus status{ QuadratureStatus::Success };  ///< Highest-severity error status.
+  QuadratureWarning warning{ QuadratureWarning::None };  ///< Highest-severity nonfatal warning.
+};
 
 /**
- * @brief Find the highest-severity quadrature warning across all pairs using the specified execution policy.
+ * @brief Find the highest-severity quadrature error and warning across all pairs in one pass.
  * @tparam Exec Concrete execution policy.
  * @param metadata One metadata entry per pair in execution-accessible memory.
- * @return Highest-severity warning present in the array, or None when the array is empty.
+ * @return Most severe status and warning present in the array, or Success and None when empty.
  */
 template <ExecutionMode Exec>
-QuadratureWarning reduceQuadratureWarning( ArrayViewT<const QuadratureMetadata> metadata )
+ReducedQuadratureDiagnostics reduceQuadratureDiagnostics( ArrayViewT<const QuadratureMetadata> metadata )
 {
+  ReduceMax<Exec, int> status( static_cast<int>( QuadratureStatus::Success ) );
   ReduceMax<Exec, int> warning( static_cast<int>( QuadratureWarning::None ) );
   forAllExec<Exec>( metadata.size(), [=] TRIBOL_HOST_DEVICE( IndexT pair ) {
+    status.max( static_cast<int>( metadata[pair].status ) );
     warning.max( static_cast<int>( metadata[pair].warning ) );
   } );
-  return static_cast<QuadratureWarning>( warning.get() );
+  return { static_cast<QuadratureStatus>( status.get() ), static_cast<QuadratureWarning>( warning.get() ) };
 }
 
 }  // namespace detail
@@ -144,13 +136,12 @@ QuadratureWarning reduceQuadratureWarning( ArrayViewT<const QuadratureMetadata> 
 template <ExecutionMode Exec>
 void checkPairQuadratureMetadata( const Array1D<QuadratureMetadata>& metadata )
 {
-  const auto status = detail::reduceQuadratureStatus<Exec>( metadata.view() );
-  if ( status != QuadratureStatus::Success ) {
-    reportQuadratureFailure( status );
+  const auto diagnostics = detail::reduceQuadratureDiagnostics<Exec>( metadata.view() );
+  if ( diagnostics.status != QuadratureStatus::Success ) {
+    reportQuadratureFailure( diagnostics.status );
   }
-  const auto warning = detail::reduceQuadratureWarning<Exec>( metadata.view() );
-  if ( warning != QuadratureWarning::None ) {
-    reportQuadratureWarning( warning );
+  if ( diagnostics.warning != QuadratureWarning::None ) {
+    reportQuadratureWarning( diagnostics.warning );
   }
 }
 

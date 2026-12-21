@@ -87,9 +87,11 @@ concept CompatibleQuadratureMeasure =
     IntegrationMeasureForGeometry<Measure, typename Mapping::Geometry2> &&
     ( !Measure::depends_on_position ||
       requires( const Mapping& mapping, const typename Mapping::Geometry1& geometry1,
-                const typename Mapping::Geometry2& geometry2, MdSpan<const RealT, Generator::coordinate_dim> coord ) {
+                const typename Mapping::Geometry2& geometry2,
+                MdSpan<const RealT, Mapping::Geometry1::parametric_dim> parametric_coords1,
+                MdSpan<const RealT, Mapping::Geometry2::parametric_dim> parametric_coords2 ) {
         {
-          mapping.makeIntegrationSurfaceGeometry( geometry1, geometry2 ).position( coord )
+          mapping.integrationSurfacePoint( geometry1, geometry2, parametric_coords1, parametric_coords2 )
         } -> std::same_as<typename Mapping::Geometry1::Point>;
       } );
 
@@ -109,7 +111,8 @@ concept CompatibleQuadratureMeasure =
  * coordinates.
  * @tparam Measure Integration measure converting Euclidean surface weights to physical contact weights.
  */
-template <ElementPairMapping Mapping, typename IntegrationSurfaceRuleGenerator, typename Measure>
+template <ElementPairMapping Mapping, typename IntegrationSurfaceRuleGenerator,
+          typename Measure = CartesianIntegrationMeasure>
   requires CompatibleQuadratureMappingAndGenerator<Mapping, IntegrationSurfaceRuleGenerator> &&
            CompatibleQuadratureMeasure<Mapping, IntegrationSurfaceRuleGenerator, Measure>
 class PairQuadratureRuleGenerator {
@@ -185,37 +188,23 @@ class PairQuadratureRuleGenerator {
       return output;
     }
     if constexpr ( Measure::depends_on_position ) {
-      if ( output.metadata.num_required_points > 0 ) {
-        const auto surface_geometry = mapping_.makeIntegrationSurfaceGeometry( geometry1, geometry2 );
-        if constexpr ( std::same_as<std::remove_cvref_t<decltype( integration_surface )>, EdgeQuadratureInterval> ) {
-          const MdArray<RealT, 1> lower{ integration_surface.bounds[0] };
-          const MdArray<RealT, 1> upper{ integration_surface.bounds[1] };
-          const auto lower_check = measure_.checkPoint( surface_geometry.position( lower.view() ) );
-          const auto upper_check = measure_.checkPoint( surface_geometry.position( upper.view() ) );
-          if ( !lower_check.valid || !upper_check.valid ) {
-            Rule invalid{};
-            invalid.metadata = { QuadratureStatus::InvalidGeometry, 0 };
-            return invalid;
-          }
-          if ( lower_check.warning != QuadratureWarning::None || upper_check.warning != QuadratureWarning::None ) {
-            warning = QuadratureWarning::NegativeRadius;
-          }
+      for ( IndexT q = 0; q < output.metadata.num_required_points; ++q ) {
+        const MdSpan<const RealT, Geometry1::parametric_dim> parametric_coords1{
+            &output.geom1_parametric_coords( q, 0 ), Geometry1::parametric_dim };
+        const MdSpan<const RealT, Geometry2::parametric_dim> parametric_coords2{
+            &output.geom2_parametric_coords( q, 0 ), Geometry2::parametric_dim };
+        const auto point =
+            mapping_.integrationSurfacePoint( geometry1, geometry2, parametric_coords1, parametric_coords2 );
+        const auto point_check = measure_.checkPoint( point );
+        if ( !point_check.valid ) {
+          Rule invalid{};
+          invalid.metadata = { QuadratureStatus::InvalidGeometry, 0 };
+          return invalid;
         }
-        for ( IndexT q = 0; q < output.metadata.num_required_points; ++q ) {
-          const MdSpan<const RealT, IntegrationSurfaceRuleGenerator::coordinate_dim> coord{
-              &integration_surface_rule.coords( q, 0 ), IntegrationSurfaceRuleGenerator::coordinate_dim };
-          const auto point = surface_geometry.position( coord );
-          const auto point_check = measure_.checkPoint( point );
-          if ( !point_check.valid ) {
-            Rule invalid{};
-            invalid.metadata = { QuadratureStatus::InvalidGeometry, 0 };
-            return invalid;
-          }
-          if ( point_check.warning != QuadratureWarning::None ) {
-            warning = QuadratureWarning::NegativeRadius;
-          }
-          output.weights[q] *= measure_.factor( point );
+        if ( point_check.warning != QuadratureWarning::None ) {
+          warning = QuadratureWarning::NegativeRadius;
         }
+        output.weights[q] *= measure_.factor( point );
       }
       output.metadata.warning = warning;
     }

@@ -38,27 +38,18 @@ struct SmoothedProjectedEdgeMapping {
   using IntegrationSurface = EdgeQuadratureInterval;
   RealT smoothing_fraction{ 0.1 };  ///< Smoothing length as a fraction of the first edge's length.
 
-  /** @brief Physical parameterization of the edge1 integration surface. */
-  struct IntegrationSurfaceGeometry {
-    Geometry1 edge1;  ///< Owned copy of the integration edge.
-
-    /** @brief Evaluate the physical point at an edge1 parametric coordinate.
-     * @param coord One parametric coordinate on edge1.
-     * @return Physical point on edge1. */
-    TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE Point position( MdSpan<const RealT, 1> coord ) const
-    {
-      return edge1.position( coord );
-    }
-  };
-
-  /** @brief Construct the edge1 parameterization used to evaluate physical integration-surface points.
+  /** @brief Return the physical point on edge1 that supplies the integration measure.
    * @param edge1 Current non-mortar integration edge.
    * @param edge2 Current mortar projection edge, unused.
-   * @return Edge1 geometry for evaluating positions along the integration surface. */
-  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static IntegrationSurfaceGeometry makeIntegrationSurfaceGeometry(
-      const Geometry1& edge1, const Geometry2& TRIBOL_UNUSED_PARAM( edge2 ) )
+   * @param parametric_coords1 Element parametric coordinate on edge1.
+   * @param parametric_coords2 Element parametric coordinate on edge2, unused.
+   * @return Physical point on edge1. */
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static Point integrationSurfacePoint(
+      const Geometry1& edge1, const Geometry2& TRIBOL_UNUSED_PARAM( edge2 ),
+      MdSpan<const RealT, Geometry1::parametric_dim> parametric_coords1,
+      MdSpan<const RealT, Geometry2::parametric_dim> TRIBOL_UNUSED_PARAM( parametric_coords2 ) )
   {
-    return { edge1 };
+    return edge1.position( parametric_coords1 );
   }
 
   /**

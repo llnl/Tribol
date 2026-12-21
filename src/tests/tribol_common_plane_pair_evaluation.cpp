@@ -1093,6 +1093,35 @@ TEST( CommonPlaneJacobian, differentiates_axisymmetric_measure )
       { 2.5 } };
   ASSERT_TRUE( quadratic_integral.evaluate( quadratic1.view(), quadratic2.view() ).has_active_points );
   checkPairJacobian( quadratic_integral, quadratic1, quadratic2, 5.0e-7 );
+
+  // Inclined nonmatching edges near the axis must keep repulsive axial residual sign and exact Jacobian.
+  const Coordinates inclined1{ MdArray<RealT, 2>{ 0.0, 0.0 }, MdArray<RealT, 2>{ 2.0, 4.0 } };
+  const Coordinates inclined2{ MdArray<RealT, 2>{ 1.0, 0.1 }, MdArray<RealT, 2>{ 0.0, 0.1 } };
+  using CartesianGenerator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>;
+  using CartesianIntegral =
+      PairTractionIntegral<CartesianGenerator, CommonPlaneTraction, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
+  const auto cartesian_inclined =
+      CartesianIntegral{ CartesianGenerator{}, { 2.5 } }.evaluate( inclined1.view(), inclined2.view() );
+  const auto axisym_inclined = integral.evaluate( inclined1.view(), inclined2.view() );
+  ASSERT_TRUE( cartesian_inclined.has_active_points );
+  ASSERT_TRUE( axisym_inclined.has_active_points );
+  EXPECT_EQ( axisym_inclined.quadrature_metadata.warning, QuadratureWarning::None );
+  const RealT cartesian_axial_load = cartesian_inclined.geometry1( 0, 1 ) + cartesian_inclined.geometry1( 1, 1 );
+  const RealT axisym_axial_load = axisym_inclined.geometry1( 0, 1 ) + axisym_inclined.geometry1( 1, 1 );
+  EXPECT_GT( cartesian_axial_load * axisym_axial_load, 0.0 );
+  checkPairJacobian( integral, inclined1, inclined2, 5.0e-7 );
+
+  // Enzyme valuesAndJacobian() must preserve NegativeRadius warnings from pair evaluation.
+  Coordinates negative_edge1{ MdArray<RealT, 2>{ -0.05, 0.0 }, MdArray<RealT, 2>{ 2.0, 0.0 } };
+  Coordinates negative_edge2{ MdArray<RealT, 2>{ 2.0, 0.1 }, MdArray<RealT, 2>{ 0.0, 0.1 } };
+  const auto direct_negative = integral.evaluate( negative_edge1.view(), negative_edge2.view() );
+  ASSERT_EQ( direct_negative.quadrature_metadata.status, QuadratureStatus::Success );
+  EXPECT_EQ( direct_negative.quadrature_metadata.warning, QuadratureWarning::NegativeRadius );
+  const auto enzyme_negative = EnzymePairDerivative<Integral>::valuesAndJacobian(
+      { negative_edge1.data(), Integral::size_geom1_coords }, { negative_edge2.data(), Integral::size_geom2_coords },
+      integral );
+  EXPECT_EQ( enzyme_negative.pair_value.quadrature_metadata.status, QuadratureStatus::Success );
+  EXPECT_EQ( enzyme_negative.pair_value.quadrature_metadata.warning, QuadratureWarning::NegativeRadius );
 }
 
 // All rules differentiate current normals, interval bounds, edge lengths, and pointwise pressure. A shifted gap

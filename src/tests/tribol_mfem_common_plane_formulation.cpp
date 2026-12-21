@@ -431,6 +431,22 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_element_penalty_supports_lor_and_nativ
       EXPECT_LT( parallelL2Norm( difference ), 1.0e-10 );
       ASSERT_TRUE( couplingScheme().getContactFormulationResult().time_step.has_value() );
       EXPECT_TRUE( std::isinf( *couplingScheme().getContactFormulationResult().time_step ) );
+      // Give the upper body a downward closing velocity so velocity-projection voting returns a finite timestep.
+      const auto upper_nodes = upperBodyNodes();
+      for ( int node = 0; node < upper_nodes.Size(); ++node ) {
+        velocity[coordinate_space_->DofToVDof( node, 0 )] = 0.0;
+        velocity[coordinate_space_->DofToVDof( node, 1 )] = upper_nodes[node] ? -1.0 : 0.0;
+      }
+      redecomposeAndUpdate();
+      ASSERT_TRUE( couplingScheme().getContactFormulationResult().time_step.has_value() );
+      const RealT axisymmetric_dt = *couplingScheme().getContactFormulationResult().time_step;
+      EXPECT_GT( axisymmetric_dt, 0.0 );
+      EXPECT_TRUE( std::isfinite( axisymmetric_dt ) );
+      setAxisymmetricIntegration( coupling_scheme_id, { .enabled = false } );
+      redecomposeAndUpdate();
+      ASSERT_TRUE( couplingScheme().getContactFormulationResult().time_step.has_value() );
+      EXPECT_NEAR( axisymmetric_dt, *couplingScheme().getContactFormulationResult().time_step, 1.0e-12 );
+      velocity = 0.0;
       enableTimestepVote( coupling_scheme_id, false );
     }
   }
@@ -463,20 +479,34 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_configuration_allows_any_setter_order_
   difference -= original_residual;
   EXPECT_EQ( parallelL2Norm( difference ), 0.0 );
 
-  // Enabling voting before disabling contact_cfl is allowed at setter time, rejected if initialized with CFL enabled,
-  // and succeeds once contact_cfl is turned off.
+  // Enabling voting before disabling contact_cfl is allowed at setter time, fails both init() and update() (even with
+  // SLIC aborts disabled) if CFL remains enabled, and succeeds once contact_cfl is turned off.
   enableTimestepVote( coupling_scheme_id, true );
   EXPECT_SLIC_ERROR( EXPECT_FALSE( couplingScheme().init() ) );
+  {
+    const bool abort_on_error = axom::slic::isAbortOnErrorsEnabled();
+    axom::slic::disableAbortOnError();
+    RealT dt = 1.0;
+    EXPECT_NE( update( 0, 0.0, dt ), 0 );
+    axom::slic::setAbortOnError( abort_on_error );
+  }
   setTimestepCriteria( coupling_scheme_id,
                        { .current_gap = false, .velocity_projection = false, .contact_cfl = false } );
   redecomposeAndUpdate();
   ASSERT_TRUE( couplingScheme().getContactFormulationResult().time_step.has_value() );
   EXPECT_TRUE( std::isinf( *couplingScheme().getContactFormulationResult().time_step ) );
 
-  // Switching back to legacy Common Plane while axisymmetric integration is still enabled fails at init().
+  // Switching back to legacy Common Plane while axisymmetric integration is still enabled fails init() and update().
   enableTimestepVote( coupling_scheme_id, false );
   setMfemUseCommonPlaneFormulation( coupling_scheme_id, false );
   EXPECT_SLIC_ERROR( EXPECT_FALSE( couplingScheme().init() ) );
+  {
+    const bool abort_on_error = axom::slic::isAbortOnErrorsEnabled();
+    axom::slic::disableAbortOnError();
+    RealT dt = 1.0;
+    EXPECT_NE( update( 0, 0.0, dt ), 0 );
+    axom::slic::setAbortOnError( abort_on_error );
+  }
 }
 
 // Changing evaluation mode must rebuild the formulation and release matrix data; unavailable Enzyme must be rejected
