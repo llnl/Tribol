@@ -178,6 +178,9 @@ if(TRIBOL_USE_ENZYME)
     set_property(SOURCE physics/ContactFormulationFactory.cpp APPEND PROPERTY COMPILE_OPTIONS
         "$<$<CONFIG:Debug>:-O2>"
         "-Wno-error")
+    set_property(SOURCE physics/Mortar.cpp APPEND PROPERTY COMPILE_OPTIONS
+        "$<$<CONFIG:Debug>:-O2>"
+        "-Wno-error")
 endif()
 
 ## create the library

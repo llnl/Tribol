@@ -278,6 +278,7 @@ if( TRIBOL_USE_ENZYME )
   endforeach()
 
   # Enzyme rejects the aggregate-heavy edge geometry IR produced at -O0.
+  target_compile_options(tribol_enzyme_poly_intersect_test PRIVATE "$<$<CONFIG:Debug>:-O2>" -Wno-error)
   target_compile_options(tribol_mfem_energy_mortar_formulation_test PRIVATE "$<$<CONFIG:Debug>:-O2>" -Wno-error)
 
 endif()
