@@ -16,6 +16,7 @@
 
 #include <cassert>
 #include <type_traits>
+#include <utility>
 
 #include "tribol/common/ArrayTypes.hpp"
 #include "tribol/common/BasicTypes.hpp"
@@ -98,20 +99,14 @@ struct QuadratureMetadata {
 
 namespace detail {
 
-/** @brief Reduced quadrature status and warning across all evaluated pairs. */
-struct ReducedQuadratureDiagnostics {
-  QuadratureStatus status{ QuadratureStatus::Success };  ///< Highest-severity error status.
-  QuadratureWarning warning{ QuadratureWarning::None };  ///< Highest-severity nonfatal warning.
-};
-
 /**
  * @brief Find the highest-severity quadrature error and warning across all pairs in one pass.
  * @tparam Exec Concrete execution policy.
  * @param metadata One metadata entry per pair in execution-accessible memory.
- * @return Most severe status and warning present in the array, or Success and None when empty.
+ * @return Most severe status and warning present in the array, or `{Success, None}` when empty.
  */
 template <ExecutionMode Exec>
-ReducedQuadratureDiagnostics reduceQuadratureDiagnostics( ArrayViewT<const QuadratureMetadata> metadata )
+std::pair<QuadratureStatus, QuadratureWarning> reduceQuadratureMetadata( ArrayViewT<const QuadratureMetadata> metadata )
 {
   ReduceMax<Exec, int> status( static_cast<int>( QuadratureStatus::Success ) );
   ReduceMax<Exec, int> warning( static_cast<int>( QuadratureWarning::None ) );
@@ -136,12 +131,12 @@ ReducedQuadratureDiagnostics reduceQuadratureDiagnostics( ArrayViewT<const Quadr
 template <ExecutionMode Exec>
 void checkPairQuadratureMetadata( const Array1D<QuadratureMetadata>& metadata )
 {
-  const auto diagnostics = detail::reduceQuadratureDiagnostics<Exec>( metadata.view() );
-  if ( diagnostics.status != QuadratureStatus::Success ) {
-    reportQuadratureFailure( diagnostics.status );
+  const auto [status, warning] = detail::reduceQuadratureMetadata<Exec>( metadata.view() );
+  if ( status != QuadratureStatus::Success ) {
+    reportQuadratureFailure( status );
   }
-  if ( diagnostics.warning != QuadratureWarning::None ) {
-    reportQuadratureWarning( diagnostics.warning );
+  if ( warning != QuadratureWarning::None ) {
+    reportQuadratureWarning( warning );
   }
 }
 
