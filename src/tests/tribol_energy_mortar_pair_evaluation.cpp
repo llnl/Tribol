@@ -292,27 +292,39 @@ TEST_P( EnergyMortarPairEvaluationTest, integrates_constant_gap )
 // Weighted gap and tributary area must use the same revolved measure, leaving normalized gap in units of length.
 TEST_P( EnergyMortarPairEvaluationTest, integrates_axisymmetric_energy_and_normalized_nodal_gap )
 {
+  constexpr int radial_component_x = 0;  // (r, z) coordinates: component 0 is radius r.
+  constexpr RealT per_radian = 1.0;
+  constexpr RealT no_smoothing = 0.0;
+  constexpr RealT penalty = 4.0;
+  constexpr IndexT num_edge_nodes = 2;
   using Generator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>,
                                                 AxisymmetricIntegrationMeasure>;
   using Nodal = PairNodalGapIntegral<Generator, OpposingNormalGap, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
   using Energy = PairEnergyIntegral<Generator, PenaltyEnergyDensity<OpposingNormalGap>>;
+  // results[0] = {pair energy, sum of nodal tributary areas, sum of nodal normalized gaps}.
   ArrayT<MdArray<RealT, 3>> results( 1, 1, allocatorId() );
   const auto result_view = results.view();
   forAllExec( GetParam(), 1, [=] TRIBOL_HOST_DEVICE( IndexT ) {
+    // Parallel radial edges in (r, z): edge1 spans r in [1, 3] at z = 0, fully overlapped by edge2 (r in [0.9, 3.1])
+    // at z = 0.1, giving uniform interpenetration gap = -0.1 over edge1.
     const MdArray<RealT, 2, 2> coords1{ MdArray<RealT, 2>{ 1.0, 0.0 }, MdArray<RealT, 2>{ 3.0, 0.0 } };
     const MdArray<RealT, 2, 2> coords2{ MdArray<RealT, 2>{ 3.1, 0.1 }, MdArray<RealT, 2>{ 0.9, 0.1 } };
-    const Generator generator{ SmoothedProjectedEdgeMapping{ 0.0 }, AxisymmetricIntegrationMeasure{ 0, 1.0 } };
+    const Generator generator{ SmoothedProjectedEdgeMapping{ no_smoothing },
+                               AxisymmetricIntegrationMeasure{ radial_component_x, per_radian } };
     const auto nodal = Nodal{ generator, OpposingNormalGap{} }.evaluate( coords1.view(), coords2.view() );
-    const auto energy = Energy{ generator, { 4.0 } }.evaluate( coords1.view(), coords2.view() );
+    const auto energy = Energy{ generator, { penalty } }.evaluate( coords1.view(), coords2.view() );
     result_view[0][0] = energy.values()[0];
-    for ( IndexT node = 0; node < 2; ++node ) {
+    for ( IndexT node = 0; node < num_edge_nodes; ++node ) {
       result_view[0][1] += nodal.tributaryArea( node );
       result_view[0][2] += nodal.weightedGap( node ) / nodal.tributaryArea( node );
     }
   } );
   const ArrayT<MdArray<RealT, 3>, 1, MemorySpace::Host> host_results( results );
+  // Revolved area per radian is integral_1^3 r dr = (3^2 - 1^2) / 2 = 4.0.
+  // Energy density is 0.5 * penalty * gap^2 = 0.5 * 4.0 * (-0.1)^2 = 0.02, so total energy is 0.02 * 4.0 = 0.08.
   EXPECT_NEAR( host_results[0][0], 0.08, tolerance );
   EXPECT_NEAR( host_results[0][1], 4.0, tolerance );
+  // With uniform gap = -0.1, each of the two nodes has G_i / A_i = -0.1, summing to -0.2.
   EXPECT_NEAR( host_results[0][2], -0.2, tolerance );
 }
 
@@ -570,33 +582,47 @@ TEST( EnergyMortarPairFiniteDifference, smoothing_branch_with_production_quadrat
   checkRuleGeneratorFiniteDifferences<3>();
 }
 
+// Verify first- and second-order Enzyme derivatives include the changing axisymmetric radius, check closed-form
+// radial-translation and mixed radial-axial derivatives, and verify both Enzyme wrappers preserve NegativeRadius.
 TEST( EnergyMortarPairFiniteDifference, differentiates_axisymmetric_energy_and_nodal_integrals )
 {
+  constexpr int radial_component_x = 0;  // (r, z) coordinates: component 0 is radius r, component 1 is axial z.
+  constexpr RealT per_radian = 1.0;
+  constexpr RealT no_smoothing = 0.0;
+  constexpr RealT penalty = 4.0;
+  constexpr IndexT spatial_dim = LinearEdgeGeometry::spatial_dim;
   using Generator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>,
                                                 AxisymmetricIntegrationMeasure>;
   using Energy = PairEnergyIntegral<Generator, PenaltyEnergyDensity<OpposingNormalGap>>;
   using Nodal = PairNodalGapIntegral<Generator, OpposingNormalGap, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
-  const Generator generator{ SmoothedProjectedEdgeMapping{ 0.0 }, AxisymmetricIntegrationMeasure{ 0, 1.0 } };
+  const Generator generator{ SmoothedProjectedEdgeMapping{ no_smoothing },
+                             AxisymmetricIntegrationMeasure{ radial_component_x, per_radian } };
+  // Same parallel radial annulus as above: edge1 spans r in [1, 3] (length L = 2) at z = 0, fully overlapped by edge2
+  // at z = 0.1 (uniform gap = -0.1).
   const MdArray<RealT, Energy::size_coords> coordinates{ 1.0, 0.0, 3.0, 0.0, 3.1, 0.1, 0.9, 0.1 };
-  const Energy energy{ generator, { 4.0 } };
+  const Energy energy{ generator, { penalty } };
   const Nodal nodal{ generator, OpposingNormalGap{} };
   checkFiniteDifferences( energy, coordinates, MdArray<RealT, 1>{ 1.0 } );
   checkFiniteDifferences( nodal, coordinates, MdArray<RealT, Nodal::size_values>{ 0.3, -0.2, 0.4, 0.1 } );
   const auto derivatives = EnzymePairDerivative<Energy>::valueJacobianAndHessian(
       { coordinates.data(), Energy::size_geom1_coords },
       { coordinates.data() + Energy::size_geom1_coords, Energy::size_geom2_coords }, energy );
+  // Rigid radial translation (+dr on every node's r coordinate) leaves gap = -0.1 and length L = 2 unchanged while
+  // increasing revolved area by d(area)/dr = L = 2.0. Shifting edge2 axially (+dz) increases |gap| to 0.1 + dz.
   RealT radial_translation_derivative = 0.0;
   RealT mixed_derivative = 0.0;
-  for ( IndexT radial = 0; radial < Energy::size_coords; radial += 2 ) {
+  for ( IndexT radial = 0; radial < Energy::size_coords; radial += spatial_dim ) {
     radial_translation_derivative += derivatives.derivatives.jacobian[radial];
-    for ( IndexT axial = Energy::size_geom1_coords + 1; axial < Energy::size_coords; axial += 2 ) {
+    for ( IndexT axial = Energy::size_geom1_coords + 1; axial < Energy::size_coords; axial += spatial_dim ) {
       mixed_derivative += derivatives.derivatives.hessian( radial, axial );
     }
   }
+  // d(energy)/dr = (0.5 * penalty * gap^2) * L = (0.5 * 4.0 * 0.01) * 2.0 = 0.04.
   EXPECT_NEAR( radial_translation_derivative, 0.04, tolerance );
+  // d^2(energy)/(dr dz2) = (penalty * |gap|) * L = (4.0 * 0.1) * 2.0 = 0.8.
   EXPECT_NEAR( mixed_derivative, 0.8, tolerance );
 
-  // Both Enzyme first-order and second-order wrappers must preserve NegativeRadius warnings.
+  // Both Enzyme first-order and second-order wrappers must preserve NegativeRadius warnings when an endpoint has r < 0.
   const MdArray<RealT, Energy::size_coords> negative_coords{ -0.05, 0.0, 2.0, 0.0, 2.1, 0.1, 0.0, 0.1 };
   const auto energy_hessian = EnzymePairDerivative<Energy>::valueJacobianAndHessian(
       { negative_coords.data(), Energy::size_geom1_coords },
