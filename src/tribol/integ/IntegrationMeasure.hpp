@@ -186,10 +186,13 @@ class AxisymmetricIntegrationMeasure {
     return static_cast<int>( a ) >= static_cast<int>( b ) ? a : b;
   }
 
-  /** @brief Read radius using fixed component offsets suitable for coordinate differentiation.
+  /** @brief Return the radial coordinate of a 2D point or geometry coefficient.
    * @tparam Point Two-component spatial point or vector.
    * @param point Current point or geometry coefficient in the meridional plane.
-   * @return Component 0 or 1 selected by the configured radial direction. */
+   * @return `point[0]` for `RadialComponent::X` or `point[1]` for `RadialComponent::Y`.
+   * @note Uses constant indices (`0` and `1`) instead of `point[static_cast<int>(radial_component_)]` so compilers can
+   * keep the 2D point in registers rather than spilling it to stack memory, which also keeps Enzyme differentiation
+   * simple. */
   template <typename Point>
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE RealT radius( const Point& point ) const
   {
