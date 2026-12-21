@@ -178,7 +178,8 @@ static_assert( !PairFunctionType<EmptyFirstGeometryPairFunction> );
 static_assert( !PairFunctionType<EmptySecondGeometryPairFunction> );
 
 using ProjectedEdgeRuleGenerator =
-    PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<1>>;
+    PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<1>,
+                                CartesianIntegrationMeasure>;
 using PenaltyEnergy = PenaltyEnergyDensity<OpposingNormalGap>;
 
 static_assert( PairEnergyFunction<PenaltyEnergy, ProjectedEdgeRuleGenerator> );
@@ -255,7 +256,8 @@ template <int NumPoints>
 void checkParallelIntegrals( ExecutionMode mode, int allocator )
 {
   using RuleGenerator =
-      PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>>;
+      PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>,
+                                  CartesianIntegrationMeasure>;
   using Energy = PairEnergyIntegral<RuleGenerator, PenaltyEnergyDensity<OpposingNormalGap>>;
   using Nodal = PairNodalGapIntegral<RuleGenerator, OpposingNormalGap, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
   ArrayT<ParallelIntegralResult> integral_results( 1, 1, allocator );
@@ -292,7 +294,8 @@ TEST_P( EnergyMortarPairEvaluationTest, integrates_constant_gap )
 // Weighted gap and tributary area must use the same revolved measure, leaving normalized gap in units of length.
 TEST_P( EnergyMortarPairEvaluationTest, integrates_axisymmetric_energy_and_normalized_nodal_gap )
 {
-  using Generator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>>;
+  using Generator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>,
+                                                AxisymmetricIntegrationMeasure>;
   using Nodal = PairNodalGapIntegral<Generator, OpposingNormalGap, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
   using Energy = PairEnergyIntegral<Generator, PenaltyEnergyDensity<OpposingNormalGap>>;
   ArrayT<MdArray<RealT, 3>> results( 1, 1, allocatorId() );
@@ -300,7 +303,7 @@ TEST_P( EnergyMortarPairEvaluationTest, integrates_axisymmetric_energy_and_norma
   forAllExec( GetParam(), 1, [=] TRIBOL_HOST_DEVICE( IndexT ) {
     const MdArray<RealT, 2, 2> coords1{ MdArray<RealT, 2>{ 1.0, 0.0 }, MdArray<RealT, 2>{ 3.0, 0.0 } };
     const MdArray<RealT, 2, 2> coords2{ MdArray<RealT, 2>{ 3.1, 0.1 }, MdArray<RealT, 2>{ 0.9, 0.1 } };
-    const Generator generator{ SmoothedProjectedEdgeMapping{ 0.0, AxisymmetricIntegrationMeasure{ true, 0, 1.0 } } };
+    const Generator generator{ SmoothedProjectedEdgeMapping{ 0.0 }, AxisymmetricIntegrationMeasure{ 0, 1.0 } };
     const auto nodal = Nodal{ generator, OpposingNormalGap{} }.evaluate( coords1.view(), coords2.view() );
     const auto energy = Energy{ generator, { 4.0 } }.evaluate( coords1.view(), coords2.view() );
     result_view[0][0] = energy.values()[0];
@@ -318,7 +321,8 @@ TEST_P( EnergyMortarPairEvaluationTest, integrates_axisymmetric_energy_and_norma
 // A residual gap changes the gap value and contact activation without changing the integration surface.
 TEST( EnergyMortarPairValues, residual_gap_shifts_nodal_integrals_and_activates_energy )
 {
-  using RuleGenerator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<3>>;
+  using RuleGenerator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<3>,
+                                                    CartesianIntegrationMeasure>;
   using Gap = OffsetGap<OpposingNormalGap>;
   using Nodal = PairNodalGapIntegral<RuleGenerator, Gap, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
   using Energy = PairEnergyIntegral<RuleGenerator, PenaltyEnergyDensity<Gap>>;
@@ -361,7 +365,8 @@ TEST( EnergyMortarPairValues, residual_gap_shifts_nodal_integrals_and_activates_
 // A short nonzero edge has a small area, but its normalized gap still equals its physical normal separation.
 TEST( EnergyMortarPairValues, preserves_normal_gap_for_very_short_valid_edge )
 {
-  using RuleGenerator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<3>>;
+  using RuleGenerator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<3>,
+                                                    CartesianIntegrationMeasure>;
   using Nodal = PairNodalGapIntegral<RuleGenerator, OpposingNormalGap, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
   constexpr RealT edge_length = 1.0e-13;
   constexpr RealT separation = 0.25;
@@ -546,7 +551,8 @@ template <int NumPoints>
 void checkRuleGeneratorFiniteDifferences()
 {
   using RuleGenerator =
-      PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>>;
+      PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>,
+                                  CartesianIntegrationMeasure>;
   using Gap = OffsetGap<OpposingNormalGap>;
   constexpr RealT smoothing_fraction = 0.2;
   const RuleGenerator rule_generator{ SmoothedProjectedEdgeMapping{ smoothing_fraction } };
@@ -571,10 +577,11 @@ TEST( EnergyMortarPairFiniteDifference, smoothing_branch_with_production_quadrat
 
 TEST( EnergyMortarPairFiniteDifference, differentiates_axisymmetric_energy_and_nodal_integrals )
 {
-  using Generator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>>;
+  using Generator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>,
+                                                AxisymmetricIntegrationMeasure>;
   using Energy = PairEnergyIntegral<Generator, PenaltyEnergyDensity<OpposingNormalGap>>;
   using Nodal = PairNodalGapIntegral<Generator, OpposingNormalGap, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
-  const Generator generator{ SmoothedProjectedEdgeMapping{ 0.0, AxisymmetricIntegrationMeasure{ true, 0, 1.0 } } };
+  const Generator generator{ SmoothedProjectedEdgeMapping{ 0.0 }, AxisymmetricIntegrationMeasure{ 0, 1.0 } };
   const MdArray<RealT, Energy::size_coords> coordinates{ 1.0, 0.0, 3.0, 0.0, 3.1, 0.1, 0.9, 0.1 };
   const Energy energy{ generator, { 4.0 } };
   const Nodal nodal{ generator, OpposingNormalGap{} };
@@ -637,18 +644,21 @@ concept CanEvaluateScalarPairs =
 // Scalar pair evaluation accepts energy outputs and rejects vector nodal integrals at its interface.
 static_assert(
     CanEvaluateScalarPairs<
-        PairEnergyIntegral<PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<1>>,
+        PairEnergyIntegral<PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<1>,
+                                                       CartesianIntegrationMeasure>,
                            PenaltyEnergyDensity<OpposingNormalGap>>> );
 static_assert(
     !CanEvaluateScalarPairs<
-        PairNodalGapIntegral<PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<1>>,
+        PairNodalGapIntegral<PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<1>,
+                                                         CartesianIntegrationMeasure>,
                              OpposingNormalGap, BasisFunction<EDGE, LINEAR_LAGRANGE>>> );
 
 // Both evaluations must return values and quadrature status for active, open, zero-gap, and invalid pairs. A rigid
 // vertical edge translation has analytic derivatives; zero gap retains activation and the compressive Hessian.
 TEST_P( EnergyMortarPairEvaluationTest, energy_evaluation_returns_values_jacobians_and_hessians )
 {
-  using RuleGenerator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>>;
+  using RuleGenerator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>,
+                                                    CartesianIntegrationMeasure>;
   using Function = PairEnergyIntegral<RuleGenerator, PenaltyEnergyDensity<OpposingNormalGap>>;
   const Function function{ RuleGenerator{ SmoothedProjectedEdgeMapping{ 0.0 } }, { 4.0 } };
   // Mesh1 contains one horizontal edge at y=0. Mesh2 contains four longer, oppositely directed candidates: a
@@ -961,7 +971,8 @@ struct VectorPolynomialPairFunction : ScalarPolynomialPairFunction {
 // Open nodal contact still needs signed gaps, areas, and their derivatives before enforcement is applied.
 TEST_P( EnergyMortarPairEvaluationTest, open_nodal_integrals_keep_values_and_jacobians )
 {
-  using RuleGenerator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>>;
+  using RuleGenerator = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>,
+                                                    CartesianIntegrationMeasure>;
   using Function = PairNodalGapIntegral<RuleGenerator, OpposingNormalGap, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
   using PairNodalGap = Function::PairNodalGap;
   using DerivativeResult = PairValueJacobian<PairNodalGap, Function::size_coords>;

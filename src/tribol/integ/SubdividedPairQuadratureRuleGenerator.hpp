@@ -108,6 +108,8 @@ template <typename ElementGeometry, PairRuleGenerator SubelementPairRuleGenerato
             requires { typename std::integral_constant<int, SubelementPairRuleGenerator::max_num_points>; } )
 class SubdividedPairQuadratureRuleGenerator {
  public:
+  using IntegrationMeasure =
+      typename SubelementPairRuleGenerator::IntegrationMeasure;    ///< Coordinate-system integration measure.
   using Geometry1 = ElementGeometry;                               ///< First surface-element geometry.
   using Geometry2 = ElementGeometry;                               ///< Second surface-element geometry.
   static constexpr int max_num_subdivisions = MaxNumSubdivisions;  ///< Fixed upper bound on uniform subelements.
@@ -136,6 +138,12 @@ class SubdividedPairQuadratureRuleGenerator {
   {
   }
 
+  /** @brief Return the integration measure shared with the subelement pair generator. */
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE const IntegrationMeasure& integrationMeasure() const
+  {
+    return subelement_pair_generator_.integrationMeasure();
+  }
+
   /**
    * @brief Generate all subelement-pair rules and express their coordinates in both surface elements.
    * @param geometry1 First current surface-element geometry.
@@ -151,12 +159,17 @@ class SubdividedPairQuadratureRuleGenerator {
       return output;
     }
 
+    QuadratureWarning warning = QuadratureWarning::None;
     // Validate the entire curved element, since valid subelement vertices can miss an interior negative radius.
-    if constexpr ( requires { subelement_pair_generator_.validGeometry( geometry1 ); } ) {
-      if ( !subelement_pair_generator_.validGeometry( geometry1 ) ||
-           !subelement_pair_generator_.validGeometry( geometry2 ) ) {
+    if constexpr ( IntegrationMeasure::depends_on_position ) {
+      const auto geom1_check = subelement_pair_generator_.integrationMeasure().checkGeometry( geometry1 );
+      const auto geom2_check = subelement_pair_generator_.integrationMeasure().checkGeometry( geometry2 );
+      if ( !geom1_check.valid || !geom2_check.valid ) {
         output.metadata = { QuadratureStatus::InvalidGeometry, 0 };
         return output;
+      }
+      if ( geom1_check.warning != QuadratureWarning::None || geom2_check.warning != QuadratureWarning::None ) {
+        warning = QuadratureWarning::NegativeRadius;
       }
     }
     IndexT output_point = 0;
@@ -176,6 +189,9 @@ class SubdividedPairQuadratureRuleGenerator {
         if ( subelement_rule.metadata.status != QuadratureStatus::Success ) {
           output.metadata = { subelement_rule.metadata.status, subelement_rule.metadata.num_required_points };
           return output;
+        }
+        if ( subelement_rule.metadata.warning != QuadratureWarning::None ) {
+          warning = QuadratureWarning::NegativeRadius;
         }
         if ( output_point + subelement_rule.metadata.num_required_points > max_num_points ) {
           output.metadata = { QuadratureStatus::InsufficientCapacity,
@@ -206,7 +222,7 @@ class SubdividedPairQuadratureRuleGenerator {
         }
       }
     }
-    output.metadata.num_required_points = output_point;
+    output.metadata = { QuadratureStatus::Success, output_point, warning };
     return output;
   }
 

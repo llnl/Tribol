@@ -15,4 +15,11 @@ void reportQuadratureFailure( QuadratureStatus status )
   }
   SLIC_ERROR( "Cannot generate a quadrature rule for invalid pair geometry." );
 }
+
+void reportQuadratureWarning( QuadratureWarning warning )
+{
+  if ( warning == QuadratureWarning::NegativeRadius ) {
+    SLIC_WARNING( "Axisymmetric integration encountered a negative radius." );
+  }
+}
 }  // namespace tribol

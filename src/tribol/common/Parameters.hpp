@@ -6,9 +6,12 @@
 #ifndef SRC_TRIBOL_COMMON_PARAMETERS_HPP_
 #define SRC_TRIBOL_COMMON_PARAMETERS_HPP_
 
+// Standard includes
+#include <cmath>
+#include <numbers>
+
 // Shared includes
 #include "tribol/common/BasicTypes.hpp"
-#include "tribol/integ/AxisymmetricIntegrationMeasure.hpp"
 
 namespace tribol {
 
@@ -517,6 +520,30 @@ struct TimestepCriteria {
   }
 };
 
+/**
+ * @brief Selects optional surface-of-revolution integration in a two-dimensional meridional plane.
+ */
+struct AxisymmetricIntegrationOptions {
+  static constexpr RealT full_revolution = 2.0 * std::numbers::pi_v<RealT>;  ///< Angular extent of a full revolution.
+  bool enabled = false;      ///< Whether to replace Cartesian line measure with revolved surface measure.
+  int radial_component = 0;  ///< Radius component of the two-dimensional current spatial coordinates (0 or 1).
+  RealT angular_measure = full_revolution;  ///< Positive finite angular extent, in radians.
+
+  /** @brief Check whether radial_component and angular_measure are valid when enabled. */
+  TRIBOL_HOST_DEVICE bool isValid() const
+  {
+    return !enabled || ( ( radial_component == 0 || radial_component == 1 ) && std::isfinite( angular_measure ) &&
+                         angular_measure > 0.0 );
+  }
+
+  /** @brief Compare all axisymmetric integration options. @param other Options to compare with this one. */
+  TRIBOL_HOST_DEVICE bool operator==( const AxisymmetricIntegrationOptions& other ) const
+  {
+    return enabled == other.enabled && radial_component == other.radial_component &&
+           angular_measure == other.angular_measure;
+  }
+};
+
 /*!
  * \brief Coupling scheme parameters struct
  */
@@ -559,7 +586,7 @@ struct Parameters {
   ///! Requested polynomial degree to integrate exactly.
   ///! The default (5) corresponds to a three-point Gauss-Legendre rule in 1D.
   int quadrature_order = 5;
-  AxisymmetricIntegrationMeasure axisymmetric_integration{};  ///< Optional meridional surface-of-revolution measure.
+  AxisymmetricIntegrationOptions axisymmetric_integration{};  ///< Optional meridional surface-of-revolution measure.
   bool use_quadrature_subdivision =
       false;  ///< Use pair-local quadrature subdivision instead of LOR on quadratic edges.
   int num_quadrature_subdivisions = default_num_quadrature_subdivisions;  ///< Uniform subelements per quadratic edge.

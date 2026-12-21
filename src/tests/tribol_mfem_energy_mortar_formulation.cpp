@@ -55,7 +55,8 @@ bool usesEnergyMortarRule( const tribol::ContactFormulation* formulation, tribol
 {
   using namespace tribol;
   using RuleGenerator =
-      PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>>;
+      PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>,
+                                  CartesianIntegrationMeasure>;
   if ( location == EnforcementLocation::Nodal ) {
     using Expected = NodalEnergyMortar<ExecutionMode::Sequential, RuleGenerator, OffsetGap<OpposingNormalGap>,
                                        NodalPenaltyEnforcement>;
@@ -149,20 +150,21 @@ TEST_P( MfemEnergyMortarFormulationTest, axisymmetric_measure_rebuilds_with_cons
   tribol::RealT dt = 1.0;
   ASSERT_EQ( tribol::update( 0, 0.0, dt ), 0 );
   ASSERT_TRUE( scheme.getContactFormulationResult().energy.has_value() );
-  tribol::setAxisymmetricIntegration( coupling_scheme_id, true, 0, 1.0 );
+  tribol::setAxisymmetricIntegration( coupling_scheme_id,
+                                      { .enabled = true, .radial_component = 0, .angular_measure = 1.0 } );
   EXPECT_FALSE( scheme.hasContactFormulation() );
   ASSERT_EQ( tribol::update( 1, 0.0, dt ), 0 );
   const auto per_radian = tribol::getMfemContactResidual( coupling_scheme_id );
   const auto per_radian_energy = *scheme.getContactFormulationResult().energy;
   EXPECT_GT( per_radian_energy, 0.0 );
-  tribol::setAxisymmetricIntegration( coupling_scheme_id, true, 0 );
+  tribol::setAxisymmetricIntegration( coupling_scheme_id, { .enabled = true, .radial_component = 0 } );
   ASSERT_EQ( tribol::update( 2, 0.0, dt ), 0 );
   EXPECT_NEAR( *scheme.getContactFormulationResult().energy,
-               tribol::AxisymmetricIntegrationMeasure::full_revolution * per_radian_energy, 1.0e-10 );
+               tribol::AxisymmetricIntegrationOptions::full_revolution * per_radian_energy, 1.0e-10 );
   auto difference = tribol::getMfemContactResidual( coupling_scheme_id );
-  difference.Add( -tribol::AxisymmetricIntegrationMeasure::full_revolution, per_radian );
+  difference.Add( -tribol::AxisymmetricIntegrationOptions::full_revolution, per_radian );
   EXPECT_LT( std::sqrt( mfem::InnerProduct( parent_mesh_->GetComm(), difference, difference ) ), 1.0e-9 );
-  tribol::setAxisymmetricIntegration( coupling_scheme_id, false );
+  tribol::setAxisymmetricIntegration( coupling_scheme_id, { .enabled = false } );
   ASSERT_EQ( tribol::update( 3, 0.0, dt ), 0 );
   EXPECT_FALSE( scheme.getParameters().axisymmetric_integration.enabled );
 }
@@ -470,7 +472,7 @@ TEST_P( MfemEnergyMortarFormulationTest, accepts_series_penalty_stiffness )
     SCOPED_TRACE( static_cast<int>( execution_mode ) );
     auto average_penalty_formulation = dispatchExecutionMode( execution_mode, [&]<ExecutionMode Exec>() {
       return createWithQuadratureRuleGenerator(
-          quadratureOrder(), SmoothedProjectedEdgeMapping{},
+          quadratureOrder(), SmoothedProjectedEdgeMapping{}, CartesianIntegrationMeasure{},
           [&]( auto rule_generator ) -> std::unique_ptr<ContactFormulation> {
             auto coarse_search =
                 createCoarseSearch( coupling_scheme.spatialDim(), coupling_scheme.getBinningMethod(), execution_mode,
@@ -903,8 +905,8 @@ TEST_P( MfemEnergyMortarFormulationTest, nodal_activation_preserves_only_compres
   auto& coupling_scheme = CouplingSchemeManager::getInstance().at( coupling_scheme_id );
   const auto penalty_gap_result = coupling_scheme.getContactFormulation()->computeNodalGaps(
       coupling_scheme.getMesh1().getView(), coupling_scheme.getMesh2().getView() );
-  const auto signed_gap_result =
-      createWithQuadratureRuleGenerator( quadratureOrder(), SmoothedProjectedEdgeMapping{}, [&]( auto rule_generator ) {
+  const auto signed_gap_result = createWithQuadratureRuleGenerator(
+      quadratureOrder(), SmoothedProjectedEdgeMapping{}, CartesianIntegrationMeasure{}, [&]( auto rule_generator ) {
         auto coarse_search = createCoarseSearch( coupling_scheme.spatialDim(), coupling_scheme.getBinningMethod(),
                                                  coupling_scheme.getExecutionMode(),
                                                  coupling_scheme.getEffectiveBinningProximityScale(), 0.0 );
@@ -975,7 +977,8 @@ TEST_P( MfemEnergyMortarFormulationTest, assembled_residual_and_jacobian_match_d
         base_coordinates[coordinate_space_->DofToVDof( node, 0 )] += 1.0;
       }
     }
-    tribol::setAxisymmetricIntegration( coupling_scheme_id, axisymmetric, 0, 1.0 );
+    tribol::setAxisymmetricIntegration( coupling_scheme_id,
+                                        { .enabled = axisymmetric, .radial_component = 0, .angular_measure = 1.0 } );
     ASSERT_TRUE( coupling_scheme.init() );
 
     auto evaluate_at = [&]( tribol::RealT displacement_scale ) {

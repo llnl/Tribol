@@ -36,7 +36,8 @@ using namespace tribol;
 constexpr RealT tolerance = 1.0e-12;  ///< Absolute tolerance for coordinates, weights, and polynomial integrals.
 
 using ProjectedEdgePairGenerator =
-    PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>>;
+    PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>,
+                                CartesianIntegrationMeasure>;
 
 /** @brief Hide paired generation while retaining the associated geometry and rule types. */
 struct PairGeneratorWithoutPairGeneration : ProjectedEdgePairGenerator {
@@ -46,7 +47,8 @@ struct PairGeneratorWithoutPairGeneration : ProjectedEdgePairGenerator {
 static_assert( PairRuleGenerator<ProjectedEdgePairGenerator> );
 static_assert( !PairRuleGenerator<PairGeneratorWithoutPairGeneration> );
 
-using LinearCommonPlaneRule = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<1>>;
+using LinearCommonPlaneRule =
+    PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<1>, CartesianIntegrationMeasure>;
 using QuadraticCommonPlaneRule = SubdividedPairQuadratureRuleGenerator<QuadraticEdgeGeometry, LinearCommonPlaneRule,
                                                                        max_num_quadrature_subdivisions>;
 static_assert( PairRuleGenerator<QuadraticCommonPlaneRule> );
@@ -64,14 +66,19 @@ static_assert( QuadraticCommonPlaneRule::max_num_points ==
  * sentinel weights, and verifying degenerate subelements are skipped without calling the inner generator.
  */
 struct FixedSubelementPairRuleGenerator {
-  using Geometry1 = LinearEdgeGeometry;                   ///< First subelement chord geometry.
-  using Geometry2 = LinearEdgeGeometry;                   ///< Second subelement chord geometry.
-  static constexpr int max_num_points = 1;                ///< One point emitted for each subelement pair.
-  static constexpr int polynomial_order = 0;              ///< Fixed rule has no polynomial exactness claim.
-  using Rule = PairQuadratureRule<1, 1, max_num_points>;  ///< Local subelement-pair rule.
+  using IntegrationMeasure = CartesianIntegrationMeasure;  ///< Euclidean subelement measure.
+  using Geometry1 = LinearEdgeGeometry;                    ///< First subelement chord geometry.
+  using Geometry2 = LinearEdgeGeometry;                    ///< Second subelement chord geometry.
+  static constexpr int max_num_points = 1;                 ///< One point emitted for each subelement pair.
+  static constexpr int polynomial_order = 0;               ///< Fixed rule has no polynomial exactness claim.
+  using Rule = PairQuadratureRule<1, 1, max_num_points>;   ///< Local subelement-pair rule.
 
   QuadratureStatus status = QuadratureStatus::Success;  ///< Configured result for failure-forwarding tests.
   IndexT required_points = max_num_points;              ///< Point count reported with the configured status.
+  CartesianIntegrationMeasure measure_{};               ///< Owned Cartesian measure.
+
+  /** @brief Return the owned Cartesian measure. */
+  TRIBOL_HOST_DEVICE const CartesianIntegrationMeasure& integrationMeasure() const { return measure_; }
 
   /**
    * @brief Generate one asymmetric subelement coordinate and a recognizable physical weight.
@@ -277,7 +284,8 @@ TEST( SubdividedPairQuadrature, skips_degenerate_subelements_and_keeps_remaining
 // separation is not along that normal.
 TEST( SubdividedPairQuadrature, projects_paired_points_onto_curved_edges_along_common_normal )
 {
-  using LinearRule = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<3>>;
+  using LinearRule =
+      PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<3>, CartesianIntegrationMeasure>;
   using AffineRule = SubdividedPairQuadratureRuleGenerator<QuadraticEdgeGeometry, LinearRule,
                                                            max_num_quadrature_subdivisions, AffineSubelementMapping>;
   using ProjectedRule =
@@ -419,7 +427,8 @@ class EdgeQuadratureTest : public tribol::detail::ExecutionTest {
       forAllExec( GetParam(), 1, [=] TRIBOL_HOST_DEVICE( IndexT ) {
         const MdArray<RealT, 2, 2> edge1{ MdArray<RealT, 2>{ 0.0, 0.0 }, MdArray<RealT, 2>{ 4.0, 0.0 } };
         const MdArray<RealT, 2, 2> edge2{ MdArray<RealT, 2>{ edge2_right, 0.2 }, MdArray<RealT, 2>{ edge2_left, 0.2 } };
-        const PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>>
+        const PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>,
+                                          CartesianIntegrationMeasure>
             generator{ SmoothedProjectedEdgeMapping{ smoothing } };
         const auto rule = generator.generate( LinearEdgeGeometry( edge1.view() ), LinearEdgeGeometry( edge2.view() ) );
         results_view[0] = rule.metadata;
@@ -496,7 +505,8 @@ class EdgeQuadratureTest : public tribol::detail::ExecutionTest {
             coords2( 1, 0 ) = invalid;
           }
           const LinearEdgeGeometry geometry1( coords1.view() ), geometry2( coords2.view() );
-          const PairQuadratureRuleGenerator<Mapping, EdgeQuadratureRuleGenerator<1>> generator{};
+          const PairQuadratureRuleGenerator<Mapping, EdgeQuadratureRuleGenerator<1>, CartesianIntegrationMeasure>
+              generator{};
           status[0] = generator.generate( geometry1, geometry2 ).metadata;
           const auto reference = EdgeQuadratureRuleGenerator<1>{}.generate();
           const auto mapped = Mapping{}.template mapToElements<1>( geometry1, geometry2, reference.getView() );
@@ -529,13 +539,14 @@ TEST_P( EdgeQuadratureTest, axisymmetric_weights_use_the_physical_integration_su
     const MdArray<RealT, 2, 2> coords1{ MdArray<RealT, 2>{ 0.0, 2.0 }, MdArray<RealT, 2>{ 2.0, 2.0 } };
     const MdArray<RealT, 2, 2> coords2{ MdArray<RealT, 2>{ 2.0, 2.2 }, MdArray<RealT, 2>{ 0.0, 2.2 } };
     const LinearEdgeGeometry edge1( coords1.view() ), edge2( coords2.view() );
-    const AxisymmetricIntegrationMeasure measure{ true, 1, 1.0 };
-    const auto common = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>{
-        CommonPlaneEdgeMapping{
-            measure } }.generate( edge1, edge2 );
-    const auto mortar = PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>>{
-        SmoothedProjectedEdgeMapping{
-            0.0, measure } }.generate( edge1, edge2 );
+    const AxisymmetricIntegrationMeasure measure{ 1, 1.0 };
+    const auto common = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>,
+                                                    AxisymmetricIntegrationMeasure>{ CommonPlaneEdgeMapping{}, measure }
+                            .generate( edge1, edge2 );
+    const auto mortar =
+        PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>,
+                                    AxisymmetricIntegrationMeasure>{ SmoothedProjectedEdgeMapping{ 0.0 }, measure }
+            .generate( edge1, edge2 );
     for ( IndexT point = 0; point < 2; ++point ) {
       result_view[0][0] += common.weights[point];
       result_view[0][1] += mortar.weights[point];
@@ -546,42 +557,50 @@ TEST_P( EdgeQuadratureTest, axisymmetric_weights_use_the_physical_integration_su
   EXPECT_NEAR( host_results[0][1], 4.0, tolerance );
 }
 
-// Reject the full curved geometry even when every FE node and every sampled subelement vertex has positive radius.
-TEST( AxisymmetricQuadrature, rejects_negative_radius_between_quadratic_nodes )
+// Warn on the full curved geometry even when every FE node and every sampled subelement vertex has positive radius.
+TEST( AxisymmetricQuadrature, warns_on_negative_radius_between_quadratic_nodes )
 {
-  const AxisymmetricIntegrationMeasure measure{ true, 0, 1.0 };
+  const AxisymmetricIntegrationMeasure measure{ 0, 1.0 };
   // r(xi) = (xi - 0.3)^2 - 0.01 has positive radii at xi=-1,0,1 and an interior minimum of -0.01.
   const MdArray<RealT, 3, 2> coords1{ MdArray<RealT, 2>{ 1.68, -1.0 }, MdArray<RealT, 2>{ 0.48, 1.0 },
                                       MdArray<RealT, 2>{ 0.08, 0.0 } };
   const MdArray<RealT, 3, 2> coords2{ MdArray<RealT, 2>{ 2.0, 1.0 }, MdArray<RealT, 2>{ 2.0, -1.0 },
                                       MdArray<RealT, 2>{ 2.0, 0.0 } };
-  using LinearGenerator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>;
+  using LinearGenerator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>,
+                                                      AxisymmetricIntegrationMeasure>;
   using Generator =
       SubdividedPairQuadratureRuleGenerator<QuadraticEdgeGeometry, LinearGenerator, max_num_quadrature_subdivisions>;
-  const auto rule = Generator{ 1, LinearGenerator{ CommonPlaneEdgeMapping{ measure } } }.generate(
+  const auto rule = Generator{ 1, LinearGenerator{ CommonPlaneEdgeMapping{}, measure } }.generate(
       QuadraticEdgeGeometry( coords1.view() ), QuadraticEdgeGeometry( coords2.view() ) );
-  EXPECT_EQ( rule.metadata.status, QuadratureStatus::InvalidGeometry );
-  EXPECT_EQ( rule.metadata.num_required_points, 0 );
+  EXPECT_EQ( rule.metadata.status, QuadratureStatus::Success );
+  EXPECT_EQ( rule.metadata.warning, QuadratureWarning::NegativeRadius );
+  EXPECT_GT( rule.metadata.num_required_points, 0 );
 }
 
-TEST( AxisymmetricQuadrature, rejects_negative_radii_and_allows_zero_measure_on_the_axis )
+TEST( AxisymmetricQuadrature, warns_on_negative_radii_and_allows_zero_measure_on_the_axis )
 {
-  using Generator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>>;
+  using Generator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>,
+                                                AxisymmetricIntegrationMeasure>;
   const MdArray<RealT, 2, 2> coords1{ MdArray<RealT, 2>{ 0.0, 0.0 }, MdArray<RealT, 2>{ 2.0, 0.0 } };
   const MdArray<RealT, 2, 2> coords2{ MdArray<RealT, 2>{ 2.0, 0.0 }, MdArray<RealT, 2>{ 0.0, 0.0 } };
-  const auto zero = Generator{ CommonPlaneEdgeMapping{ AxisymmetricIntegrationMeasure{ true, 1, 1.0 } } }.generate(
+  const auto zero = Generator{ CommonPlaneEdgeMapping{}, AxisymmetricIntegrationMeasure{ 1, 1.0 } }.generate(
       LinearEdgeGeometry( coords1.view() ), LinearEdgeGeometry( coords2.view() ) );
   ASSERT_EQ( zero.metadata.status, QuadratureStatus::Success );
+  EXPECT_EQ( zero.metadata.warning, QuadratureWarning::None );
   ASSERT_EQ( zero.metadata.num_required_points, 2 );
   EXPECT_EQ( zero.weights[0] + zero.weights[1], 0.0 );
   auto negative_coords = coords1;
   negative_coords( 0, 1 ) = -0.01;
-  const auto negative = Generator{ CommonPlaneEdgeMapping{ AxisymmetricIntegrationMeasure{ true, 1, 1.0 } } }.generate(
+  const auto negative = Generator{ CommonPlaneEdgeMapping{}, AxisymmetricIntegrationMeasure{ 1, 1.0 } }.generate(
       LinearEdgeGeometry( negative_coords.view() ), LinearEdgeGeometry( coords2.view() ) );
-  EXPECT_EQ( negative.metadata.status, QuadratureStatus::InvalidGeometry );
-  EXPECT_EQ( negative.metadata.num_required_points, 0 );
+  EXPECT_EQ( negative.metadata.status, QuadratureStatus::Success );
+  EXPECT_EQ( negative.metadata.warning, QuadratureWarning::NegativeRadius );
+  EXPECT_EQ( negative.metadata.num_required_points, 2 );
+  Array1D<QuadratureMetadata> metadata( 1, 1 );
+  metadata[0] = negative.metadata;
+  EXPECT_NO_THROW( checkPairQuadratureMetadata<ExecutionMode::Sequential>( metadata ) );
   const auto invalid_component =
-      Generator{ CommonPlaneEdgeMapping{ AxisymmetricIntegrationMeasure{ true, 2, 1.0 } } }.generate(
+      Generator{ CommonPlaneEdgeMapping{}, AxisymmetricIntegrationMeasure{ 2, 1.0 } }.generate(
           LinearEdgeGeometry( coords1.view() ), LinearEdgeGeometry( coords2.view() ) );
   EXPECT_EQ( invalid_component.metadata.status, QuadratureStatus::InvalidGeometry );
 }
@@ -691,8 +710,9 @@ TEST_P( EdgeQuadratureTest, keeps_endpoint_fallback_for_parallel_projection_line
         mapping.makeIntegrationSurface( LinearEdgeGeometry( edge1.view() ), LinearEdgeGeometry( edge2.view() ) );
     output[0] = interval.bounds[0];
     output[1] = interval.bounds[1];
-    const PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<3>> rule_generator{
-        mapping };
+    const PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<3>,
+                                      CartesianIntegrationMeasure>
+        rule_generator{ mapping, CartesianIntegrationMeasure{} };
     status[0] =
         rule_generator.generate( LinearEdgeGeometry( edge1.view() ), LinearEdgeGeometry( edge2.view() ) ).metadata;
   } );
@@ -761,7 +781,8 @@ TEST_P( EdgeQuadratureTest, skips_same_facing_edges_before_checking_capacity )
       results_view[0] = SmoothedProjectedEdgeMapping{}
                             .mapToElements<small_capacity>( geometry1, geometry2, integration_surface_rule.getView() )
                             .metadata;
-      const PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<num_points>>
+      const PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<num_points>,
+                                        CartesianIntegrationMeasure>
           rule_generator{};
       results_view[1] = rule_generator.generate( geometry1, geometry2 ).metadata;
     } );
@@ -817,7 +838,8 @@ TEST_P( EdgeQuadratureTest, rejects_collapsed_edges )
   ArrayT<QuadratureMetadata> results( num_cases, num_cases, allocatorId() );
   const auto results_view = results.view();
   forAllExec( GetParam(), 1, [=] TRIBOL_HOST_DEVICE( IndexT ) {
-    const PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<num_points>>
+    const PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<num_points>,
+                                      CartesianIntegrationMeasure>
         generator{};
     // Start with parallel edges spanning x=[0,4], separated by 0.2, with opposing normals.
     const MdArray<RealT, 2, 2> edge1{ MdArray<RealT, 2>{ 0.0, 0.0 }, MdArray<RealT, 2>{ 4.0, 0.0 } },
@@ -903,7 +925,8 @@ TEST_P( EdgeQuadratureTest, applies_same_minimum_length_to_both_edges )
       const MdArray<RealT, 2, 2> coords1{ MdArray<RealT, 2>{ 0.0, 0.0 }, MdArray<RealT, 2>{ edge1_length, 0.0 } };
       const MdArray<RealT, 2, 2> coords2{ MdArray<RealT, 2>{ edge2_length, 0.2 }, MdArray<RealT, 2>{ 0.0, 0.2 } };
       // Disable endpoint smoothing to isolate the length check from smoothing effects on the overlap interval.
-      const PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<num_points>>
+      const PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<num_points>,
+                                        CartesianIntegrationMeasure>
           rule_generator{ SmoothedProjectedEdgeMapping{ 0.0 } };
       // This path chooses the overlap interval and generates its quadrature points.
       results_view[0] =
@@ -1253,9 +1276,11 @@ struct ZeroPointRuleGenerator : EdgeQuadratureRuleGenerator<1> {
  * @brief Check whether PairQuadratureRuleGenerator accepts the supplied template arguments.
  * @tparam Mapping Candidate element-pair mapping.
  * @tparam Generator Candidate integration-surface rule generator.
+ * @tparam Measure Candidate integration measure.
  */
-template <typename Mapping, typename Generator>
-concept CanFormPairQuadratureRuleGenerator = requires { typename PairQuadratureRuleGenerator<Mapping, Generator>; };
+template <typename Mapping, typename Generator, typename Measure = CartesianIntegrationMeasure>
+concept CanFormPairQuadratureRuleGenerator =
+    requires { typename PairQuadratureRuleGenerator<Mapping, Generator, Measure>; };
 
 // Both the projected-edge mapping and the mapping using physical x coordinates satisfy the geometry requirements.
 static_assert( ElementPairMapping<SmoothedProjectedEdgeMapping> );
@@ -1268,6 +1293,14 @@ static_assert( CanFormPairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, 
 static_assert( CanFormPairQuadratureRuleGenerator<ParallelEdgeMapping, EdgeQuadratureRuleGenerator<3>> );
 static_assert(
     CanFormPairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, UndersizedEdgeQuadratureRuleGenerator> );
+// Axisymmetric measure requires a mapping that supplies physical integration-surface positions.
+static_assert( CanFormPairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>,
+                                                  AxisymmetricIntegrationMeasure> );
+static_assert( CanFormPairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, EdgeQuadratureRuleGenerator<2>,
+                                                  AxisymmetricIntegrationMeasure> );
+static_assert( !CanFormPairQuadratureRuleGenerator<ParallelEdgeMapping, EdgeQuadratureRuleGenerator<1>,
+                                                   AxisymmetricIntegrationMeasure> );
+static_assert( !CanFormPairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<1>, int> );
 // Reject a generator with the wrong surface input and a mapping with the wrong rule-view dimension.
 static_assert( !CanFormPairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, IncompatibleSurfaceRuleGenerator> );
 static_assert( !CanFormPairQuadratureRuleGenerator<IncompatibleRuleMapping, EdgeQuadratureRuleGenerator<1>> );
@@ -1289,7 +1322,8 @@ TEST_P( EdgeQuadratureTest, preserves_integration_surface_generator_failure_and_
     const MdArray<RealT, 2, 2> coords2{ MdArray<RealT, 2>{ 1.0, 0.2 }, MdArray<RealT, 2>{ 0.0, 0.2 } };
     // The test-only integration-surface generator has room for one point but always reports that it needs two; it
     // produces no points.
-    const PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, UndersizedEdgeQuadratureRuleGenerator>
+    const PairQuadratureRuleGenerator<SmoothedProjectedEdgeMapping, UndersizedEdgeQuadratureRuleGenerator,
+                                      CartesianIntegrationMeasure>
         rule_generator{};
     results_view[0] =
         rule_generator.generate( LinearEdgeGeometry( coords1.view() ), LinearEdgeGeometry( coords2.view() ) ).metadata;
@@ -1318,7 +1352,9 @@ TEST_P( EdgeQuadratureTest, composes_with_a_different_integration_mapping )
     const MdArray<RealT, 2, 2> edge1{ MdArray<RealT, 2>{ 0.0, 0.0 }, MdArray<RealT, 2>{ 4.0, 0.0 } };
     const MdArray<RealT, 2, 2> edge2{ MdArray<RealT, 2>{ 3.0, 0.2 }, MdArray<RealT, 2>{ 1.0, 0.2 } };
     // ParallelEdgeMapping supplies physical bounds [1,3]; the one-point Gauss rule places its point at x=2.
-    const PairQuadratureRuleGenerator<ParallelEdgeMapping, EdgeQuadratureRuleGenerator<num_points>> generator{};
+    const PairQuadratureRuleGenerator<ParallelEdgeMapping, EdgeQuadratureRuleGenerator<num_points>,
+                                      CartesianIntegrationMeasure>
+        generator{};
     const auto generated_quadrature =
         generator.generate( LinearEdgeGeometry( edge1.view() ), LinearEdgeGeometry( edge2.view() ) );
     results_view[0] = generated_quadrature.metadata;
@@ -1364,8 +1400,8 @@ TEST( QuadratureRuleGeneratorFactory, selects_generator_by_polynomial_order )
   for ( const auto& [requested_order, num_expected_points] : test_cases ) {
     SCOPED_TRACE( testing::Message() << "requested polynomial degree=" << requested_order );
     const int num_previous_creations = num_creations;
-    const auto num_selected_points =
-        createWithQuadratureRuleGenerator( requested_order, mapping, identify_selected_rule_generator );
+    const auto num_selected_points = createWithQuadratureRuleGenerator(
+        requested_order, mapping, CartesianIntegrationMeasure{}, identify_selected_rule_generator );
     // Compare the selected type's point count with the independently specified degree-to-point table above.
     EXPECT_EQ( num_selected_points, num_expected_points );
     // One valid request must invoke the creation callback exactly once.
@@ -1387,8 +1423,8 @@ TEST( QuadratureRuleGeneratorFactory, rejects_unsupported_orders_without_creatin
     SCOPED_TRACE( testing::Message() << "unsupported polynomial degree=" << requested_order );
     const int num_previous_creations = num_creations;
     // Invalid requests must report an argument error instead of silently selecting another degree.
-    EXPECT_SLIC_ERROR(
-        createWithQuadratureRuleGenerator( requested_order, mapping, identify_selected_rule_generator ) );
+    EXPECT_SLIC_ERROR( createWithQuadratureRuleGenerator( requested_order, mapping, CartesianIntegrationMeasure{},
+                                                          identify_selected_rule_generator ) );
     // Rejection must happen before any creation callback runs.
     EXPECT_EQ( num_creations, num_previous_creations );
   }

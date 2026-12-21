@@ -14,7 +14,6 @@
 #include <cmath>
 
 #include "tribol/geom/LinearEdgeGeometry.hpp"
-#include "tribol/integ/AxisymmetricIntegrationMeasure.hpp"
 #include "tribol/common/Enzyme.hpp"
 #include "tribol/common/MdArray.hpp"
 #include "tribol/integ/QuadratureCommon.hpp"
@@ -28,8 +27,6 @@ namespace tribol {
  * point's edge1 parametric coordinate and projects its physical position along edge2's normal onto edge2.
  * Parametric points may lie outside [-1, 1]. Weights use edge1's physical measure exactly once; edge2 adds no
  * Jacobian factor. Co-oriented normals contribute no points; perpendicular normals remain allowed.
- * Axisymmetric integration also scales each weight by angular extent and current radius on edge1, allowing zero
- * weights on the axis.
  * Only configuration is retained; current endpoint coordinates are supplied to each operation.
  */
 struct SmoothedProjectedEdgeMapping {
@@ -41,16 +38,27 @@ struct SmoothedProjectedEdgeMapping {
   using IntegrationSurface = EdgeQuadratureInterval;
   RealT smoothing_fraction{ 0.1 };  ///< Smoothing length as a fraction of the first edge's length.
 
-  AxisymmetricIntegrationMeasure integration_measure{};  ///< Optional radius and angular scaling of physical weights.
+  /** @brief Physical parameterization of the edge1 integration surface. */
+  struct IntegrationSurfaceGeometry {
+    Geometry1 edge1;  ///< Owned copy of the integration edge.
 
-  /** @brief Check an entire edge against the configured radial domain.
-   * @tparam Geometry Linear or quadratic meridional edge geometry.
-   * @param geometry Current edge geometry.
-   * @return Whether its radius is valid, or true when Cartesian integration is selected. */
-  template <typename Geometry>
-  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE bool validGeometry( const Geometry& geometry ) const
+    /** @brief Evaluate the physical point at an edge1 parametric coordinate.
+     * @param coord One parametric coordinate on edge1.
+     * @return Physical point on edge1. */
+    TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE Point position( MdSpan<const RealT, 1> coord ) const
+    {
+      return edge1.position( coord );
+    }
+  };
+
+  /** @brief Construct the edge1 parameterization used to evaluate physical integration-surface points.
+   * @param edge1 Current non-mortar integration edge.
+   * @param edge2 Current mortar projection edge, unused.
+   * @return Edge1 geometry for evaluating positions along the integration surface. */
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static IntegrationSurfaceGeometry makeIntegrationSurfaceGeometry(
+      const Geometry1& edge1, const Geometry2& TRIBOL_UNUSED_PARAM( edge2 ) )
   {
-    return integration_measure.validGeometry( geometry );
+    return { edge1 };
   }
 
   /**
@@ -65,9 +73,6 @@ struct SmoothedProjectedEdgeMapping {
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE IntegrationSurface makeIntegrationSurface( const Geometry1& edge1,
                                                                                      const Geometry2& edge2 ) const
   {
-    if ( !validGeometry( edge1 ) || !validGeometry( edge2 ) ) {
-      return { MdArray<RealT, 2>{ 0.0, 0.0 }, false };
-    }
     const auto interval = projectedBounds( edge1, edge2 );
     if ( !interval.valid ) return { interval.bounds, false };
     const RealT delta = smoothing_fraction;
@@ -81,14 +86,6 @@ struct SmoothedProjectedEdgeMapping {
                                                            : interval.bounds[1];
     const RealT smooth_lower = smoothBound( lower, delta );
     const RealT smooth_upper = smoothBound( upper, delta );
-    if ( integration_measure.enabled ) {
-      const MdArray<RealT, 1> lower_coords{ smooth_lower };
-      const MdArray<RealT, 1> upper_coords{ smooth_upper };
-      if ( !integration_measure.validRadius( integration_measure.radius( edge1.position( lower_coords.view() ) ) ) ||
-           !integration_measure.validRadius( integration_measure.radius( edge1.position( upper_coords.view() ) ) ) ) {
-        return { MdArray<RealT, 2>{ 0.0, 0.0 }, false };
-      }
-    }
     return { MdArray<RealT, 2>{ smooth_lower, smooth_upper }, true };
   }
 
@@ -111,7 +108,7 @@ struct SmoothedProjectedEdgeMapping {
       const Geometry1& edge1, const Geometry2& edge2, IntegrationSurfaceRuleView<1> integration_surface_rule ) const
   {
     PairQuadratureRule<1, 1, Capacity> output{};
-    if ( !validEdges( edge1, edge2 ) || !validGeometry( edge1 ) || !validGeometry( edge2 ) ) {
+    if ( !validEdges( edge1, edge2 ) ) {
       output.metadata = { QuadratureStatus::InvalidGeometry, 0 };
       return output;
     }
@@ -128,24 +125,13 @@ struct SmoothedProjectedEdgeMapping {
       output.metadata = { QuadratureStatus::Success, 0 };
       return output;
     }
-    if ( integration_measure.enabled ) {
-      // Validate all supplied integration points before initializing the paired rule.
-      for ( IndexT q = 0; q < count; ++q ) {
-        const auto point = edge1.position( { &integration_surface_rule.coords( q, 0 ), 1 } );
-        if ( !integration_measure.validRadius( integration_measure.radius( point ) ) ) {
-          output.metadata = { QuadratureStatus::InvalidGeometry, 0 };
-          return output;
-        }
-      }
-    }
     const RealT jacobian = edge1.jacobian();
     for ( IndexT q = 0; q < count; ++q ) {
       const RealT parametric_coord1 = integration_surface_rule.coords( q, 0 );
       const auto physical = edge1.position( { &integration_surface_rule.coords( q, 0 ), 1 } );
       output.geom1_parametric_coords( q, 0 ) = parametric_coord1;
       output.geom2_parametric_coords( q, 0 ) = edge2.parametricCoordinate( physical );
-      const RealT radius = integration_measure.enabled ? integration_measure.radius( physical ) : 0.0;
-      output.weights[q] = integration_surface_rule.weights[q] * jacobian * integration_measure.factor( radius );
+      output.weights[q] = integration_surface_rule.weights[q] * jacobian;
       for ( IndexT component = 0; component < LinearEdgeGeometry::spatial_dim; ++component ) {
         output.integration_surface_normals( q, component ) = 0.0;
       }

@@ -75,7 +75,8 @@ void registerMfemCouplingScheme( IndexT cs_id, int mesh_id_1, int mesh_id_2, con
  * False calculates residuals without Enzyme, Jacobian buffers, or matrix transfers. Ignored when enabled is false.
  * @note Reports a SLIC error, leaving the selection unchanged, if the method, geometry, penalty, or execution settings
  * are unsupported, or if Jacobian calculation was requested without Enzyme support.
- * @note Disable axisymmetric integration with setAxisymmetricIntegration() before selecting the legacy implementation.
+ * @note Legacy Common Plane does not support axisymmetric integration; disable axisymmetric integration with
+ * setAxisymmetricIntegration() before calling init() or update().
  *
  * Supports 2D MFEM frictionless penalty contact on linear coordinates, higher-order coordinates with LOR subdivision,
  * or quadratic coordinates with pair-local quadrature subdivision enabled via enableQuadratureSubdivision().

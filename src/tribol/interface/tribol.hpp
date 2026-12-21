@@ -167,24 +167,24 @@ void setEnforcementLocation( IndexT cs_id, EnforcementLocation location );
 void setQuadratureOrder( IndexT cs_id, int order );
 
 /**
- * @brief Enable a surface-of-revolution integration measure for contact in a meridional plane.
- * @param cs_id Registered MFEM coupling scheme ID.
- * @param enabled True for angular_measure * r * ds; false to restore Cartesian line integration.
- * @param radial_component Radius component in the current two-dimensional coordinates, either 0 or 1.
- * @param angular_measure Positive finite angular extent in radians; defaults to a full revolution. Use 1 for per-radian
- * residuals and mass. All coupled quantities must use the same angular normalization.
- * @note Supported for ContactFormulation-based COMMON_PLANE and both ENERGY_MORTAR enforcement locations. Common Plane
- * uses the radius on its common line; Energy Mortar uses the radius on geometry1, which supplies its integration
- * measure. Search, gaps, normals, penalty stiffnesses, and DOFs remain meridional. The axis is at zero in
+ * @brief Configure an optional surface-of-revolution integration measure for contact in a meridional plane.
+ * @param cs_id Registered coupling scheme ID.
+ * @param options Struct selecting whether axisymmetric integration is enabled, the radial coordinate component (0 or
+ * 1), and the positive finite angular extent in radians (defaults to a full 2*pi revolution; use 1 for per-radian
+ * residuals and mass). All coupled quantities must use the same angular normalization.
+ * @note Supported for MFEM ContactFormulation-based COMMON_PLANE and both ENERGY_MORTAR enforcement locations in 2D.
+ * Common Plane uses the radius on its common line; Energy Mortar uses the radius on geometry1, which supplies its
+ * integration measure. Search, gaps, normals, penalty stiffnesses, and DOFs remain meridional. The axis is at zero in
  * radial_component.
- * @note Radius is evaluated from current coordinates during pair integration, including differentiation. Negative
- * radii produce InvalidGeometry, while an edge on the axis has zero surface measure. A changed setting invalidates the
- * formulation and previous cached results; call update() to rebuild it. Use identical settings on every MPI rank.
- * @note Axisymmetric CFL voting is unsupported. Select criteria with contact_cfl=false before enabling timestep voting;
- * penetration criteria remain available. Unsupported settings report a SLIC error without changing the scheme.
+ * @note Radius is evaluated from current coordinates during pair integration, including differentiation. Finite
+ * negative radii emit a SLIC warning without clamping or reflection; nonfinite radii produce InvalidGeometry, and an
+ * edge on the axis has zero surface measure. A changed setting invalidates the formulation and previous cached results;
+ * call update() to rebuild it. Use identical settings on every MPI rank.
+ * @note Cross-setting compatibility (method, MFEM 2D geometry, and contact_cfl=false when timestep voting is enabled)
+ * is validated when initializing or updating the coupling scheme, so setters may be called in any order. Invalid
+ * radial_component or angular_measure values report a SLIC error immediately without changing the scheme.
  */
-void setAxisymmetricIntegration( IndexT cs_id, bool enabled, int radial_component = 0,
-                                 RealT angular_measure = AxisymmetricIntegrationMeasure::full_revolution );
+void setAxisymmetricIntegration( IndexT cs_id, AxisymmetricIntegrationOptions options );
 
 /**
  * @brief Enable or disable uniform surface-element quadrature subdivision and set the number of subdivisions.

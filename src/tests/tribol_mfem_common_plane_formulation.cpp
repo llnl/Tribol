@@ -51,7 +51,8 @@ constexpr int three_point_polynomial_order = EdgeQuadratureRuleGenerator<3>::pol
 template <int NumPoints>
 bool usesCommonPlaneRule( const ContactFormulation* formulation )
 {
-  using RuleGenerator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>>;
+  using RuleGenerator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<NumPoints>,
+                                                    CartesianIntegrationMeasure>;
   using Expected =
       CommonPlaneFormulation<ExecutionMode::Sequential, RuleGenerator, CommonPlaneGap, ResidualAndJacobian>;
   return dynamic_cast<const Expected*>( formulation ) != nullptr;
@@ -325,21 +326,21 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_registration_rebuilds_and_preserves_fo
   enableCommonPlaneFormulation( false );
   redecomposeAndUpdate();
   const auto cartesian_residual = getMfemContactResidual( coupling_scheme_id );
-  setAxisymmetricIntegration( coupling_scheme_id, true, 1, 1.0 );
+  setAxisymmetricIntegration( coupling_scheme_id, { .enabled = true, .radial_component = 1, .angular_measure = 1.0 } );
   EXPECT_FALSE( couplingScheme().hasContactFormulation() );
   redecomposeAndUpdate();
   auto difference = getMfemContactResidual( coupling_scheme_id );
   difference.Add( -0.995, cartesian_residual );
   EXPECT_LT( parallelL2Norm( difference ), 1.0e-11 );
 
-  setAxisymmetricIntegration( coupling_scheme_id, true, 1 );
+  setAxisymmetricIntegration( coupling_scheme_id, { .enabled = true, .radial_component = 1 } );
   redecomposeAndUpdate();
   difference = getMfemContactResidual( coupling_scheme_id );
-  difference.Add( -0.995 * AxisymmetricIntegrationMeasure::full_revolution, cartesian_residual );
+  difference.Add( -0.995 * AxisymmetricIntegrationOptions::full_revolution, cartesian_residual );
   EXPECT_LT( parallelL2Norm( difference ), 1.0e-11 );
 
   // Using x as radius sweeps out an annular axial contact surface from r=0 to r=1.
-  setAxisymmetricIntegration( coupling_scheme_id, true, 0, 1.0 );
+  setAxisymmetricIntegration( coupling_scheme_id, { .enabled = true, .radial_component = 0, .angular_measure = 1.0 } );
   redecomposeAndUpdate();
   mfem::ParGridFunction lower_indicator( coordinate_space_.get() );
   lower_indicator = 0.0;
@@ -370,7 +371,7 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_registration_rebuilds_and_preserves_fo
   difference -= annular_residual;
   EXPECT_LT( parallelL2Norm( difference ), 1.0e-11 );
 
-  setAxisymmetricIntegration( coupling_scheme_id, false );
+  setAxisymmetricIntegration( coupling_scheme_id, { .enabled = false } );
   redecomposeAndUpdate();
   difference = getMfemContactResidual( coupling_scheme_id );
   difference -= cartesian_residual;
@@ -417,10 +418,11 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_element_penalty_supports_lor_and_nativ
     for ( const bool native : { false, true } ) {
       SCOPED_TRACE( native );
       enableQuadratureSubdivision( coupling_scheme_id, native );
-      setAxisymmetricIntegration( coupling_scheme_id, false );
+      setAxisymmetricIntegration( coupling_scheme_id, { .enabled = false } );
       redecomposeAndUpdate();
       const auto cartesian = getMfemContactResidual( coupling_scheme_id );
-      setAxisymmetricIntegration( coupling_scheme_id, true, 1, 1.0 );
+      setAxisymmetricIntegration( coupling_scheme_id,
+                                  { .enabled = true, .radial_component = 1, .angular_measure = 1.0 } );
       setTimestepCriteria( coupling_scheme_id, { true, true, false } );
       enableTimestepVote( coupling_scheme_id, true );
       redecomposeAndUpdate();
@@ -434,38 +436,47 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_element_penalty_supports_lor_and_nativ
   }
 }
 
-TEST_P( MfemCommonPlaneTest, axisymmetric_configuration_rejects_unsupported_combinations_without_changing_results )
+TEST_P( MfemCommonPlaneTest, axisymmetric_configuration_allows_any_setter_order_and_validates_on_init )
 {
-  EXPECT_SLIC_ERROR( setAxisymmetricIntegration( coupling_scheme_id, true ) );
-  EXPECT_FALSE( couplingScheme().getParameters().axisymmetric_integration.enabled );
+  // Setters accept valid axisymmetric options before opting into the Common Plane formulation.
+  setAxisymmetricIntegration( coupling_scheme_id, { .enabled = true, .radial_component = 1, .angular_measure = 1.0 } );
+  EXPECT_TRUE( couplingScheme().getParameters().axisymmetric_integration.enabled );
+  // Legacy Common Plane still rejects axisymmetric integration during init().
+  EXPECT_SLIC_ERROR( EXPECT_FALSE( couplingScheme().init() ) );
+
   enableCommonPlaneFormulation( false );
-  setAxisymmetricIntegration( coupling_scheme_id, true, 1, 1.0 );
   redecomposeAndUpdate();
   const auto original_residual = getMfemContactResidual( coupling_scheme_id );
   const auto original_measure = couplingScheme().getParameters().axisymmetric_integration;
-  EXPECT_SLIC_ERROR( setAxisymmetricIntegration( coupling_scheme_id, true, 2, 1.0 ) );
-  EXPECT_SLIC_ERROR( setAxisymmetricIntegration( coupling_scheme_id, true, 1, 0.0 ) );
-  EXPECT_SLIC_ERROR(
-      setAxisymmetricIntegration( coupling_scheme_id, true, 1, std::numeric_limits<RealT>::infinity() ) );
-  EXPECT_SLIC_ERROR( setMfemUseCommonPlaneFormulation( coupling_scheme_id, false ) );
-  EXPECT_SLIC_ERROR( enableTimestepVote( coupling_scheme_id, true ) );
+
+  // Invalid measure options themselves are rejected immediately without modifying the scheme or cached outputs.
+  EXPECT_SLIC_ERROR( setAxisymmetricIntegration( coupling_scheme_id,
+                                                 { .enabled = true, .radial_component = 2, .angular_measure = 1.0 } ) );
+  EXPECT_SLIC_ERROR( setAxisymmetricIntegration( coupling_scheme_id,
+                                                 { .enabled = true, .radial_component = 1, .angular_measure = 0.0 } ) );
+  EXPECT_SLIC_ERROR( setAxisymmetricIntegration(
+      coupling_scheme_id,
+      { .enabled = true, .radial_component = 1, .angular_measure = std::numeric_limits<RealT>::infinity() } ) );
   EXPECT_TRUE( couplingScheme().getParameters().axisymmetric_integration == original_measure );
   EXPECT_TRUE( couplingScheme().hasContactFormulation() );
   auto difference = getMfemContactResidual( coupling_scheme_id );
   difference -= original_residual;
   EXPECT_EQ( parallelL2Norm( difference ), 0.0 );
 
-  setTimestepCriteria( coupling_scheme_id, { false, false, false } );
+  // Enabling voting before disabling contact_cfl is allowed at setter time, rejected if initialized with CFL enabled,
+  // and succeeds once contact_cfl is turned off.
   enableTimestepVote( coupling_scheme_id, true );
-  EXPECT_SLIC_ERROR( setTimestepCriteria( coupling_scheme_id, { false, false, true } ) );
+  EXPECT_SLIC_ERROR( EXPECT_FALSE( couplingScheme().init() ) );
+  setTimestepCriteria( coupling_scheme_id,
+                       { .current_gap = false, .velocity_projection = false, .contact_cfl = false } );
   redecomposeAndUpdate();
   ASSERT_TRUE( couplingScheme().getContactFormulationResult().time_step.has_value() );
   EXPECT_TRUE( std::isinf( *couplingScheme().getContactFormulationResult().time_step ) );
-  // Setting the measure while CFL is already enabled must fail too, independent of setter order.
-  setAxisymmetricIntegration( coupling_scheme_id, false );
-  setTimestepCriteria( coupling_scheme_id, { false, false, true } );
-  EXPECT_SLIC_ERROR( setAxisymmetricIntegration( coupling_scheme_id, true, 1, 1.0 ) );
-  EXPECT_FALSE( couplingScheme().getParameters().axisymmetric_integration.enabled );
+
+  // Switching back to legacy Common Plane while axisymmetric integration is still enabled fails at init().
+  enableTimestepVote( coupling_scheme_id, false );
+  setMfemUseCommonPlaneFormulation( coupling_scheme_id, false );
+  EXPECT_SLIC_ERROR( EXPECT_FALSE( couplingScheme().init() ) );
 }
 
 // Changing evaluation mode must rebuild the formulation and release matrix data; unavailable Enzyme must be rejected
@@ -629,7 +640,8 @@ TEST_P( MfemCommonPlaneTest, accepts_average_penalty_stiffness )
     SCOPED_TRACE( static_cast<int>( execution_mode ) );
     auto average_penalty_formulation = dispatchExecutionMode( execution_mode, [&]<ExecutionMode Exec>() {
       return createWithQuadratureRuleGenerator(
-          GetParam(), CommonPlaneEdgeMapping{}, [&]( auto rule_generator ) -> std::unique_ptr<ContactFormulation> {
+          GetParam(), CommonPlaneEdgeMapping{}, CartesianIntegrationMeasure{},
+          [&]( auto rule_generator ) -> std::unique_ptr<ContactFormulation> {
             auto coarse_search =
                 createCoarseSearch( couplingScheme().spatialDim(), couplingScheme().getBinningMethod(), execution_mode,
                                     couplingScheme().getEffectiveBinningProximityScale(), 0.0 );
@@ -897,7 +909,8 @@ TEST_P( MfemCommonPlaneTest, assembled_jacobian_matches_finite_difference )
   for ( const bool axisymmetric : { false, true } ) {
     SCOPED_TRACE( axisymmetric );
     *coordinates_ = base_coordinates;
-    setAxisymmetricIntegration( coupling_scheme_id, axisymmetric, 1, 1.0 );
+    setAxisymmetricIntegration( coupling_scheme_id,
+                                { .enabled = axisymmetric, .radial_component = 1, .angular_measure = 1.0 } );
     redecomposeAndUpdate();
     auto assembled_jacobian = getMfemDfDx( coupling_scheme_id );
     ASSERT_NE( assembled_jacobian, nullptr );
