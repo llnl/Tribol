@@ -157,7 +157,15 @@ TRIBOL_HOST_DEVICE MdArray<RealT, 2 * NumNodes * LinearEdgeGeometry::spatial_dim
 class CommonPlaneTest : public tribol::detail::ExecutionTest {
  public:
   // NVCC requires functions containing extended device lambdas to have public access.
-  /** @brief Check annular pressure loads with either radial component and both angular normalizations. */
+  /**
+   * @brief Check exact axisymmetric nodal loads on parallel radial edges across coordinate orders, angular
+   * normalizations, and axis-touching geometry.
+   *
+   * Evaluates six combinations of radial_component (0 for (r, z), 1 for (z, r)) and three domain/normalization cases:
+   * - cases 0, 1: off-axis annulus (flat ring) r in [1, 3], per radian (angular_measure = 1),
+   * - cases 2, 3: off-axis annulus (flat ring) r in [1, 3], full revolution (angular_measure = 2*pi),
+   * - cases 4, 5: disk touching the symmetry axis r in [0, 2], per radian (angular_measure = 1).
+   */
   void checkAxisymmetricResiduals()
   {
     constexpr IndexT num_cases = 6;
@@ -168,6 +176,10 @@ class CommonPlaneTest : public tribol::detail::ExecutionTest {
       const RealT angular_measure = test_case / 2 == 1 ? AxisymmetricIntegrationMeasure::full_revolution : 1.0;
       const RealT inner_radius = test_case / 2 == 2 ? 0.0 : 1.0;
       const RealT outer_radius = inner_radius + 2.0;
+      // Place two parallel radial edges of length 2 separated by a uniform axial interpenetration of 0.1.
+      // Edge2 is oriented opposite edge1 so its outward normal opposes edge1's normal; for radial_component = 0
+      // (r, z), edge1's normal points in -z (so edge2 at z = 0.1 penetrates by 0.1), while for radial_component = 1
+      // (z, r), edge1's normal points in +z (so edge2 at z = -0.1 penetrates by 0.1).
       const Coordinates edge1 =
           radial_component == 0
               ? Coordinates{ MdArray<RealT, 2>{ inner_radius, 0.0 }, MdArray<RealT, 2>{ outer_radius, 0.0 } }
@@ -176,6 +188,8 @@ class CommonPlaneTest : public tribol::detail::ExecutionTest {
           radial_component == 0
               ? Coordinates{ MdArray<RealT, 2>{ outer_radius, 0.1 }, MdArray<RealT, 2>{ inner_radius, 0.1 } }
               : Coordinates{ MdArray<RealT, 2>{ -0.1, outer_radius }, MdArray<RealT, 2>{ -0.1, inner_radius } };
+      // With linear basis functions and constant pressure, the integrand N_i(r) * p * r is quadratic in r, so a
+      // two-point Gauss-Legendre rule (exact through degree 3) integrates every nodal residual exactly.
       using RuleGenerator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<2>,
                                                         AxisymmetricIntegrationMeasure>;
       const RuleGenerator generator{ CommonPlaneEdgeMapping{},
@@ -195,14 +209,23 @@ class CommonPlaneTest : public tribol::detail::ExecutionTest {
       const RealT angular_measure = test_case / 2 == 1 ? AxisymmetricIntegrationMeasure::full_revolution : 1.0;
       const RealT inner_radius = test_case / 2 == 2 ? 0.0 : 1.0;
       const RealT outer_radius = inner_radius + 2.0;
+      // Uniform pressure p = penalty * |gap| = 1.5 * 0.1 = 0.15.
       const RealT pressure = 0.15;
+      // The common-plane normal points along +z in (r, z) and -z in (z, r); compressive traction (pressure * gap * n
+      // with gap < 0) therefore acts in -z for radial_component = 0 and +z for radial_component = 1 on geometry1.
       const RealT sign = radial_component == 0 ? -1.0 : 1.0;
+      // Integrating linear basis functions against r over [inner_radius, outer_radius] of length L = 2 gives
+      // L * (2 * inner_radius + outer_radius) / 6 at the inner node and L * (inner_radius + 2 * outer_radius) / 6 at
+      // the outer node.
       const RealT first_load = sign * pressure * angular_measure * 2.0 * ( 2.0 * inner_radius + outer_radius ) / 6.0;
       const RealT second_load = sign * pressure * angular_measure * 2.0 * ( inner_radius + 2.0 * outer_radius ) / 6.0;
       EXPECT_NEAR( result.geometry1( 0, axial_component ), first_load, tolerance );
       EXPECT_NEAR( result.geometry1( 1, axial_component ), second_load, tolerance );
+      // Geometry2 is reversed relative to geometry1 (node 1 is at inner_radius, node 0 is at outer_radius) and must
+      // receive equal and opposite axial loads.
       EXPECT_NEAR( result.geometry2( 1, axial_component ), -first_load, tolerance );
       EXPECT_NEAR( result.geometry2( 0, axial_component ), -second_load, tolerance );
+      // Purely axial traction must produce zero radial residual at every node.
       for ( IndexT node = 0; node < 2; ++node ) {
         EXPECT_NEAR( result.geometry1( node, radial_component ), 0.0, tolerance );
         EXPECT_NEAR( result.geometry2( node, radial_component ), 0.0, tolerance );
@@ -210,14 +233,21 @@ class CommonPlaneTest : public tribol::detail::ExecutionTest {
     }
   }
 
-  /** @brief Check native quadratic contact retains its subelement revolved measure and balances pair loads. */
+  /**
+   * @brief Check that native quadratic subdivision integrates the axisymmetric annular load exactly and balances the
+   * total axial force between geometry1 and geometry2.
+   */
   void checkQuadraticAxisymmetricResiduals()
   {
+    // A quadratic basis (degree 2) multiplied by radius r (degree 1) is cubic; three Gauss points per subelement
+    // (exact through degree 5) integrate the straight quadratic edge residuals exactly.
     using RuleGenerator = ProjectedQuadraticCommonPlaneRuleGenerator<3, AxisymmetricIntegrationMeasure>;
     using Integral = ProjectedQuadraticCommonPlaneIntegral<3, AxisymmetricIntegrationMeasure>;
     ArrayT<typename Integral::PairResidual> results( 1, 1, allocatorId() );
     const auto result_view = results.view();
     forAllExec( GetParam(), 1, [=] TRIBOL_HOST_DEVICE( IndexT ) {
+      // Straight three-node quadratic edges in (r, z) coordinates spanning r in [1, 3] (node order: endpoints then
+      // midpoint) with uniform axial interpenetration gap = -0.1 and per-radian measure (angular_measure = 1.0).
       const QuadraticCoordinates edge1{ MdArray<RealT, 2>{ 1.0, 0.0 }, MdArray<RealT, 2>{ 3.0, 0.0 },
                                         MdArray<RealT, 2>{ 2.0, 0.0 } };
       const QuadraticCoordinates edge2{ MdArray<RealT, 2>{ 3.0, 0.1 }, MdArray<RealT, 2>{ 1.0, 0.1 },
@@ -238,9 +268,12 @@ class CommonPlaneTest : public tribol::detail::ExecutionTest {
     for ( IndexT node = 0; node < 3; ++node ) {
       first_axial_load += result.geometry1( node, 1 );
       second_axial_load += result.geometry2( node, 1 );
+      // Purely axial contact must produce zero radial residual at all three quadratic nodes.
       EXPECT_NEAR( result.geometry1( node, 0 ), 0.0, tolerance );
       EXPECT_NEAR( result.geometry2( node, 0 ), 0.0, tolerance );
     }
+    // Total revolved area per radian is integral_1^3 r dr = (3^2 - 1^2) / 2 = 4.0. With pressure p = 1.5 * 0.1 = 0.15,
+    // the net axial load has magnitude 0.15 * 4.0 = 0.6 (-0.6 on geometry1 and +0.6 on geometry2).
     EXPECT_NEAR( first_axial_load, -0.6, tolerance );
     EXPECT_NEAR( second_axial_load, 0.6, tolerance );
   }
