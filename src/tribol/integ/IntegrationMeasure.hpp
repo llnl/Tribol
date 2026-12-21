@@ -25,12 +25,10 @@
 
 namespace tribol {
 
-/** @brief Validation outcome for an integration-measure geometry check, ordered by severity. */
-enum class MeasureCheckStatus
-{
-  Valid,           ///< Geometry lies inside the measure's valid domain.
-  NegativeRadius,  ///< Geometry contains a finite negative radius; usable with a host warning.
-  Invalid          ///< Nonfinite coordinate or scaling value.
+/** @brief Outcome of validating an element geometry against an integration measure. */
+struct MeasureCheckResult {
+  bool valid = true;  ///< False when a coordinate or measure scaling value is nonfinite.
+  QuadratureWarning warning = QuadratureWarning::None;  ///< Nonfatal warning recorded for valid geometry.
 };
 
 /**
@@ -43,7 +41,7 @@ template <typename Measure, typename Geometry>
 concept CompatibleIntegrationMeasure =
     requires( const Measure& measure, const Geometry& geometry, const typename Geometry::Point& point ) {
       { Measure::depends_on_position } -> std::convertible_to<bool>;
-      { measure.checkGeometry( geometry ) } -> std::same_as<MeasureCheckStatus>;
+      { measure.checkGeometry( geometry ) } -> std::same_as<MeasureCheckResult>;
       { measure.factor( point ) } -> std::same_as<RealT>;
     };
 
@@ -57,12 +55,12 @@ struct CartesianIntegrationMeasure {
   static constexpr bool depends_on_position = false;  ///< Weight factor is constant unity, independent of position.
 
   /** @brief Validate an entire surface element geometry. @tparam Geometry Surface element geometry type.
-   * @return Always MeasureCheckStatus::Valid. */
+   * @return Always `{true, QuadratureWarning::None}`. */
   template <typename Geometry>
-  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE constexpr MeasureCheckStatus checkGeometry(
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE constexpr MeasureCheckResult checkGeometry(
       const Geometry& TRIBOL_UNUSED_PARAM( geometry ) ) const
   {
-    return MeasureCheckStatus::Valid;
+    return {};
   }
 
   /** @brief Return the unit measure factor. @tparam Point Physical point type. @return 1.0. */
@@ -82,8 +80,8 @@ struct CartesianIntegrationMeasure {
  * Current spatial coordinates supply radius; the symmetry axis is at zero in radial_component. Use angular_measure
  * equal to 1 for per-radian quantities or full_revolution for a full 2*pi revolution. Bulk mass and residuals must use
  * the same angular normalization. Settings are validated at construction so every constructed instance is valid.
- * Nonfinite radii or scaling return MeasureCheckStatus::Invalid; finite negative radii return
- * MeasureCheckStatus::NegativeRadius without clamping or reflection.
+ * Nonfinite radii or scaling return `valid = false`; finite negative radii return `valid = true` with
+ * `QuadratureWarning::NegativeRadius` without clamping or reflection.
  */
 class AxisymmetricIntegrationMeasure {
  public:
@@ -117,18 +115,18 @@ class AxisymmetricIntegrationMeasure {
   /** @brief Check radius over an entire linear or quadratic edge, including an interior quadratic minimum.
    * @tparam Geometry Two-dimensional edge geometry providing position() and optionally monomialCoefficients().
    * @param geometry Current meridional edge geometry.
-   * @return Invalid for nonfinite coordinates/scaling; NegativeRadius if any point on the edge lies at finite negative
-   * radius; otherwise Valid. */
+   * @return `valid = false` for nonfinite coordinates/scaling; otherwise `valid = true` with
+   * `QuadratureWarning::NegativeRadius` if any point on the edge lies at finite negative radius. */
   template <typename Geometry>
     requires( Geometry::spatial_dim == 2 )
-  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE MeasureCheckStatus checkGeometry( const Geometry& geometry ) const
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE MeasureCheckResult checkGeometry( const Geometry& geometry ) const
   {
     const MdArray<RealT, 1> lower{ -1.0 };
     const MdArray<RealT, 1> upper{ 1.0 };
-    auto status = maxStatus( checkRadius( radius( geometry.position( lower.view() ) ) ),
-                             checkRadius( radius( geometry.position( upper.view() ) ) ) );
-    if ( status == MeasureCheckStatus::Invalid ) {
-      return status;
+    auto result = combineChecks( checkRadius( radius( geometry.position( lower.view() ) ) ),
+                                 checkRadius( radius( geometry.position( upper.view() ) ) ) );
+    if ( !result.valid ) {
+      return result;
     }
     if constexpr ( requires { geometry.monomialCoefficients(); } ) {
       const auto coefficients = geometry.monomialCoefficients();
@@ -136,19 +134,19 @@ class AxisymmetricIntegrationMeasure {
       const RealT quadratic = radius( coefficients.quadratic );
       const RealT constant = radius( coefficients.constant );
       if ( !std::isfinite( linear ) || !std::isfinite( quadratic ) ) {
-        return MeasureCheckStatus::Invalid;
+        return { false, QuadratureWarning::None };
       }
-      status = maxStatus( status, checkRadius( constant ) );
-      if ( status == MeasureCheckStatus::Invalid ) {
-        return status;
+      result = combineChecks( result, checkRadius( constant ) );
+      if ( !result.valid ) {
+        return result;
       }
       // A convex quadratic can dip below the axis between nonnegative finite-element nodes.
       if ( quadratic > 0.0 && std::abs( linear ) < 2.0 * quadratic ) {
         const MdArray<RealT, 1> minimum{ -0.5 * linear / quadratic };
-        status = maxStatus( status, checkRadius( radius( geometry.position( minimum.view() ) ) ) );
+        result = combineChecks( result, checkRadius( radius( geometry.position( minimum.view() ) ) ) );
       }
     }
-    return status;
+    return result;
   }
 
   /** @brief Compute the revolved measure factor angular_measure * r at a current integration point.
@@ -171,19 +169,19 @@ class AxisymmetricIntegrationMeasure {
 
  private:
   /** @brief Check one finite radius value and its angular scaling. @param r Radial coordinate. */
-  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE MeasureCheckStatus checkRadius( RealT r ) const
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE MeasureCheckResult checkRadius( RealT r ) const
   {
     if ( !std::isfinite( r ) || !std::isfinite( angular_measure_ * r ) ) {
-      return MeasureCheckStatus::Invalid;
+      return { false, QuadratureWarning::None };
     }
-    return r < 0.0 ? MeasureCheckStatus::NegativeRadius : MeasureCheckStatus::Valid;
+    return { true, r < 0.0 ? QuadratureWarning::NegativeRadius : QuadratureWarning::None };
   }
 
-  /** @brief Combine two check outcomes by severity. */
-  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static MeasureCheckStatus maxStatus( MeasureCheckStatus a,
-                                                                               MeasureCheckStatus b )
+  /** @brief Combine two geometry check results, keeping any failure or higher-severity warning. */
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static MeasureCheckResult combineChecks( MeasureCheckResult a,
+                                                                                   MeasureCheckResult b )
   {
-    return static_cast<int>( a ) >= static_cast<int>( b ) ? a : b;
+    return { a.valid && b.valid, detail::maxQuadratureWarning( a.warning, b.warning ) };
   }
 
   /** @brief Return the radial coordinate of a 2D point or geometry coefficient.

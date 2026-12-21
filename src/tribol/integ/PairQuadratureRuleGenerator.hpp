@@ -162,16 +162,14 @@ class PairQuadratureRuleGenerator {
   {
     QuadratureWarning warning = QuadratureWarning::None;
     if constexpr ( Measure::depends_on_position ) {
-      const auto geom1_status = measure_.checkGeometry( geometry1 );
-      const auto geom2_status = measure_.checkGeometry( geometry2 );
-      if ( geom1_status == MeasureCheckStatus::Invalid || geom2_status == MeasureCheckStatus::Invalid ) {
+      const auto geom1_check = measure_.checkGeometry( geometry1 );
+      const auto geom2_check = measure_.checkGeometry( geometry2 );
+      if ( !geom1_check.valid || !geom2_check.valid ) {
         Rule invalid{};
         invalid.metadata = { QuadratureStatus::InvalidGeometry, 0 };
         return invalid;
       }
-      if ( geom1_status == MeasureCheckStatus::NegativeRadius || geom2_status == MeasureCheckStatus::NegativeRadius ) {
-        warning = QuadratureWarning::NegativeRadius;
-      }
+      warning = detail::maxQuadratureWarning( geom1_check.warning, geom2_check.warning );
     }
     const auto integration_surface = mapping_.makeIntegrationSurface( geometry1, geometry2 );
     const auto integration_surface_rule = integration_surface_rule_generator_.generate( integration_surface );

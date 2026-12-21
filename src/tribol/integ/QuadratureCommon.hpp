@@ -100,6 +100,18 @@ struct QuadratureMetadata {
 namespace detail {
 
 /**
+ * @brief Return the higher-severity warning of two quadrature warnings.
+ * @param a First warning.
+ * @param b Second warning.
+ * @return Warning with the larger enumerator value.
+ */
+TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE constexpr QuadratureWarning maxQuadratureWarning( QuadratureWarning a,
+                                                                                          QuadratureWarning b )
+{
+  return static_cast<int>( a ) >= static_cast<int>( b ) ? a : b;
+}
+
+/**
  * @brief Find the highest-severity quadrature error and warning across all pairs in one pass.
  * @tparam Exec Concrete execution policy.
  * @param metadata One metadata entry per pair in execution-accessible memory.
