@@ -1,9 +1,9 @@
 # Contact CFL limits for axisymmetric Common Plane
 
-**Current support.** Tribol rejects axisymmetric contact CFL voting during coupling scheme initialization.
-The existing Common Plane frequency calculation can be reused once the host supplies a trace coefficient that bounds
-the revolved contact surface against the mass used by the explicit integrator. Simply enabling the calculation with
-Cartesian coefficients can give a timestep that is too large.
+**Current support.** Axisymmetric MFEM Common Plane accepts CFL data with an explicit integration convention.
+`PhysicalSurface` coefficients include the revolved contact measure. `MeridionalSurface` coefficients instead use
+line measure against axisymmetric mass, and Tribol applies the actual contact-point angular/radial factor. Untagged
+Cartesian data is rejected for axisymmetric CFL. The calculation holds contact geometry fixed.
 
 This proposal covers undamped, frictionless MFEM Common Plane with a kinematic penalty. Energy Mortar does not compute
 timestep votes. Extending the estimate to Energy Mortar would require a separate analysis of the energy Hessian.
@@ -110,7 +110,30 @@ The Cartesian linear-element estimate is $4/(\rho h)$. Against a rigid side with
 Cartesian timestep exceeds the axisymmetric limit by a factor of $\sqrt{15/13}$, approximately **7.4%**.
 This example gives a regression value for these assumptions. Different mass lumping or constraints change the result.
 
-## Proposed implementation
+## Implemented estimate and possible extension
+
+The initial implementation preserves the two scalars per boundary element and the existing update sequence. It adds
+`ContactCflDataSettings` to registration and retains each generated point's measure factor through native subdivision.
+For meridional coefficients, the pair formula uses `k_n * angular_measure * r_q` in its contact contribution. This
+converts the trace measure; it does not change the penalty used for force integration or rescale the bulk contribution.
+
+```cpp
+tribol::registerMfemContactCfl(
+    cs_id, boundary,
+    {tribol::ContactCflTraceMeasure::MeridionalSurface, {true, tribol::RadialComponent::Y, 1.0}});
+```
+
+Each active positive-weight point votes, including at zero gap. Failed quadrature and negative/nonfinite weights
+invalidate the vote collectively. Empty rules and zero weights impose no contact CFL limit.
+
+The host can retain an area/mass-style engineering estimate with a small normal-direction reference mass correction.
+Using mass quadrature entries `m_q`, a degree-p Legendre basis `phi` in the reference coordinate normal to a face, and
+endpoint evaluation `t_f`, form `A_e = sum_q m_q phi_q phi_q^T`. Multiply each participating face-length contribution by
+`max(1, m_e * t_f^T A_e^{-1} t_f / (p+1)^2)`. This captures radial mass weighting in affine annuli without a full element
+spectral solve. General curved geometry and nonseparable mass retain the approximation of the area/mass shortcut;
+this initial estimate is not a certified bound for arbitrary configurations or transfers.
+
+The following stronger construction remains a possible extension rather than a requirement of the initial estimate.
 
 1. **Compute a conservative bound in the host.** The host knows the volume basis, mass, and constraints.
    Registration precedes contact search, so a precomputed coefficient must cover all admissible overlaps and paired
@@ -123,17 +146,16 @@ This example gives a regression value for these assumptions. Different mass lump
    [registerMfemContactCfl()](src/tribol/interface/mfem_tribol.hpp) before `updateMfemParallelDecomposition()`.
    [UpdateContactCfl()](src/tribol/mesh/MfemData.cpp) copies the parent values to LOR children. Record which measure
    and radial direction the host bound covers. Require compatible data when the integration settings change.
-3. **Validate before voting.** Replace the blanket rejection in
-   [validateAxisymmetricIntegration()](src/tribol/physics/ContactFormulationFactory.cpp) only when compatible data
-   can be required. Also validate direct [TimestepCalculator](src/tribol/physics/timestep/TimestepCalculator.hpp)
-   calls. The current calculator uses the sign of the weight to decide whether to vote. It cannot infer a trace
-   coefficient from its magnitude.
+3. **Validate before voting.** The current implementation requires compatible registered data in
+   [validateAxisymmetricIntegration()](src/tribol/physics/ContactFormulationFactory.cpp) and validates direct
+   [TimestepCalculator](src/tribol/physics/timestep/TimestepCalculator.hpp) calls. It cannot infer a trace coefficient
+   from the quadrature weight alone.
 4. **Distinguish invalid quadrature from zero contact area.** A valid empty rule or zero-weight point imposes no
    contact CFL limit. An active point with positive weight votes even at zero gap. Reject failed rules and negative
    or nonfinite weights before accepting a vote, including when a later point is invalid. Propagate failure across
    ranks and return a nonzero status from `update()` so the caller discards the vote.
 
-## Verification before enabling CFL
+## Verification for a stronger spectral bound
 
 - Recover the annular coefficient above and compare a small assembled frozen-geometry system against its largest
   generalized eigenfrequency. Check that the estimated timestep does not exceed the corresponding stability limit.

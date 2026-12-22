@@ -616,14 +616,18 @@ void registerNodalVelocities( IndexT mesh_id, const RealT* vx, const RealT* vy, 
 }  // end registerNodalVelocities()
 
 //------------------------------------------------------------------------------
-void registerContactCfl( IndexT mesh_id, ArrayViewT<const ContactCflElement> field )
+void registerContactCfl( IndexT mesh_id, ArrayViewT<const ContactCflElement> field, ContactCflDataSettings settings )
 {
   auto* mesh = MeshManager::getInstance().findData( mesh_id );
   if ( !mesh ) {
     SLIC_ERROR_ROOT( "Register the contact mesh before calling registerContactCfl()." );
     return;
   }
-  mesh->setContactCfl( field );
+  if ( !settings.isValid() ) {
+    SLIC_ERROR_ROOT( "Invalid contact CFL integration convention." );
+    return;
+  }
+  mesh->setContactCfl( field, settings );
 }
 
 //------------------------------------------------------------------------------

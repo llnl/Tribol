@@ -250,6 +250,7 @@ struct PairQuadratureRuleView {
   /// Unit normal of the integration surface at each point, along which the mapping paired the two element points; zero
   /// when the mapping does not pair points along a direction.
   ArrayViewT<Value, 2> integration_surface_normals;
+  ArrayViewT<Value> measure_factors;  ///< Coordinate-system factors, separate from Euclidean quadrature weights.
 
   /**
    * @brief View matching coordinate and weight arrays without copying their entries.
@@ -257,19 +258,23 @@ struct PairQuadratureRuleView {
    * @param geometry2_points Quadrature-point coordinates in geometry2's element parameterization.
    * @param weights Physical integration weights.
    * @param normals Integration-surface unit normals [point][spatial_dim].
+   * @param factors Optional coordinate-system factors, one per quadrature point.
    */
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE PairQuadratureRuleView( ArrayViewT<Value, 2> geometry1_points,
                                                                   ArrayViewT<Value, 2> geometry2_points,
                                                                   ArrayViewT<Value> weights,
-                                                                  ArrayViewT<Value, 2> normals )
+                                                                  ArrayViewT<Value, 2> normals,
+                                                                  ArrayViewT<Value> factors = {} )
       : geom1_parametric_coords( geometry1_points ),
         geom2_parametric_coords( geometry2_points ),
         weights( weights ),
-        integration_surface_normals( normals )
+        integration_surface_normals( normals ),
+        measure_factors( factors )
   {
     assert( geometry1_points.shape()[0] == weights.size() && geometry1_points.shape()[1] == ParametricDim1 );
     assert( geometry2_points.shape()[0] == weights.size() && geometry2_points.shape()[1] == ParametricDim2 );
     assert( normals.shape()[0] == weights.size() && normals.shape()[1] == spatial_dim );
+    assert( factors.empty() || factors.size() == weights.size() );
   }
 };
 
@@ -297,8 +302,9 @@ struct PairQuadratureRule {
   /// strided normals, precede the integer metadata; Enzyme type analysis otherwise extends the normals' floating-point
   /// pattern into the metadata.
   MdArray<RealT, Capacity, spatial_dim> integration_surface_normals{};
-  MdArray<RealT, Capacity> weights{};  ///< Owned physical integration weights.
-  QuadratureMetadata metadata{};       ///< Status and initialized point count.
+  MdArray<RealT, Capacity> measure_factors{};  ///< Coordinate-system factor applied to each Euclidean weight.
+  MdArray<RealT, Capacity> weights{};          ///< Owned physical integration weights.
+  QuadratureMetadata metadata{};               ///< Status and initialized point count.
 
   /**
    * @brief Return read-only views of the initialized quadrature coordinates and weights.
@@ -313,7 +319,8 @@ struct PairQuadratureRule {
     return { { geom1_parametric_coords.data(), { num_points, ParametricDim1 } },
              { geom2_parametric_coords.data(), { num_points, ParametricDim2 } },
              { weights.data(), num_points },
-             { integration_surface_normals.data(), { num_points, spatial_dim } } };
+             { integration_surface_normals.data(), { num_points, spatial_dim } },
+             { measure_factors.data(), num_points } };
   }
 
   /** @brief Prevent returning initialized point views from a temporary rule. */

@@ -358,10 +358,12 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_registration_rebuilds_and_preserves_fo
   redecomposeAndUpdate();
   mfem::ParGridFunction lower_indicator( coordinate_space_.get() );
   lower_indicator = 0.0;
+  // Initialization may run on the device; synchronize before filling the indicator on the host.
+  auto* lower_indicator_host = lower_indicator.HostReadWrite();
   const auto upper_nodes = upperBodyNodes();
   for ( int node = 0; node < upper_nodes.Size(); ++node ) {
     if ( !upper_nodes[node] ) {
-      lower_indicator[coordinate_space_->DofToVDof( node, y_component )] = 1.0;
+      lower_indicator_host[coordinate_space_->DofToVDof( node, y_component )] = 1.0;
     }
   }
   mfem::Vector lower_true;
@@ -547,6 +549,70 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_configuration_allows_any_setter_order_
     EXPECT_NE( update( 0, 0.0, dt ), 0 );
     axom::slic::setAbortOnError( abort_on_error );
   }
+}
+
+// Axisymmetric CFL retains the meridional trace data through empty contact ranks, repartitioning, LOR, and native
+// subdivision. Changing angular normalization cancels; changing radial direction requires fresh compatible data.
+TEST_P( MfemCommonPlaneTest, axisymmetric_cfl_transfers_data_and_rejects_stale_measures )
+{
+  for ( const int order : { 1, 2 } ) {
+    if ( order == 2 ) {
+      finalize();
+      parent_mesh_->SetCurvature( order );
+      coordinates_.reset();
+      coordinate_space_.reset();
+      coordinate_collection_ = std::make_unique<mfem::H1_FECollection>( order, 2 );
+      coordinate_space_ =
+          std::make_unique<mfem::ParFiniteElementSpace>( parent_mesh_.get(), coordinate_collection_.get(), 2 );
+      coordinates_ = std::make_unique<mfem::ParGridFunction>( coordinate_space_.get() );
+      parent_mesh_->GetNodes( *coordinates_ );
+      registerScheme( ExecutionMode::Sequential );
+    }
+    enableCommonPlaneFormulation( false );
+    for ( const bool native : { false, true } ) {
+      if ( order == 1 && native ) {
+        continue;
+      }
+      if ( order == 2 ) {
+        enableQuadratureSubdivision( coupling_scheme_id, native );
+      }
+      for ( const RealT angle : { 1.0, AxisymmetricIntegrationOptions::full_revolution } ) {
+        setAxisymmetricIntegration( coupling_scheme_id, { true, RadialComponent::Y, angle } );
+        std::vector<ContactCflElement> boundary( parent_mesh_->GetNBE(), { 0.0, 0.0 } );
+        for ( int b = 0; b < parent_mesh_->GetNBE(); ++b ) {
+          const int attribute = parent_mesh_->GetBdrAttribute( b );
+          if ( attribute == 3 ) {
+            boundary[b] = { 1.0 / angle, 1.0 };
+          } else if ( attribute == 5 ) {
+            boundary[b] = { 2.0 / angle, 16.0 };
+          }
+        }
+        const ContactCflDataSettings data_settings{ ContactCflTraceMeasure::MeridionalSurface,
+                                                    { true, RadialComponent::Y, angle } };
+        registerMfemContactCfl( coupling_scheme_id, boundary, data_settings );
+        setTimestepCriteria( coupling_scheme_id, { false, false, true } );
+        enableTimestepVote( coupling_scheme_id, true );
+        for ( const int contact_ranks : { 1, [&]() {
+                                           int ranks;
+                                           MPI_Comm_size( parent_mesh_->GetComm(), &ranks );
+                                           return ranks;
+                                         }() } ) {
+          updateMfemParallelDecomposition( contact_ranks, true );
+          RealT dt = 1.0;
+          ASSERT_EQ( update( 0, 0.0, dt ), 0 );
+          EXPECT_NEAR( dt, 2.0 / std::sqrt( 16.0 + 1.5 * 3.0 * 0.995 ), 1.0e-11 );
+        }
+      }
+    }
+    enableTimestepVote( coupling_scheme_id, false );
+  }
+  enableTimestepVote( coupling_scheme_id, true );
+  setAxisymmetricIntegration( coupling_scheme_id, { true, RadialComponent::X, 1.0 } );
+  const bool abort_on_error = axom::slic::isAbortOnErrorsEnabled();
+  axom::slic::disableAbortOnError();
+  RealT dt = 1.0;
+  EXPECT_NE( update( 0, 0.0, dt ), 0 );
+  axom::slic::setAbortOnError( abort_on_error );
 }
 
 // Changing evaluation mode must rebuild the formulation and release matrix data; unavailable Enzyme must be rejected

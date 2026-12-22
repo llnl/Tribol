@@ -176,6 +176,168 @@ TEST_P( TimestepCalculatorExecutionTest, combines_frequencies_only_on_active_pai
   EXPECT_NEAR( *result, 2.0 / std::sqrt( 16.0 + 4.0 * 3.0 ), 1.0e-12 );
 }
 
+// Meridional trace coefficients use axisymmetric mass; the current paired radius supplies their surface measure.
+// Scaling both mass and contact integration by angular extent must cancel, including at active zero gap.
+TEST_P( TimestepCalculatorExecutionTest, axisymmetric_cfl_uses_paired_radius_and_cancels_angular_normalization )
+{
+  using namespace tribol;
+  using Generator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<3>,
+                                                AxisymmetricIntegrationMeasure>;
+  using Integral = PairTractionIntegral<Generator, CommonPlanePenaltyTraction<>, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
+  const auto connectivity1 = copyToExecutionSpace<IndexT>( { 0, 1 } );
+  const auto connectivity2 = copyToExecutionSpace<IndexT>( { 1, 0 } );
+  const auto pairs = copyToExecutionSpace<InterfacePair>( { { 0, 0 } } );
+  TimestepSettings settings;
+  settings.active_criteria = { false, false, true };
+  constexpr RealT penalty = 4.0;
+  constexpr RealT bulk_frequency_squared = 16.0;
+  for ( const auto radial_component : { RadialComponent::X, RadialComponent::Y } ) {
+    for ( const RealT upper_radius : { 1.0, 1.2 } ) {
+      for ( const RealT angle : { 1.0, AxisymmetricIntegrationOptions::full_revolution } ) {
+        SCOPED_TRACE( static_cast<int>( radial_component ) );
+        SCOPED_TRACE( upper_radius );
+        SCOPED_TRACE( angle );
+        const bool radius_is_y = radial_component == RadialComponent::Y;
+        const auto x1 = copyToExecutionSpace<RealT>( radius_is_y ? std::initializer_list<RealT>{ 0.0, 2.0 }
+                                                                 : std::initializer_list<RealT>{ 1.0, 1.0 } );
+        const auto y1 = copyToExecutionSpace<RealT>( radius_is_y ? std::initializer_list<RealT>{ 1.0, 1.0 }
+                                                                 : std::initializer_list<RealT>{ 0.0, -2.0 } );
+        const auto x2 =
+            copyToExecutionSpace<RealT>( radius_is_y ? std::initializer_list<RealT>{ 0.0, 2.0 }
+                                                     : std::initializer_list<RealT>{ upper_radius, upper_radius } );
+        const auto y2 =
+            copyToExecutionSpace<RealT>( radius_is_y ? std::initializer_list<RealT>{ upper_radius, upper_radius }
+                                                     : std::initializer_list<RealT>{ 0.0, -2.0 } );
+        MeshData mesh1( 0, 1, 2, connectivity1.data(), EDGE, LINEAR_LAGRANGE, x1.data(), y1.data(), nullptr,
+                        memorySpace() );
+        MeshData mesh2( 1, 1, 2, connectivity2.data(), EDGE, LINEAR_LAGRANGE, x2.data(), y2.data(), nullptr,
+                        memorySpace() );
+        const auto cfl1 = copyToExecutionSpace<ContactCflElement>( { { 1.0 / angle, 1.0 } } );
+        const auto cfl2 = copyToExecutionSpace<ContactCflElement>( { { 2.0 / angle, bulk_frequency_squared } } );
+        const ContactCflDataSettings data_settings{ ContactCflTraceMeasure::MeridionalSurface,
+                                                    { true, radial_component, angle } };
+        mesh1.setContactCfl( cfl1.view(), data_settings );
+        mesh2.setContactCfl( cfl2.view(), data_settings );
+        const Integral integral(
+            Generator{ CommonPlaneEdgeMapping{}, AxisymmetricIntegrationMeasure{ radial_component, angle } },
+            { penalty } );
+        const auto vote = dispatchExecutionMode( GetParam(), [&]<ExecutionMode Exec>() {
+          return TimestepCalculator( settings ).compute<Exec>( pairs, mesh1.getView(), mesh2.getView(), integral );
+        } );
+        ASSERT_TRUE( vote.has_value() );
+        const RealT paired_radius = 0.5 * ( 1.0 + upper_radius );
+        EXPECT_NEAR( *vote, 2.0 / std::sqrt( bulk_frequency_squared + penalty * paired_radius * 3.0 ), 1.0e-12 );
+      }
+    }
+  }
+}
+
+// The largest radius is at the last Gauss point. A first-point CFL shortcut would miss the limiting vote.
+TEST_P( TimestepCalculatorExecutionTest, axisymmetric_cfl_checks_every_point_and_rejects_stale_cartesian_data )
+{
+  using namespace tribol;
+  using Generator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<3>,
+                                                AxisymmetricIntegrationMeasure>;
+  const auto connectivity1 = copyToExecutionSpace<IndexT>( { 0, 1 } );
+  const auto connectivity2 = copyToExecutionSpace<IndexT>( { 1, 0 } );
+  const auto x = copyToExecutionSpace<RealT>( { 1.0, 3.0 } );
+  const auto y1 = copyToExecutionSpace<RealT>( { 0.0, 0.0 } );
+  const auto y2 = copyToExecutionSpace<RealT>( { 0.1, 0.1 } );
+  MeshData mesh1( 0, 1, 2, connectivity1.data(), EDGE, LINEAR_LAGRANGE, x.data(), y1.data(), nullptr, memorySpace() );
+  MeshData mesh2( 1, 1, 2, connectivity2.data(), EDGE, LINEAR_LAGRANGE, x.data(), y2.data(), nullptr, memorySpace() );
+  const auto cfl = copyToExecutionSpace<ContactCflElement>( { { 1.0, 0.0 } } );
+  const auto pairs = copyToExecutionSpace<InterfacePair>( { { 0, 0 } } );
+  const PairTractionIntegral<Generator, CommonPlanePenaltyTraction<>, BasisFunction<EDGE, LINEAR_LAGRANGE>> integral(
+      Generator{ CommonPlaneEdgeMapping{}, AxisymmetricIntegrationMeasure{ RadialComponent::X, 1.0 } }, { 4.0 } );
+  TimestepSettings settings;
+  settings.active_criteria = { false, false, true };
+  const auto compute_vote = [&]() {
+    return dispatchExecutionMode( GetParam(), [&]<ExecutionMode Exec>() {
+      return TimestepCalculator( settings ).compute<Exec>( pairs, mesh1.getView(), mesh2.getView(), integral );
+    } );
+  };
+  mesh1.setContactCfl( cfl.view() );
+  mesh2.setContactCfl( cfl.view() );
+  EXPECT_SLIC_ERROR( EXPECT_FALSE( compute_vote().has_value() ) );
+  ContactCflDataSettings data_settings{ ContactCflTraceMeasure::MeridionalSurface, { true, RadialComponent::X, 1.0 } };
+  mesh1.setContactCfl( cfl.view(), data_settings );
+  mesh2.setContactCfl( cfl.view(), data_settings );
+  const auto vote = compute_vote();
+  ASSERT_TRUE( vote.has_value() );
+  const RealT largest_gauss_radius = 2.0 + std::sqrt( 3.0 / 5.0 );
+  EXPECT_NEAR( *vote, 2.0 / std::sqrt( 8.0 * largest_gauss_radius ), 1.0e-12 );
+  data_settings.integration_measure.radial_component = RadialComponent::Y;
+  mesh1.setContactCfl( cfl.view(), data_settings );
+  mesh2.setContactCfl( cfl.view(), data_settings );
+  EXPECT_SLIC_ERROR( EXPECT_FALSE( compute_vote().has_value() ) );
+}
+
+/** @brief Supply failed geometry, zero area, or an invalid later weight to test CFL failure handling. */
+struct CflRuleWithInvalidWeight
+    : tribol::PairQuadratureRuleGenerator<tribol::CommonPlaneEdgeMapping, tribol::EdgeQuadratureRuleGenerator<3>> {
+  tribol::RealT last_weight = 0.0;  ///< Value replacing the last physical quadrature weight.
+  bool invalid_geometry = false;    ///< Report failed geometry instead of a completed rule.
+  bool zero_area = false;           ///< Zero every physical weight without failing generation.
+
+  /** @brief Return a rule modified for the failure scenario.
+   * @param geometry1 First current edge. @param geometry2 Second current edge. @return Modified quadrature rule. */
+  TRIBOL_HOST_DEVICE Rule generate( const Geometry1& geometry1, const Geometry2& geometry2 ) const
+  {
+    auto rule = PairQuadratureRuleGenerator::generate( geometry1, geometry2 );
+    if ( invalid_geometry ) {
+      rule.metadata = { tribol::QuadratureStatus::InvalidGeometry, 0 };
+    } else if ( zero_area ) {
+      for ( tribol::IndexT q = 0; q < rule.metadata.num_required_points; ++q ) {
+        rule.weights[q] = 0.0;
+      }
+    } else {
+      rule.weights[rule.metadata.num_required_points - 1] = last_weight;
+    }
+    return rule;
+  }
+};
+
+// Failed generation and a negative/nonfinite later weight must invalidate the vote. Valid zero area imposes no limit.
+TEST_P( TimestepCalculatorExecutionTest, rejects_failed_rules_and_invalid_later_weights_but_accepts_zero_area )
+{
+  using namespace tribol;
+  const auto connectivity1 = copyToExecutionSpace<IndexT>( { 0, 1 } );
+  const auto connectivity2 = copyToExecutionSpace<IndexT>( { 1, 0 } );
+  const auto x = copyToExecutionSpace<RealT>( { 0.0, 2.0 } );
+  const auto y1 = copyToExecutionSpace<RealT>( { 1.0, 1.0 } );
+  const auto y2 = copyToExecutionSpace<RealT>( { 1.1, 1.1 } );
+  MeshData mesh1( 0, 1, 2, connectivity1.data(), EDGE, LINEAR_LAGRANGE, x.data(), y1.data(), nullptr, memorySpace() );
+  MeshData mesh2( 1, 1, 2, connectivity2.data(), EDGE, LINEAR_LAGRANGE, x.data(), y2.data(), nullptr, memorySpace() );
+  const auto cfl = copyToExecutionSpace<ContactCflElement>( { { 1.0, 0.0 } } );
+  mesh1.setContactCfl( cfl.view() );
+  mesh2.setContactCfl( cfl.view() );
+  const auto pairs = copyToExecutionSpace<InterfacePair>( { { 0, 0 } } );
+  TimestepSettings settings;
+  settings.active_criteria = { false, false, true };
+  const auto compute_vote = [&]( CflRuleWithInvalidWeight generator ) {
+    const PairTractionIntegral<CflRuleWithInvalidWeight, CommonPlanePenaltyTraction<>,
+                               BasisFunction<EDGE, LINEAR_LAGRANGE>>
+        integral( generator, { 4.0 } );
+    return dispatchExecutionMode( GetParam(), [&]<ExecutionMode Exec>() {
+      return TimestepCalculator( settings ).compute<Exec>( pairs, mesh1.getView(), mesh2.getView(), integral );
+    } );
+  };
+  for ( const RealT invalid :
+        { -1.0, std::numeric_limits<RealT>::infinity(), std::numeric_limits<RealT>::quiet_NaN() } ) {
+    CflRuleWithInvalidWeight generator;
+    generator.last_weight = invalid;
+    EXPECT_SLIC_ERROR( EXPECT_FALSE( compute_vote( generator ).has_value() ) );
+  }
+  CflRuleWithInvalidWeight generator;
+  generator.invalid_geometry = true;
+  EXPECT_SLIC_ERROR( EXPECT_FALSE( compute_vote( generator ).has_value() ) );
+  generator.invalid_geometry = false;
+  generator.zero_area = true;
+  const auto vote = compute_vote( generator );
+  ASSERT_TRUE( vote.has_value() );
+  EXPECT_TRUE( std::isinf( *vote ) );
+}
+
 INSTANTIATE_TEST_SUITE_P( execution_modes, TimestepCalculatorExecutionTest, tribol::detail::enabledExecutionModes() );
 
 }  // namespace

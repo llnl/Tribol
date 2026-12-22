@@ -170,5 +170,9 @@ A **trace coefficient** bounds the integral of squared displacement over a conta
 quadratic form of the adjacent volume element. Its units are area per mass for surface measures and length per mass for
 Cartesian line measures. The surface measure and mass must use the same angular normalization for axisymmetric contact.
 
+A **meridional trace coefficient** uses line integration against axisymmetric mass and has units of length per mass.
+When its registered convention is `MeridionalSurface`, the CFL calculation applies the quadrature-point angular/radial
+factor. A `PhysicalSurface` coefficient already includes the contact surface measure.
+
 A **local bulk frequency** is the angular frequency associated with the adjacent volume element's undamped timestep
 limit. A **contact CFL vote** accounts for the normal penalty and any supplied local bulk frequencies on active pairs.

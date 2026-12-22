@@ -489,7 +489,7 @@ struct EnforcementOptions {
  * bulk_frequency_squared = (stability_factor / local_bulk_timestep)^2. Zero omits the bulk contribution.
  */
 struct ContactCflElement {
-  RealT inverse_mass_per_area;         ///< Surface trace coefficient in area per mass (length per mass in 2D).
+  RealT inverse_mass_per_area;         ///< Trace coefficient; its surface measure is specified at registration.
   RealT bulk_frequency_squared = 0.0;  ///< Local undamped bulk angular frequency squared, before safety factors.
 };
 
@@ -561,6 +561,46 @@ struct AxisymmetricIntegrationOptions {
   {
     return enabled == other.enabled && radial_component == other.radial_component &&
            angular_measure == other.angular_measure;
+  }
+};
+
+/** @brief Surface measure already included in a registered contact trace coefficient. */
+enum class ContactCflTraceMeasure
+{
+  PhysicalSurface,   ///< Coefficient already includes the contact integration measure.
+  MeridionalSurface  ///< Coefficient includes line measure; apply the quadrature point's revolved measure factor.
+};
+
+/** @brief Integration convention for contact CFL data, shared by all elements of a registered mesh.
+ *
+ * PhysicalSurface preserves existing registration behavior. For axisymmetric MeridionalSurface data, the trace
+ * coefficient bounds line integration against the axisymmetric mass and has units of length per mass. The calculator
+ * multiplies the contact frequency squared by angular_measure * r exactly once. The host mass must use the same
+ * angular normalization. This estimate holds contact geometry fixed.
+ */
+struct ContactCflDataSettings {
+  ContactCflTraceMeasure trace_measure = ContactCflTraceMeasure::PhysicalSurface;  ///< Registered trace measure.
+  AxisymmetricIntegrationOptions integration_measure{};  ///< Contact measure covered by the registered data.
+
+  /** @brief Check the registered measure convention and integration settings. @return True for supported settings. */
+  TRIBOL_HOST_DEVICE bool isValid() const
+  {
+    return ( trace_measure == ContactCflTraceMeasure::PhysicalSurface ||
+             trace_measure == ContactCflTraceMeasure::MeridionalSurface ) &&
+           integration_measure.isValid();
+  }
+
+  /** @brief Check compatibility with current contact integration settings.
+   * @param measure Current contact integration measure. @return Whether enabled measure settings match. */
+  TRIBOL_HOST_DEVICE bool matches( const AxisymmetricIntegrationOptions& measure ) const
+  {
+    return integration_measure.enabled == measure.enabled && ( !measure.enabled || integration_measure == measure );
+  }
+
+  /** @brief Compare registered conventions. @param other Settings to compare. @return Whether conventions match. */
+  TRIBOL_HOST_DEVICE bool operator==( const ContactCflDataSettings& other ) const
+  {
+    return trace_measure == other.trace_measure && matches( other.integration_measure );
   }
 };
 

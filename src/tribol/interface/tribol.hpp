@@ -204,11 +204,13 @@ void setQuadratureOrder( IndexT cs_id, int order );
  * produce QuadratureStatus::InvalidGeometry.
  * @note A changed setting invalidates the formulation and previous cached results; call update() to rebuild it. Set
  * identical options on every MPI rank. Invalid `radial_component` or `angular_measure` values report a SLIC error
- * immediately without changing the scheme. Cross-setting compatibility (method, 2D MFEM mesh, and `contact_cfl=false`
- * when timestep voting is enabled) is validated in init() and update(), so setters may be called in any order.
- * @note Axisymmetric contact CFL voting is unsupported because a valid CFL estimate requires a trace bound matching
- * the revolved surface measure and axisymmetric mass. Common Plane penetration criteria remain available (Energy
- * Mortar does not compute timestep votes); select `contact_cfl=false` before calling update():
+ * immediately without changing the scheme. Cross-setting compatibility (method, 2D MFEM mesh, and registered CFL
+ * integration convention) is validated in init() and update(), so setters may be called in any order.
+ * @note Axisymmetric Common Plane CFL requires compatible data registered with registerMfemContactCfl(). For
+ * MeridionalSurface data, the coefficient includes line measure against axisymmetric mass; the calculator applies the
+ * actual point's angular/radial factor. PhysicalSurface data already includes the revolved surface measure.
+ * CFL holds normals, overlap, and radial weights fixed and does not bound every coordinate derivative of the residual.
+ * Penetration criteria remain available without CFL data (Energy Mortar does not compute timestep votes):
  * @code{.cpp}
  * tribol::setTimestepCriteria(cs_id, {.current_gap = true, .velocity_projection = true, .contact_cfl = false});
  * tribol::enableTimestepVote(cs_id, true);
@@ -237,7 +239,7 @@ void enableQuadratureSubdivision( IndexT cs_id, bool enabled,
  * @param criteria Struct of boolean flags selecting active criteria.
  * @note All three criteria are selected by default. To request only contact CFL, set current_gap and
  * velocity_projection to false and call enableTimestepVote() with true.
- * @note Axisymmetric integration requires contact_cfl=false when timestep voting is enabled.
+ * @note Axisymmetric CFL requires registered data with compatible integration conventions before update().
  * @note Use the same criteria on every MPI rank in the coupling scheme.
  */
 void setTimestepCriteria( IndexT cs_id, TimestepCriteria criteria );
@@ -430,8 +432,10 @@ void registerNodalVelocities( IndexT mesh_id, const RealT* vx, const RealT* vy, 
  * @param mesh_id Registered native contact mesh.
  * @param field One entry per surface element in connectivity order. Keep the array accessible to the execution
  * backend until replaced or the mesh is registered again. An empty view clears the field.
+ * @param settings Trace measure and contact integration convention. Defaults preserve Cartesian physical-surface data.
  */
-void registerContactCfl( IndexT mesh_id, ArrayViewT<const ContactCflElement> field );
+void registerContactCfl( IndexT mesh_id, ArrayViewT<const ContactCflElement> field,
+                         ContactCflDataSettings settings = {} );
 
 /*!
  * \brief Registers nodal reference coords on the contact surface. Reference coordinates refer to the original mesh

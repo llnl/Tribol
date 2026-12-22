@@ -71,7 +71,7 @@ struct CartesianIntegrationMeasure {
   }
 
   /** @brief Compare two Cartesian measures. @return Always true. */
-  TRIBOL_HOST_DEVICE constexpr bool operator==( const CartesianIntegrationMeasure& ) const = default;
+  TRIBOL_DEFAULT_HOST_DEVICE constexpr bool operator==( const CartesianIntegrationMeasure& ) const = default;
 };
 
 /**

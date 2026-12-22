@@ -185,6 +185,9 @@ class PairQuadratureRuleGenerator {
     if ( output.metadata.status != QuadratureStatus::Success ) {
       return output;
     }
+    for ( IndexT q = 0; q < output.metadata.num_required_points; ++q ) {
+      output.measure_factors[q] = 1.0;
+    }
     if constexpr ( Measure::depends_on_position ) {
       for ( IndexT q = 0; q < output.metadata.num_required_points; ++q ) {
         const MdSpan<const RealT, Geometry1::parametric_dim> parametric_coords1{
@@ -193,7 +196,8 @@ class PairQuadratureRuleGenerator {
             &output.geom2_parametric_coords( q, 0 ), Geometry2::parametric_dim };
         const auto point =
             mapping_.integrationSurfacePoint( geometry1, geometry2, parametric_coords1, parametric_coords2 );
-        output.weights[q] *= measure_.factor( point );
+        output.measure_factors[q] = measure_.factor( point );
+        output.weights[q] *= output.measure_factors[q];
       }
       output.metadata.warning = warning;
     }

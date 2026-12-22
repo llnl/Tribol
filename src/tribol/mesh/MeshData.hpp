@@ -272,6 +272,8 @@ class MeshData {
 
     /** @brief Trace and local bulk data indexed by surface element, empty if unregistered. */
     TRIBOL_HOST_DEVICE ArrayViewT<const ContactCflElement> contactCfl() const { return m_contact_cfl; }
+    /** @brief Return the integration convention of the registered CFL entries. */
+    TRIBOL_HOST_DEVICE const ContactCflDataSettings& contactCflSettings() const { return m_contact_cfl_settings; }
 
     /**
      * @brief Is the nodal response vector populated?
@@ -458,6 +460,7 @@ class MeshData {
     const MultiViewArrayView<const RealT> m_vel;
 
     const ArrayViewT<const ContactCflElement> m_contact_cfl;  ///< Current surface CFL entries.
+    const ContactCflDataSettings m_contact_cfl_settings;      ///< Measure convention of the current CFL entries.
 
     /// Array of views of nodal response data
     const MultiViewArrayView<RealT> m_response;
@@ -672,8 +675,13 @@ class MeshData {
    */
   bool hasVelocity() const { return !m_vel.empty(); }
 
-  /** @brief Reference the host's surface CFL data. @param field One entry per surface element. */
-  void setContactCfl( ArrayViewT<const ContactCflElement> field ) { m_contact_cfl = field; }
+  /** @brief Reference the host's surface CFL data.
+   * @param field One entry per surface element. @param settings Integration convention of the entries. */
+  void setContactCfl( ArrayViewT<const ContactCflElement> field, ContactCflDataSettings settings = {} )
+  {
+    m_contact_cfl = field;
+    m_contact_cfl_settings = settings;
+  }
 
   /**
    * @brief Set the pointers to the nodal response data
@@ -744,6 +752,7 @@ class MeshData {
   MultiArrayView<const RealT> m_disp;                 ///< Nodal displacements
   MultiArrayView<const RealT> m_vel;                  ///< Nodal velocity
   ArrayViewT<const ContactCflElement> m_contact_cfl;  ///< Host or MFEM storage in connectivity order.
+  ContactCflDataSettings m_contact_cfl_settings{};    ///< Integration convention of the host CFL data.
   MultiArrayView<RealT> m_response;                   ///< Nodal responses (forces)
 
   ArrayT<RealT, 2> m_node_n;  ///< Outward unit node normals
