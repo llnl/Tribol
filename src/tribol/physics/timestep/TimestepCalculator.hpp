@@ -107,8 +107,8 @@ class TimestepCalculator {
                   cfl && ( mesh1.contactCfl().size() != mesh1.numberOfElements() ||
                            mesh2.contactCfl().size() != mesh2.numberOfElements() ),
                   cfl && !( factor > 0.0 && std::isfinite( factor ) ),
-                  cfl && ( !mesh1.contactCflSettings().isValid() || !mesh2.contactCflSettings().isValid() ||
-                           !( mesh1.contactCflSettings() == mesh2.contactCflSettings() ) ) };
+                  cfl && ( !mesh1.contactCflConvention().isValid() || !mesh2.contactCflConvention().isValid() ||
+                           !( mesh1.contactCflConvention() == mesh2.contactCflConvention() ) ) };
 #ifdef TRIBOL_USE_MPI
     if ( settings_.use_mpi ) {
       MPI_Allreduce( MPI_IN_PLACE, errors, 5, MPI_INT, MPI_MAX, settings_.communicator );
@@ -226,18 +226,18 @@ class TimestepCalculator {
       const auto& integral = make_pair_integral( pair_index );
       const auto rule = integral.ruleGenerator().generate( geometry1, geometry2 );
       if ( criteria.contact_cfl ) {
-        const auto& data_settings = mesh1.contactCflSettings();
+        const auto& data_convention = mesh1.contactCflConvention();
         const auto& measure = integral.ruleGenerator().integrationMeasure();
         bool compatible;
         if constexpr ( requires {
                          measure.radialComponent();
                          measure.angularMeasure();
                        } ) {
-          compatible = data_settings.integration_measure.enabled &&
-                       data_settings.integration_measure.radial_component == measure.radialComponent() &&
-                       data_settings.integration_measure.angular_measure == measure.angularMeasure();
+          compatible = data_convention.integration_measure.enabled &&
+                       data_convention.integration_measure.radial_component == measure.radialComponent() &&
+                       data_convention.integration_measure.angular_measure == measure.angularMeasure();
         } else {
-          compatible = !data_settings.integration_measure.enabled;
+          compatible = !data_convention.integration_measure.enabled;
         }
         if ( !compatible || rule.metadata.status != QuadratureStatus::Success ) {
           min_dt.min( 0.0 );
@@ -246,7 +246,7 @@ class TimestepCalculator {
         // Inspect the complete rule before a point can vote or an early return can hide an invalid later weight.
         for ( IndexT q = 0; q < rule.metadata.num_required_points; ++q ) {
           if ( !( rule.weights[q] >= 0.0 && std::isfinite( rule.weights[q] ) ) ||
-               ( data_settings.trace_measure == ContactCflTraceMeasure::MeridionalSurface &&
+               ( data_convention.trace_measure == ContactCflTraceMeasure::MeridionalSurface &&
                  !( rule.measure_factors[q] >= 0.0 && std::isfinite( rule.measure_factors[q] ) ) ) ) {
             min_dt.min( 0.0 );
             return;
@@ -313,7 +313,7 @@ class TimestepCalculator {
           // Meridional trace data is measured against axisymmetric mass; convert its contact contribution using the
           // same radial factor as force integration. Physical-surface trace data already includes that measure.
           const RealT measure_factor =
-              mesh1.contactCflSettings().trace_measure == ContactCflTraceMeasure::MeridionalSurface
+              mesh1.contactCflConvention().trace_measure == ContactCflTraceMeasure::MeridionalSurface
                   ? rule.measure_factors[point_index]
                   : 1.0;
           min_dt.min( ContactCflTimestepCriterion::evaluate( mesh1.contactCfl()[element1], mesh2.contactCfl()[element2],

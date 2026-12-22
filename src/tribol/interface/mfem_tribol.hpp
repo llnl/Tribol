@@ -270,11 +270,11 @@ void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v );
  * @param boundary One host entry per local parent boundary element in MFEM order. Only contact entries are used.
  * See ContactCflElement for units and the relation to the local bulk timestep.
  * LOR children inherit their parent values. Repeat registration and decomposition update when values change.
- * @param settings Trace measure and contact integration convention. MeridionalSurface data uses length per mass
+ * @param convention Trace measure and contact integration convention. MeridionalSurface data uses length per mass
  * against the axisymmetric mass; Tribol applies the actual quadrature-point radial factor to contact frequency squared.
  */
 void registerMfemContactCfl( IndexT cs_id, std::span<const ContactCflElement> boundary,
-                             ContactCflDataSettings settings = {} );
+                             ContactCflDataConvention convention = {} );
 
 /**
  * @brief Registers a reference coord field on a MFEM mesh-defined coupling scheme

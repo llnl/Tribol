@@ -432,10 +432,11 @@ void registerNodalVelocities( IndexT mesh_id, const RealT* vx, const RealT* vy, 
  * @param mesh_id Registered native contact mesh.
  * @param field One entry per surface element in connectivity order. Keep the array accessible to the execution
  * backend until replaced or the mesh is registered again. An empty view clears the field.
- * @param settings Trace measure and contact integration convention. Defaults preserve Cartesian physical-surface data.
+ * @param convention Trace measure and contact integration convention. Defaults preserve Cartesian physical-surface
+ * data.
  */
 void registerContactCfl( IndexT mesh_id, ArrayViewT<const ContactCflElement> field,
-                         ContactCflDataSettings settings = {} );
+                         ContactCflDataConvention convention = {} );
 
 /*!
  * \brief Registers nodal reference coords on the contact surface. Reference coordinates refer to the original mesh

@@ -551,12 +551,19 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_configuration_allows_any_setter_order_
   }
 }
 
-// Axisymmetric CFL retains the meridional trace data through empty contact ranks, repartitioning, LOR, and native
-// subdivision. Changing angular normalization cancels; changing radial direction requires fresh compatible data.
+// The fixture's contact boundaries span x in [0, 1] at y = 1 and 0.99. Taking y as radius gives the constant shared
+// radius 0.995 and penetration 0.01. The two penalties, 2 and 6, combine in series to give 2*6/(2+6) = 1.5.
+// Meridional coefficients 1/angle and 2/angle give contact frequency squared 1.5*angle*0.995*(3/angle), while the
+// larger bulk frequency squared is 16. The expected vote is therefore dt = 2/sqrt(16 + 1.5*0.995*3), independent
+// of angular normalization. Keep these supplied coefficients fixed across geometry modes to check their transfer.
+// Exercise linear contact, quadratic LOR, and native quadratic subdivision with one contact rank and with all ranks.
+// Other ranks have empty contact meshes in the one-rank solve, while the parent volume mesh remains distributed.
+// Changing the integration convention afterward without registering new CFL data must make update fail.
 TEST_P( MfemCommonPlaneTest, axisymmetric_cfl_transfers_data_and_rejects_stale_measures )
 {
   for ( const int order : { 1, 2 } ) {
     if ( order == 2 ) {
+      // Re-register after changing the parent coordinate space so quadratic LOR and native contact share that space.
       finalize();
       parent_mesh_->SetCurvature( order );
       coordinates_.reset();
@@ -578,6 +585,7 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_cfl_transfers_data_and_rejects_stale_m
       }
       for ( const RealT angle : { 1.0, AxisymmetricIntegrationOptions::full_revolution } ) {
         setAxisymmetricIntegration( coupling_scheme_id, { true, RadialComponent::Y, angle } );
+        // Supply values in parent boundary order; both contact representations must inherit the same parent data.
         std::vector<ContactCflElement> boundary( parent_mesh_->GetNBE(), { 0.0, 0.0 } );
         for ( int b = 0; b < parent_mesh_->GetNBE(); ++b ) {
           const int attribute = parent_mesh_->GetBdrAttribute( b );
@@ -587,11 +595,12 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_cfl_transfers_data_and_rejects_stale_m
             boundary[b] = { 2.0 / angle, 16.0 };
           }
         }
-        const ContactCflDataSettings data_settings{ ContactCflTraceMeasure::MeridionalSurface,
-                                                    { true, RadialComponent::Y, angle } };
-        registerMfemContactCfl( coupling_scheme_id, boundary, data_settings );
+        const ContactCflDataConvention data_convention{ ContactCflTraceMeasure::MeridionalSurface,
+                                                        { true, RadialComponent::Y, angle } };
+        registerMfemContactCfl( coupling_scheme_id, boundary, data_convention );
         setTimestepCriteria( coupling_scheme_id, { false, false, true } );
         enableTimestepVote( coupling_scheme_id, true );
+        // Concentrating contact on one rank and then distributing it must leave the global timestep unchanged.
         for ( const int contact_ranks : { 1, [&]() {
                                            int ranks;
                                            MPI_Comm_size( parent_mesh_->GetComm(), &ranks );
@@ -606,6 +615,7 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_cfl_transfers_data_and_rejects_stale_m
     }
     enableTimestepVote( coupling_scheme_id, false );
   }
+  // The retained data uses the last y-radius/full-revolution convention; this change requires fresh registration.
   enableTimestepVote( coupling_scheme_id, true );
   setAxisymmetricIntegration( coupling_scheme_id, { true, RadialComponent::X, 1.0 } );
   const bool abort_on_error = axom::slic::isAbortOnErrorsEnabled();

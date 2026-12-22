@@ -481,11 +481,47 @@ struct EnforcementOptions {
 
 /** @brief Host data for one surface element and its adjacent volume element.
  *
- * The trace coefficient bounds the integral of squared surface displacement divided by the volume mass quadratic
- * form. For a single face of an affine tensor-product element with constant density and exact integration, use
+ * @anchor contact_cfl_trace_coefficient
+ * @par Definition of the trace coefficient
+ * The host supplies the trace coefficient @f$C_e@f$ in inverse_mass_per_area. Let @f$v@f$ contain displacement degrees
+ * of freedom in the volume element connected to the contact face, and let @f$M_e@f$ be that element's contribution
+ * to the mass matrix used for time integration. The map @f$T_e@f$ evaluates this displacement on the contact boundary
+ * using the host's displacement interpolation and constraints. The coefficient is intended to satisfy
+ * @f[
+ * \int_{\Gamma_e} \lVert T_e v \rVert^2\,d\mu \le C_e\,v^{\mathsf{T}}M_e v
+ * \qquad\text{for every }v.
+ * @f]
+ * Here @f$\Gamma_e@f$ contains the contact boundary portions loading the same volume element. Multiple loaded faces
+ * and repeated coverage must be counted together. The left side measures squared boundary displacement; the right
+ * side uses the volume mass to weight the same displacement field. This is where the boundary interpolation and
+ * volume mass enter the coefficient.
+ *
+ * @par Surface measure and axisymmetric normalization
+ * ContactCflDataConvention specifies the measure @f$d\mu@f$. PhysicalSurface uses the measure of the contact surface:
+ * area in 3D, line length for Cartesian 2D, or @f$\theta r\,ds@f$ for axisymmetric contact. MeridionalSurface uses
+ * the contact edge length @f$ds@f$ in the 2D axisymmetric cross-section. In both axisymmetric conventions, @f$M_e@f$
+ * already includes the host's axisymmetric volume mass. The angular extent @f$\theta@f$ is angular_measure; it is
+ * @f$2\pi@f$ for a full revolution or 1 for per-radian quantities. Mass and contact forces must use the same angular
+ * normalization. MeridionalSurface coefficients have units of length per mass; axisymmetric PhysicalSurface
+ * coefficients have units of area per mass.
+ *
+ * @par Use in the contact CFL vote
+ * At an active contact quadrature point @f$q@f$, the calculator combines the two surface coefficients with the
+ * effective normal penalty stiffness @f$k_n@f$ used for the contact force:
+ * @f[
+ * \omega_c^2 = k_n s_q(C_1+C_2),\qquad
+ * \Delta t = \frac{\beta}{\sqrt{\omega_c^2+\max(\omega_{b,1}^2,\omega_{b,2}^2)}}.
+ * @f]
+ * For PhysicalSurface, @f$s_q=1@f$ because the coefficient already includes the contact surface measure. For
+ * MeridionalSurface, @f$s_q=\theta r_q@f$ converts the edge measure to the revolved surface measure. The radius
+ * @f$r_q@f$ is taken at the same integration-surface point used for the contact force. The value @f$\beta@f$ is the
+ * explicit integrator stability factor, and @f$\omega_{b,i}^2@f$ is bulk_frequency_squared for side @f$i@f$. Larger
+ * coefficients give a larger contact frequency and a smaller timestep. The calculation holds contact geometry fixed;
+ * an approximate host coefficient produces an approximate CFL estimate.
+ *
+ * For a single Cartesian face of an affine tensor-product element with constant density and exact integration, use
  * (p + 1)^2 / (density * height), where p is the volume basis order and height is volume divided by face area.
- * For multiple loaded faces or repeated coverage, the bound must cover their combined contributions.
- * Set the coefficient to zero for a rigid side. For a local bulk timestep before safety factors, supply
+ * Set the trace coefficient to zero for a rigid side. For a local bulk timestep before safety factors, supply
  * bulk_frequency_squared = (stability_factor / local_bulk_timestep)^2. Zero omits the bulk contribution.
  */
 struct ContactCflElement {
@@ -573,12 +609,13 @@ enum class ContactCflTraceMeasure
 
 /** @brief Integration convention for contact CFL data, shared by all elements of a registered mesh.
  *
- * PhysicalSurface preserves existing registration behavior. For axisymmetric MeridionalSurface data, the trace
- * coefficient bounds line integration against the axisymmetric mass and has units of length per mass. The calculator
- * multiplies the contact frequency squared by angular_measure * r exactly once. The host mass must use the same
- * angular normalization. This estimate holds contact geometry fixed.
+ * PhysicalSurface data includes the contact integration measure in the registered coefficient. The calculator uses
+ * it with the penalty stiffness directly. For axisymmetric MeridionalSurface data, the coefficient uses contact edge
+ * length and axisymmetric volume mass, so the calculator also applies angular_measure * r at the contact point.
+ * Mass and contact forces must use the same angular normalization. See ContactCflElement for the definition and CFL
+ * formula. This estimate holds contact geometry fixed.
  */
-struct ContactCflDataSettings {
+struct ContactCflDataConvention {
   ContactCflTraceMeasure trace_measure = ContactCflTraceMeasure::PhysicalSurface;  ///< Registered trace measure.
   AxisymmetricIntegrationOptions integration_measure{};  ///< Contact measure covered by the registered data.
 
@@ -598,7 +635,7 @@ struct ContactCflDataSettings {
   }
 
   /** @brief Compare registered conventions. @param other Settings to compare. @return Whether conventions match. */
-  TRIBOL_HOST_DEVICE bool operator==( const ContactCflDataSettings& other ) const
+  TRIBOL_HOST_DEVICE bool operator==( const ContactCflDataConvention& other ) const
   {
     return trace_measure == other.trace_measure && matches( other.integration_measure );
   }

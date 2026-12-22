@@ -97,8 +97,8 @@ bool validateAxisymmetricIntegration( CouplingScheme& cs, const AxisymmetricInte
   }
   if ( cs.getParameters().enable_timestep_vote && cs.getParameters().timestep_criteria.contact_cfl ) {
     const auto& data = *cs.getMfemMeshData();
-    if ( !data.HasContactCfl() || !data.GetContactCflSettings().isValid() ||
-         !data.GetContactCflSettings().matches( options ) ) {
+    if ( !data.HasContactCfl() || !data.GetContactCflConvention().isValid() ||
+         !data.GetContactCflConvention().matches( options ) ) {
       SLIC_ERROR_ROOT( "Axisymmetric contact CFL requires registered data with compatible integration settings." );
       return false;
     }

@@ -275,7 +275,7 @@ class MeshData {
     /** @brief Trace and local bulk data indexed by surface element, empty if unregistered. */
     TRIBOL_HOST_DEVICE ArrayViewT<const ContactCflElement> contactCfl() const { return m_contact_cfl; }
     /** @brief Return the integration convention of the registered CFL entries. */
-    TRIBOL_HOST_DEVICE const ContactCflDataSettings& contactCflSettings() const { return m_contact_cfl_settings; }
+    TRIBOL_HOST_DEVICE const ContactCflDataConvention& contactCflConvention() const { return m_contact_cfl_convention; }
 
     /**
      * @brief Is the nodal response vector populated?
@@ -462,7 +462,7 @@ class MeshData {
     const MultiViewArrayView<const RealT> m_vel;
 
     const ArrayViewT<const ContactCflElement> m_contact_cfl;  ///< Current surface CFL entries.
-    const ContactCflDataSettings m_contact_cfl_settings;      ///< Measure convention of the current CFL entries.
+    const ContactCflDataConvention m_contact_cfl_convention;  ///< Measure convention of the current CFL entries.
 
     /// Array of views of nodal response data
     const MultiViewArrayView<RealT> m_response;
@@ -678,11 +678,11 @@ class MeshData {
   bool hasVelocity() const { return !m_vel.empty(); }
 
   /** @brief Reference the host's surface CFL data.
-   * @param field One entry per surface element. @param settings Integration convention of the entries. */
-  void setContactCfl( ArrayViewT<const ContactCflElement> field, ContactCflDataSettings settings = {} )
+   * @param field One entry per surface element. @param convention Integration convention of the entries. */
+  void setContactCfl( ArrayViewT<const ContactCflElement> field, ContactCflDataConvention convention = {} )
   {
     m_contact_cfl = field;
-    m_contact_cfl_settings = settings;
+    m_contact_cfl_convention = convention;
   }
 
   /**
@@ -749,13 +749,13 @@ class MeshData {
   MeshElemData m_element_data;   ///< method/enforcement specific element data
 
   // Nodal field data
-  MultiArrayView<const RealT> m_position;             ///< Coordinates of nodes in mesh
-  MultiArrayView<const RealT> m_ref_position;         ///< Reference coordinates of nodes in mesh
-  MultiArrayView<const RealT> m_disp;                 ///< Nodal displacements
-  MultiArrayView<const RealT> m_vel;                  ///< Nodal velocity
-  ArrayViewT<const ContactCflElement> m_contact_cfl;  ///< Host or MFEM storage in connectivity order.
-  ContactCflDataSettings m_contact_cfl_settings{};    ///< Integration convention of the host CFL data.
-  MultiArrayView<RealT> m_response;                   ///< Nodal responses (forces)
+  MultiArrayView<const RealT> m_position;               ///< Coordinates of nodes in mesh
+  MultiArrayView<const RealT> m_ref_position;           ///< Reference coordinates of nodes in mesh
+  MultiArrayView<const RealT> m_disp;                   ///< Nodal displacements
+  MultiArrayView<const RealT> m_vel;                    ///< Nodal velocity
+  ArrayViewT<const ContactCflElement> m_contact_cfl;    ///< Host or MFEM storage in connectivity order.
+  ContactCflDataConvention m_contact_cfl_convention{};  ///< Integration convention of the host CFL data.
+  MultiArrayView<RealT> m_response;                     ///< Nodal responses (forces)
 
   ArrayT<RealT, 2> m_node_n;  ///< Outward unit node normals
 
