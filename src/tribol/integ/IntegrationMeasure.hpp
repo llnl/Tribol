@@ -40,7 +40,6 @@ struct MeasureCheckResult {
 template <typename Measure, typename Geometry>
 concept CompatibleIntegrationMeasure =
     requires( const Measure& measure, const Geometry& geometry, const typename Geometry::Point& point ) {
-      { Measure::is_unit } -> std::convertible_to<bool>;
       { measure.checkGeometry( geometry ) } -> std::same_as<MeasureCheckResult>;
       { measure.factor( point ) } -> std::same_as<RealT>;
     };
@@ -52,8 +51,6 @@ concept CompatibleIntegrationMeasure =
  * surface contact.
  */
 struct CartesianIntegrationMeasure {
-  static constexpr bool is_unit = true;  ///< Weight factor is constant unity with no geometry checks.
-
   /** @brief Validate an entire surface element geometry. @tparam Geometry Surface element geometry type.
    * @return Always `{true, QuadratureWarning::None}`. */
   template <typename Geometry>
@@ -68,6 +65,18 @@ struct CartesianIntegrationMeasure {
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE constexpr RealT factor( const Point& TRIBOL_UNUSED_PARAM( point ) ) const
   {
     return 1.0;
+  }
+
+  /** @brief Leave Euclidean quadrature weights unchanged.
+   * @tparam Rule Pair quadrature rule type.
+   * @tparam Mapping Element-pair mapping type.
+   * @tparam Geometry1 First element geometry type.
+   * @tparam Geometry2 Second element geometry type. */
+  template <typename Rule, typename Mapping, typename Geometry1, typename Geometry2>
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE constexpr void scaleWeights(
+      Rule& TRIBOL_UNUSED_PARAM( rule ), const Mapping& TRIBOL_UNUSED_PARAM( mapping ),
+      const Geometry1& TRIBOL_UNUSED_PARAM( geometry1 ), const Geometry2& TRIBOL_UNUSED_PARAM( geometry2 ) ) const
+  {
   }
 
   /** @brief Compare two Cartesian measures. @return Always true. */
@@ -85,7 +94,6 @@ struct CartesianIntegrationMeasure {
  */
 class AxisymmetricIntegrationMeasure {
  public:
-  static constexpr bool is_unit = false;  ///< Weight factor depends on current integration-surface radius.
   static constexpr RealT full_revolution = 2.0 * std::numbers::pi_v<RealT>;  ///< Angular extent of a full revolution.
 
   /** @brief Construct a validated axisymmetric integration measure.
@@ -158,6 +166,39 @@ class AxisymmetricIntegrationMeasure {
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE RealT factor( const Point& point ) const
   {
     return angular_measure_ * radius( point );
+  }
+
+  /** @brief Multiply each quadrature weight by `angular_measure * r(x)` at the paired integration-surface point.
+   * @tparam Rule Pair quadrature rule type.
+   * @tparam Mapping Element-pair mapping providing integrationSurfacePoint().
+   * @tparam Geometry1 First two-dimensional element geometry type.
+   * @tparam Geometry2 Second two-dimensional element geometry type.
+   * @param rule Generated pair quadrature rule whose weights are scaled in place.
+   * @param mapping Element-pair mapping used to locate each physical integration point.
+   * @param geometry1 First current element geometry.
+   * @param geometry2 Second current element geometry. */
+  template <typename Rule, typename Mapping, typename Geometry1, typename Geometry2>
+    requires( Geometry1::spatial_dim == 2 && Geometry2::spatial_dim == 2 &&
+              requires( const Mapping& mapping, const Geometry1& geometry1, const Geometry2& geometry2,
+                        MdSpan<const RealT, Geometry1::parametric_dim> parametric_coords1,
+                        MdSpan<const RealT, Geometry2::parametric_dim> parametric_coords2 ) {
+                {
+                  mapping.integrationSurfacePoint( geometry1, geometry2, parametric_coords1, parametric_coords2 )
+                } -> std::same_as<typename Geometry1::Point>;
+              } )
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE void scaleWeights( Rule& rule, const Mapping& mapping,
+                                                             const Geometry1& geometry1,
+                                                             const Geometry2& geometry2 ) const
+  {
+    for ( IndexT q = 0; q < rule.metadata.num_required_points; ++q ) {
+      const MdSpan<const RealT, Geometry1::parametric_dim> parametric_coords1{ &rule.geom1_parametric_coords( q, 0 ),
+                                                                               Geometry1::parametric_dim };
+      const MdSpan<const RealT, Geometry2::parametric_dim> parametric_coords2{ &rule.geom2_parametric_coords( q, 0 ),
+                                                                               Geometry2::parametric_dim };
+      const auto point =
+          mapping.integrationSurfacePoint( geometry1, geometry2, parametric_coords1, parametric_coords2 );
+      rule.weights[q] *= factor( point );
+    }
   }
 
   /** @brief Compare fixed axisymmetric measure settings. @param other Settings to compare with this measure.

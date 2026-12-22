@@ -75,8 +75,8 @@ concept CompatibleQuadratureMappingAndGenerator =
     };
 
 /**
- * @brief Requires a measure compatible with both element geometries and, when position-dependent, a mapping that
- * supplies physical points on its integration surface.
+ * @brief Requires a measure compatible with both element geometries and able to scale generated pair quadrature
+ * weights using the mapping and element geometries.
  * @tparam Mapping Element-pair mapping type.
  * @tparam Generator Integration-surface rule generator type.
  * @tparam Measure Integration measure type.
@@ -85,14 +85,13 @@ template <typename Mapping, typename Generator, typename Measure>
 concept CompatibleQuadratureMeasure =
     CompatibleIntegrationMeasure<Measure, typename Mapping::Geometry1> &&
     CompatibleIntegrationMeasure<Measure, typename Mapping::Geometry2> &&
-    ( Measure::is_unit || requires( const Mapping& mapping, const typename Mapping::Geometry1& geometry1,
-                                    const typename Mapping::Geometry2& geometry2,
-                                    MdSpan<const RealT, Mapping::Geometry1::parametric_dim> parametric_coords1,
-                                    MdSpan<const RealT, Mapping::Geometry2::parametric_dim> parametric_coords2 ) {
-      {
-        mapping.integrationSurfacePoint( geometry1, geometry2, parametric_coords1, parametric_coords2 )
-      } -> std::same_as<typename Mapping::Geometry1::Point>;
-    } );
+    requires( const Measure& measure,
+              PairQuadratureRule<Mapping::Geometry1::parametric_dim, Mapping::Geometry2::parametric_dim,
+                                 Generator::max_num_points>& rule,
+              const Mapping& mapping, const typename Mapping::Geometry1& geometry1,
+              const typename Mapping::Geometry2& geometry2 ) {
+      measure.scaleWeights( rule, mapping, geometry1, geometry2 );
+    };
 
 /**
  * @brief Generate quadrature points in each element's parametric coordinates and physical weights, without retaining
@@ -159,17 +158,14 @@ class PairQuadratureRuleGenerator {
    */
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE Rule generate( const Geometry1& geometry1, const Geometry2& geometry2 ) const
   {
-    QuadratureWarning warning = QuadratureWarning::None;
-    if constexpr ( !Measure::is_unit ) {
-      const auto geom1_check = measure_.checkGeometry( geometry1 );
-      const auto geom2_check = measure_.checkGeometry( geometry2 );
-      if ( !geom1_check.valid || !geom2_check.valid ) {
-        Rule invalid{};
-        invalid.metadata = { QuadratureStatus::InvalidGeometry, 0 };
-        return invalid;
-      }
-      warning = detail::maxQuadratureWarning( geom1_check.warning, geom2_check.warning );
+    const auto geom1_check = measure_.checkGeometry( geometry1 );
+    const auto geom2_check = measure_.checkGeometry( geometry2 );
+    if ( !geom1_check.valid || !geom2_check.valid ) {
+      Rule invalid{};
+      invalid.metadata = { QuadratureStatus::InvalidGeometry, 0 };
+      return invalid;
     }
+    const auto warning = detail::maxQuadratureWarning( geom1_check.warning, geom2_check.warning );
     const auto integration_surface = mapping_.makeIntegrationSurface( geometry1, geometry2 );
     const auto integration_surface_rule = integration_surface_rule_generator_.generate( integration_surface );
     if ( integration_surface_rule.metadata.status != QuadratureStatus::Success ) {
@@ -184,18 +180,8 @@ class PairQuadratureRuleGenerator {
     if ( output.metadata.status != QuadratureStatus::Success ) {
       return output;
     }
-    if constexpr ( !Measure::is_unit ) {
-      for ( IndexT q = 0; q < output.metadata.num_required_points; ++q ) {
-        const MdSpan<const RealT, Geometry1::parametric_dim> parametric_coords1{
-            &output.geom1_parametric_coords( q, 0 ), Geometry1::parametric_dim };
-        const MdSpan<const RealT, Geometry2::parametric_dim> parametric_coords2{
-            &output.geom2_parametric_coords( q, 0 ), Geometry2::parametric_dim };
-        const auto point =
-            mapping_.integrationSurfacePoint( geometry1, geometry2, parametric_coords1, parametric_coords2 );
-        output.weights[q] *= measure_.factor( point );
-      }
-      output.metadata.warning = warning;
-    }
+    measure_.scaleWeights( output, mapping_, geometry1, geometry2 );
+    output.metadata.warning = warning;
     return output;
   }
 
