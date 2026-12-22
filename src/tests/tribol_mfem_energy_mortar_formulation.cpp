@@ -835,7 +835,7 @@ TEST( MfemEnergyMortarFormulation, axisymmetric_nodal_lagrange_multiplier_scales
   constexpr int contact_rank_count = 1;
 
   mfem::ParMesh mesh =
-      shared::ParMeshBuilder( MPI_COMM_WORLD, shared::MeshBuilder::SquareMesh( num_elements_x, num_elements_y ) );
+      shared::ParMeshBuilder( TRIBOL_COMM_WORLD, shared::MeshBuilder::SquareMesh( num_elements_x, num_elements_y ) );
   mfem::H1_FECollection coordinate_collection( linear_order, spatial_dim );
   mfem::ParFiniteElementSpace coordinate_space( &mesh, &coordinate_collection, spatial_dim );
   mfem::ParGridFunction coordinates( &coordinate_space );
@@ -884,12 +884,12 @@ TEST( MfemEnergyMortarFormulation, axisymmetric_nodal_lagrange_multiplier_scales
 
   mfem::Vector gap_diff( *axisym_result.gap );
   gap_diff.Add( -expected_gap_scale, cartesian_gap );
-  EXPECT_LT( std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, gap_diff, gap_diff ) ), 1.0e-11 );
+  EXPECT_LT( std::sqrt( mfem::InnerProduct( TRIBOL_COMM_WORLD, gap_diff, gap_diff ) ), 1.0e-11 );
 
   const mfem::Vector axisym_residual( tribol::getMfemContactResidual( coupling_scheme_id ) );
   mfem::Vector residual_scale_diff( axisym_residual );
   residual_scale_diff.Add( -angular_measure, per_radian_residual );
-  EXPECT_LT( std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, residual_scale_diff, residual_scale_diff ) ), 1.0e-11 );
+  EXPECT_LT( std::sqrt( mfem::InnerProduct( TRIBOL_COMM_WORLD, residual_scale_diff, residual_scale_diff ) ), 1.0e-11 );
 
   const auto axisym_df_dp = tribol::getMfemDfDp( coupling_scheme_id, shared::MemorySpace::Host );
   ASSERT_NE( axisym_df_dp, nullptr );
@@ -899,14 +899,15 @@ TEST( MfemEnergyMortarFormulation, axisymmetric_nodal_lagrange_multiplier_scales
   // Because residual = df_dp * multiplier for nodal Lagrange multipliers, both must match identically.
   mfem::Vector df_dp_residual_diff( axisym_df_dp_action );
   df_dp_residual_diff -= axisym_residual;
-  EXPECT_LT( std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, df_dp_residual_diff, df_dp_residual_diff ) ), 1.0e-11 );
+  EXPECT_LT( std::sqrt( mfem::InnerProduct( TRIBOL_COMM_WORLD, df_dp_residual_diff, df_dp_residual_diff ) ), 1.0e-11 );
 
   mfem::Vector df_dp_scale_diff( axisym_df_dp_action );
   df_dp_scale_diff.Add( -angular_measure, per_radian_df_dp_action );
-  EXPECT_LT( std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, df_dp_scale_diff, df_dp_scale_diff ) ), 1.0e-11 );
+  EXPECT_LT( std::sqrt( mfem::InnerProduct( TRIBOL_COMM_WORLD, df_dp_scale_diff, df_dp_scale_diff ) ), 1.0e-11 );
 
   // Contact energy for nodal LM is the inner product of multiplier and weighted gap.
-  EXPECT_NEAR( *axisym_result.energy, mfem::InnerProduct( MPI_COMM_WORLD, multiplier, *axisym_result.gap ), 1.0e-11 );
+  EXPECT_NEAR( *axisym_result.energy, mfem::InnerProduct( TRIBOL_COMM_WORLD, multiplier, *axisym_result.gap ),
+               1.0e-11 );
 }
 
 // Energy Mortar uses scalar transfer data for nodal assembly but returns gap and pressure through its result.

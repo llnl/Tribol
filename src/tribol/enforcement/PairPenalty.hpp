@@ -3,7 +3,10 @@
 //
 // SPDX-License-Identifier: (MIT)
 
-/** @file @brief Prepare fixed penalty stiffnesses for evaluating and differentiating element pairs. */
+/**
+ * @file
+ * @brief Prepare fixed penalty stiffnesses for evaluating and differentiating element pairs.
+ */
 #ifndef SRC_TRIBOL_ENFORCEMENT_PAIRPENALTY_HPP_
 #define SRC_TRIBOL_ENFORCEMENT_PAIRPENALTY_HPP_
 

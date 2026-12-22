@@ -3,7 +3,10 @@
 //
 // SPDX-License-Identifier: (MIT)
 
-/** @file @brief Compose surface-element subdivision with a linear subelement-pair quadrature generator. */
+/**
+ * @file
+ * @brief Compose surface-element subdivision with a linear subelement-pair quadrature generator.
+ */
 #ifndef SRC_TRIBOL_INTEG_SUBDIVIDEDPAIRQUADRATURERULEGENERATOR_HPP_
 #define SRC_TRIBOL_INTEG_SUBDIVIDEDPAIRQUADRATURERULEGENERATOR_HPP_
 
@@ -159,17 +162,14 @@ class SubdividedPairQuadratureRuleGenerator {
       return output;
     }
 
-    QuadratureWarning warning = QuadratureWarning::None;
     // Validate the entire curved element, since valid subelement vertices can miss an interior negative radius.
-    if constexpr ( IntegrationMeasure::depends_on_position ) {
-      const auto geom1_check = subelement_pair_generator_.integrationMeasure().checkGeometry( geometry1 );
-      const auto geom2_check = subelement_pair_generator_.integrationMeasure().checkGeometry( geometry2 );
-      if ( !geom1_check.valid || !geom2_check.valid ) {
-        output.metadata = { QuadratureStatus::InvalidGeometry, 0 };
-        return output;
-      }
-      warning = detail::maxQuadratureWarning( geom1_check.warning, geom2_check.warning );
+    const auto geom1_check = subelement_pair_generator_.integrationMeasure().checkGeometry( geometry1 );
+    const auto geom2_check = subelement_pair_generator_.integrationMeasure().checkGeometry( geometry2 );
+    if ( !geom1_check.valid || !geom2_check.valid ) {
+      output.metadata = { QuadratureStatus::InvalidGeometry, 0 };
+      return output;
     }
+    QuadratureWarning warning = detail::maxQuadratureWarning( geom1_check.warning, geom2_check.warning );
     IndexT output_point = 0;
     for ( int subelement1 = 0; subelement1 < num_subdivisions_; ++subelement1 ) {
       const auto subelement_geometry1 = makeSubelementGeometry( geometry1, subelement1 );

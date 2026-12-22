@@ -5,10 +5,10 @@
 
 #------------------------------------------------------------------------------
 
-if (DOXYGEN_FOUND)
-  add_subdirectory(doxygen)
+if (SPHINX_FOUND)
+  blt_add_sphinx_target(TARGET tribol_docs)
 endif()
 
-if (SPHINX_FOUND)
-  add_subdirectory(sphinx)
+if (DOXYGEN_FOUND)
+  add_subdirectory(doxygen)
 endif()

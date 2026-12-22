@@ -288,7 +288,7 @@ endif()
 
 if( MFEM_FOUND )
 
-  set(mfem_smoke_depends mfem gtest)
+  set(mfem_smoke_depends mfem gtest blt::mpi)
   blt_add_executable(
     NAME mfem_smoke_test
     SOURCES mfem_smoke.cpp
