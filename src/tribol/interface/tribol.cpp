@@ -21,6 +21,7 @@
 #endif
 
 #include "tribol/physics/Physics.hpp"
+#include "tribol/physics/ContactFormulationFactory.hpp"
 #include "tribol/physics/timestep/TimestepCalculator.hpp"
 #include "tribol/integ/QuadratureRuleGeneratorFactory.hpp"
 
@@ -237,6 +238,27 @@ void setQuadratureOrder( IndexT cs_id, int order )
   if ( cs->getParameters().quadrature_order != order ) {
     cs->getParameters().quadrature_order = order;
     cs->invalidateContactFormulation();
+  }
+}
+
+//------------------------------------------------------------------------------
+void setAxisymmetricIntegration( IndexT cs_id, AxisymmetricIntegrationOptions options )
+{
+  auto* cs = CouplingSchemeManager::getInstance().findData( cs_id );
+  if ( !cs ) {
+    SLIC_ERROR_ROOT( "setAxisymmetricIntegration requires a registered coupling scheme." );
+    return;
+  }
+  if ( !options.isValid() ) {
+    SLIC_ERROR_ROOT(
+        "Axisymmetric integration requires radial component 0 or 1 and a positive finite angular measure." );
+    return;
+  }
+  if ( !( cs->getParameters().axisymmetric_integration == options ) ) {
+    cs->getParameters().axisymmetric_integration = options;
+    if ( cs->usesContactFormulation() ) {
+      cs->invalidateContactFormulation();
+    }
   }
 }
 
@@ -1016,6 +1038,11 @@ int update( int cycle, RealT t, RealT& dt )
     auto& cs = cs_pair.second;
     const bool scheme_voting_enabled = cs.getParameters().enable_timestep_vote;
     voting_enabled = voting_enabled || scheme_voting_enabled;
+
+    if ( !detail::validateAxisymmetricIntegration( cs, cs.getParameters().axisymmetric_integration ) ) {
+      update_failed = true;
+      continue;
+    }
 
     int invalid_scheme = cs.init() ? 0 : 1;
 #ifdef TRIBOL_USE_MPI

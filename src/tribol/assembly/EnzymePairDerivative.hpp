@@ -285,6 +285,7 @@ class EnzymePairDerivative {
     }
     // Copy fields individually to keep structure padding out of Enzyme's type analysis.
     quadrature_metadata->status = pair_values_struct.quadrature_metadata.status;
+    quadrature_metadata->warning = pair_values_struct.quadrature_metadata.warning;
     quadrature_metadata->num_required_points = pair_values_struct.quadrature_metadata.num_required_points;
     *has_active_points = pair_values_struct.has_active_points;
   }

@@ -16,6 +16,7 @@
 
 #include <cassert>
 #include <type_traits>
+#include <utility>
 
 #include "tribol/common/ArrayTypes.hpp"
 #include "tribol/common/BasicTypes.hpp"
@@ -42,6 +43,13 @@ enum class QuadratureStatus
   InvalidGeometry        ///< Mapping rejected the supplied element geometry; discard output and report zero points.
 };
 
+/** @brief Nonfatal quadrature warnings recorded during pair evaluation and reported on the host. */
+enum class QuadratureWarning
+{
+  None,           ///< No warning was recorded.
+  NegativeRadius  ///< Axisymmetric integration encountered a finite negative radius.
+};
+
 /**
  * @brief Report a quadrature failure with a SLIC error outside differentiated calculations.
  * @param status Failed generation status; must not be Success.
@@ -55,6 +63,17 @@ MFEM_ENZYME_INACTIVE
     void reportQuadratureFailure( QuadratureStatus status );
 
 /**
+ * @brief Report a nonfatal quadrature warning with SLIC outside differentiated calculations.
+ * @param warning Warning recorded during pair evaluation; must not be None.
+ * @note Reports a SLIC warning if axisymmetric integration encountered a negative radius.
+ */
+[[gnu::noinline]]
+#ifdef TRIBOL_USE_ENZYME
+MFEM_ENZYME_INACTIVE
+#endif
+    void reportQuadratureWarning( QuadratureWarning warning );
+
+/**
  * @brief Reports the complete point count, even when the supplied storage is too small
  *
  * Success initializes every point below num_required_points; success with zero points means zero integration
@@ -63,43 +82,73 @@ MFEM_ENZYME_INACTIVE
  */
 struct QuadratureMetadata {
   QuadratureStatus status{ QuadratureStatus::Success };  ///< Whether the complete rule can be consumed.
+  QuadratureWarning warning{ QuadratureWarning::None };  ///< Nonfatal warning recorded during rule generation.
   IndexT num_required_points{ 0 };  ///< Complete count on success or overflow; zero for invalid geometry.
+
+  /** @brief Construct metadata without padding bytes between status, warning, and point count.
+   * @param status_in Completion status.
+   * @param num_required_points_in Complete count on success or overflow; zero for invalid geometry.
+   * @param warning_in Optional nonfatal warning recorded during rule generation. */
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE constexpr QuadratureMetadata(
+      QuadratureStatus status_in = QuadratureStatus::Success, IndexT num_required_points_in = 0,
+      QuadratureWarning warning_in = QuadratureWarning::None )
+      : status( status_in ), warning( warning_in ), num_required_points( num_required_points_in )
+  {
+  }
 };
 
 namespace detail {
 
 /**
- * @brief Find the most severe quadrature error across all pairs using the specified execution policy.
+ * @brief Return the higher-severity warning of two quadrature warnings.
+ * @param a First warning.
+ * @param b Second warning.
+ * @return Warning with the larger enumerator value.
+ */
+TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE constexpr QuadratureWarning maxQuadratureWarning( QuadratureWarning a,
+                                                                                          QuadratureWarning b )
+{
+  return static_cast<int>( a ) >= static_cast<int>( b ) ? a : b;
+}
+
+/**
+ * @brief Find the highest-severity quadrature error and warning across all pairs in one pass.
  * @tparam Exec Concrete execution policy.
  * @param metadata One metadata entry per pair in execution-accessible memory.
- * @return Highest-severity status present in the array, or Success when the array is empty.
+ * @return Most severe status and warning present in the array, or `{Success, None}` when empty.
  */
 template <ExecutionMode Exec>
-QuadratureStatus reduceQuadratureStatus( ArrayViewT<const QuadratureMetadata> metadata )
+std::pair<QuadratureStatus, QuadratureWarning> reduceQuadratureMetadata( ArrayViewT<const QuadratureMetadata> metadata )
 {
   ReduceMax<Exec, int> status( static_cast<int>( QuadratureStatus::Success ) );
+  ReduceMax<Exec, int> warning( static_cast<int>( QuadratureWarning::None ) );
   forAllExec<Exec>( metadata.size(), [=] TRIBOL_HOST_DEVICE( IndexT pair ) {
     status.max( static_cast<int>( metadata[pair].status ) );
+    warning.max( static_cast<int>( metadata[pair].warning ) );
   } );
-  return static_cast<QuadratureStatus>( status.get() );
+  return { static_cast<QuadratureStatus>( status.get() ), static_cast<QuadratureWarning>( warning.get() ) };
 }
 
 }  // namespace detail
 
 /**
- * @brief Check the quadrature metadata produced for all pairs and report a SLIC error for any failed rule.
+ * @brief Check the quadrature metadata produced for all pairs and report any error or warning through SLIC.
  * @tparam Exec Concrete execution mode used to populate the metadata.
  * @param metadata One preallocated metadata entry per pair.
  * Empty metadata passes the check.
  * @note Reports a SLIC error if a rule reports invalid geometry.
  * @note Reports a SLIC error if a rule reports insufficient quadrature capacity.
+ * @note Reports a SLIC warning if a rule records a nonfatal warning such as a negative axisymmetric radius.
  */
 template <ExecutionMode Exec>
 void checkPairQuadratureMetadata( const Array1D<QuadratureMetadata>& metadata )
 {
-  const auto status = detail::reduceQuadratureStatus<Exec>( metadata.view() );
+  const auto [status, warning] = detail::reduceQuadratureMetadata<Exec>( metadata.view() );
   if ( status != QuadratureStatus::Success ) {
     reportQuadratureFailure( status );
+  }
+  if ( warning != QuadratureWarning::None ) {
+    reportQuadratureWarning( warning );
   }
 }
 

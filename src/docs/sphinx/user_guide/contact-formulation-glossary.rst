@@ -248,8 +248,8 @@ Weighted gap
    basis function and dS is the physical integration measure.
 
 Tributary area
-   The basis-weighted integration measure ``A_i = integral(N_i dS)``. For line contact, this quantity has units of
-   length.
+   The basis-weighted integration measure ``A_i = integral(N_i dS)``. Cartesian line contact gives units of length;
+   a revolved surface measure gives units of area.
 
 Normalized gap
    The weighted gap divided by its tributary area, ``G_i / A_i``, where A_i is nonzero.
@@ -346,7 +346,8 @@ Timestep vote
 
 Trace coefficient
    A bound on the integral of squared displacement over a contact surface relative to the mass quadratic form of the
-   adjacent volume element. Its units are area per mass in 3D and length per mass in 2D.
+   adjacent volume element. Its units are area per mass for surface measures and length per mass for Cartesian line
+   measures. The surface measure and mass must use the same angular normalization for axisymmetric contact.
 
 Local bulk frequency
    The angular frequency associated with the adjacent volume element's undamped timestep limit.
