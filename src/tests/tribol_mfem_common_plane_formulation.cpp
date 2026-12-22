@@ -358,10 +358,12 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_registration_rebuilds_and_preserves_fo
   redecomposeAndUpdate();
   mfem::ParGridFunction lower_indicator( coordinate_space_.get() );
   lower_indicator = 0.0;
+  // Tell MFEM the CPU loop writes the indicator so the GPU true-DOF restriction reads the updated values.
+  auto* lower_indicator_values = lower_indicator.HostReadWrite();
   const auto upper_nodes = upperBodyNodes();
   for ( int node = 0; node < upper_nodes.Size(); ++node ) {
     if ( !upper_nodes[node] ) {
-      lower_indicator[coordinate_space_->DofToVDof( node, y_component )] = 1.0;
+      lower_indicator_values[coordinate_space_->DofToVDof( node, y_component )] = 1.0;
     }
   }
   mfem::Vector lower_true;

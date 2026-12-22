@@ -24,11 +24,17 @@ namespace redecomp {
 template <typename T>
 class BisecTree {
  public:
+  /// Mutable iterator over breadth-first levels.
   using BFSLevelIterator = typename axom::Array<axom::Array<T>>::ArrayIterator;
+  /// Immutable iterator over breadth-first levels.
   using ConstBFSLevelIterator = typename axom::Array<axom::Array<T>>::ConstArrayIterator;
+  /// Mutable iterator over nodes in one breadth-first level.
   using BFSNodeIterator = typename axom::Array<T>::ArrayIterator;
+  /// Immutable iterator over nodes in one breadth-first level.
   using ConstBFSNodeIterator = typename axom::Array<T>::ConstArrayIterator;
+  /// Mutable iterator pair identifying a breadth-first node.
   using BFSIterator = std::pair<BFSLevelIterator, BFSNodeIterator>;
+  /// Immutable iterator pair identifying a breadth-first node.
   using ConstBFSIterator = std::pair<ConstBFSLevelIterator, ConstBFSNodeIterator>;
 
   BisecTree() = default;
