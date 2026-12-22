@@ -25,6 +25,7 @@ namespace tribol {
 class SearchBase {
  public:
   virtual ~SearchBase() = default;
+  /// Find interface pairs and store them on the owning coupling scheme.
   virtual void findInterfacePairs() = 0;
 };
 

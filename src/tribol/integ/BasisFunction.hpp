@@ -48,7 +48,9 @@ struct FaceElementTraitsBase {
   // Face element traits expose only compile-time data and static operations, so they do not create objects.
   FaceElementTraitsBase() = delete;
 
+  /// Number of parametric coordinates used by the element.
   static constexpr int parametric_dim = ParametricDim;
+  /// Owning storage for one parametric point.
   using ParametricCoords = MdArray<RealT, parametric_dim>;
 
   /**
@@ -68,13 +70,17 @@ struct FaceElementTraitsBase {
 
 }  // namespace detail
 
+/** @brief Traits for a two-node linear edge embedded in 2D. */
 template <>
 struct FaceElementTraits<EDGE, LINEAR_LAGRANGE>
     : detail::FaceElementTraitsBase<FaceElementTraits<EDGE, LINEAR_LAGRANGE>, 1> {
+  /// Shared traits base type.
   using Base = detail::FaceElementTraitsBase<FaceElementTraits<EDGE, LINEAR_LAGRANGE>, 1>;
   using Base::getParametricNodeCoords;
 
+  /// Number of element nodes.
   static constexpr int num_nodes = 2;
+  /// Number of physical coordinates.
   static constexpr int spatial_dim = 2;
 
   /**
@@ -92,13 +98,17 @@ struct FaceElementTraits<EDGE, LINEAR_LAGRANGE>
   }
 };
 
+/** @brief Traits for a three-node quadratic edge embedded in 2D. */
 template <>
 struct FaceElementTraits<EDGE, QUADRATIC_LAGRANGE>
     : detail::FaceElementTraitsBase<FaceElementTraits<EDGE, QUADRATIC_LAGRANGE>, 1> {
+  /// Shared traits base type.
   using Base = detail::FaceElementTraitsBase<FaceElementTraits<EDGE, QUADRATIC_LAGRANGE>, 1>;
   using Base::getParametricNodeCoords;
 
+  /// Number of element nodes.
   static constexpr int num_nodes = 3;
+  /// Number of physical coordinates.
   static constexpr int spatial_dim = 2;
 
   /**
@@ -118,13 +128,17 @@ struct FaceElementTraits<EDGE, QUADRATIC_LAGRANGE>
   }
 };
 
+/** @brief Traits for a three-node linear triangle embedded in 3D. */
 template <>
 struct FaceElementTraits<TRIANGLE, LINEAR_LAGRANGE>
     : detail::FaceElementTraitsBase<FaceElementTraits<TRIANGLE, LINEAR_LAGRANGE>, 2> {
+  /// Shared traits base type.
   using Base = detail::FaceElementTraitsBase<FaceElementTraits<TRIANGLE, LINEAR_LAGRANGE>, 2>;
   using Base::getParametricNodeCoords;
 
+  /// Number of element nodes.
   static constexpr int num_nodes = 3;
+  /// Number of physical coordinates.
   static constexpr int spatial_dim = 3;
 
   /**
@@ -143,13 +157,17 @@ struct FaceElementTraits<TRIANGLE, LINEAR_LAGRANGE>
   }
 };
 
+/** @brief Traits for a four-node linear quadrilateral embedded in 3D. */
 template <>
 struct FaceElementTraits<QUAD, LINEAR_LAGRANGE>
     : detail::FaceElementTraitsBase<FaceElementTraits<QUAD, LINEAR_LAGRANGE>, 2> {
+  /// Shared traits base type.
   using Base = detail::FaceElementTraitsBase<FaceElementTraits<QUAD, LINEAR_LAGRANGE>, 2>;
   using Base::getParametricNodeCoords;
 
+  /// Number of element nodes.
   static constexpr int num_nodes = 4;
+  /// Number of physical coordinates.
   static constexpr int spatial_dim = 3;
 
   /**
@@ -168,13 +186,17 @@ struct FaceElementTraits<QUAD, LINEAR_LAGRANGE>
   }
 };
 
+/** @brief Traits for a nine-node quadratic quadrilateral embedded in 3D. */
 template <>
 struct FaceElementTraits<QUAD, QUADRATIC_LAGRANGE>
     : detail::FaceElementTraitsBase<FaceElementTraits<QUAD, QUADRATIC_LAGRANGE>, 2> {
+  /// Shared traits base type.
   using Base = detail::FaceElementTraitsBase<FaceElementTraits<QUAD, QUADRATIC_LAGRANGE>, 2>;
   using Base::getParametricNodeCoords;
 
+  /// Number of element nodes.
   static constexpr int num_nodes = 9;
+  /// Number of physical coordinates.
   static constexpr int spatial_dim = 3;
 
   /**
@@ -274,6 +296,7 @@ TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE inline void evalQuadraticLagrange1DDeriv
  * parametric_dim entries. Both methods use caller-provided arrays so contact kernels can evaluate bases without
  * allocation.
  */
+/** @brief Basis values and parametric derivatives for supported face elements. */
 template <InterfaceElementType Element, FaceOrderType Order>
 struct BasisFunction;
 
@@ -296,17 +319,27 @@ concept FiniteElementBasis =
       { Basis::eval( parametric_coords, basis_values ) } -> std::same_as<void>;
     };
 
+/** @brief Linear Lagrange basis on the normalized edge. */
 template <>
 struct BasisFunction<EDGE, LINEAR_LAGRANGE> : FaceElementTraits<EDGE, LINEAR_LAGRANGE> {
   static constexpr int size_basis =
       FaceElementTraits<EDGE, LINEAR_LAGRANGE>::num_nodes;  ///< Number of basis functions.
 
+  /**
+   * @brief Evaluate basis values at a parametric point.
+   * @param parametric_coords Parametric coordinate on the edge.
+   * @param basis_values Output basis values in local-node order.
+   */
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static void eval( MdSpan<const RealT, parametric_dim> parametric_coords,
                                                             MdSpan<RealT, size_basis> basis_values )
   {
     detail::evalLinearLagrange1D( parametric_coords[0], basis_values );
   }
 
+  /**
+   * @brief Evaluate basis derivatives with respect to the parametric coordinate.
+   * @param parametric_derivatives Output derivative values in local-node order.
+   */
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static void evalParametricDerivatives(
       MdSpan<const RealT, parametric_dim>, MdSpan<RealT, size_basis, parametric_dim> parametric_derivatives )
   {
@@ -315,17 +348,28 @@ struct BasisFunction<EDGE, LINEAR_LAGRANGE> : FaceElementTraits<EDGE, LINEAR_LAG
   }
 };
 
+/** @brief Quadratic Lagrange basis on the normalized edge. */
 template <>
 struct BasisFunction<EDGE, QUADRATIC_LAGRANGE> : FaceElementTraits<EDGE, QUADRATIC_LAGRANGE> {
   static constexpr int size_basis =
       FaceElementTraits<EDGE, QUADRATIC_LAGRANGE>::num_nodes;  ///< Number of basis functions.
 
+  /**
+   * @brief Evaluate basis values at a parametric point.
+   * @param parametric_coords Parametric coordinate on the edge.
+   * @param basis_values Output basis values in local-node order.
+   */
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static void eval( MdSpan<const RealT, parametric_dim> parametric_coords,
                                                             MdSpan<RealT, size_basis> basis_values )
   {
     detail::evalQuadraticLagrange1D( parametric_coords[0], basis_values );
   }
 
+  /**
+   * @brief Evaluate basis derivatives with respect to the parametric coordinate.
+   * @param parametric_coords Parametric coordinate on the edge.
+   * @param parametric_derivatives Output derivative values in local-node order.
+   */
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static void evalParametricDerivatives(
       MdSpan<const RealT, parametric_dim> parametric_coords,
       MdSpan<RealT, size_basis, parametric_dim> parametric_derivatives )
@@ -336,11 +380,17 @@ struct BasisFunction<EDGE, QUADRATIC_LAGRANGE> : FaceElementTraits<EDGE, QUADRAT
   }
 };
 
+/** @brief Linear Lagrange basis on the standard triangle. */
 template <>
 struct BasisFunction<TRIANGLE, LINEAR_LAGRANGE> : FaceElementTraits<TRIANGLE, LINEAR_LAGRANGE> {
   static constexpr int size_basis =
       FaceElementTraits<TRIANGLE, LINEAR_LAGRANGE>::num_nodes;  ///< Number of basis functions.
 
+  /**
+   * @brief Evaluate basis values at a parametric point.
+   * @param parametric_coords Parametric coordinates in the standard triangle.
+   * @param basis_values Output basis values in local-node order.
+   */
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static void eval( MdSpan<const RealT, parametric_dim> parametric_coords,
                                                             MdSpan<RealT, size_basis> basis_values )
   {
@@ -349,6 +399,10 @@ struct BasisFunction<TRIANGLE, LINEAR_LAGRANGE> : FaceElementTraits<TRIANGLE, LI
     basis_values[2] = parametric_coords[1];
   }
 
+  /**
+   * @brief Evaluate basis derivatives with respect to the parametric coordinates.
+   * @param parametric_derivatives Output derivative values in local-node order.
+   */
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static void evalParametricDerivatives(
       MdSpan<const RealT, parametric_dim>, MdSpan<RealT, size_basis, parametric_dim> parametric_derivatives )
   {
@@ -361,11 +415,17 @@ struct BasisFunction<TRIANGLE, LINEAR_LAGRANGE> : FaceElementTraits<TRIANGLE, LI
   }
 };
 
+/** @brief Linear Lagrange basis on the normalized quadrilateral. */
 template <>
 struct BasisFunction<QUAD, LINEAR_LAGRANGE> : FaceElementTraits<QUAD, LINEAR_LAGRANGE> {
   static constexpr int size_basis =
       FaceElementTraits<QUAD, LINEAR_LAGRANGE>::num_nodes;  ///< Number of basis functions.
 
+  /**
+   * @brief Evaluate basis values at a parametric point.
+   * @param parametric_coords Parametric coordinates in the normalized quadrilateral.
+   * @param basis_values Output basis values in local-node order.
+   */
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static void eval( MdSpan<const RealT, parametric_dim> parametric_coords,
                                                             MdSpan<RealT, size_basis> basis_values )
   {
@@ -381,6 +441,11 @@ struct BasisFunction<QUAD, LINEAR_LAGRANGE> : FaceElementTraits<QUAD, LINEAR_LAG
     basis_values[3] = x_values[0] * y_values[1];
   }
 
+  /**
+   * @brief Evaluate basis derivatives with respect to the parametric coordinates.
+   * @param parametric_coords Parametric coordinates in the normalized quadrilateral.
+   * @param parametric_derivatives Output derivative values in local-node order.
+   */
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static void evalParametricDerivatives(
       MdSpan<const RealT, parametric_dim> parametric_coords,
       MdSpan<RealT, size_basis, parametric_dim> parametric_derivatives )
@@ -404,11 +469,17 @@ struct BasisFunction<QUAD, LINEAR_LAGRANGE> : FaceElementTraits<QUAD, LINEAR_LAG
   }
 };
 
+/** @brief Quadratic Lagrange basis on the normalized quadrilateral. */
 template <>
 struct BasisFunction<QUAD, QUADRATIC_LAGRANGE> : FaceElementTraits<QUAD, QUADRATIC_LAGRANGE> {
   static constexpr int size_basis =
       FaceElementTraits<QUAD, QUADRATIC_LAGRANGE>::num_nodes;  ///< Number of basis functions.
 
+  /**
+   * @brief Evaluate basis values at a parametric point.
+   * @param parametric_coords Parametric coordinates in the normalized quadrilateral.
+   * @param basis_values Output basis values in local-node order.
+   */
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static void eval( MdSpan<const RealT, parametric_dim> parametric_coords,
                                                             MdSpan<RealT, size_basis> basis_values )
   {
@@ -430,6 +501,11 @@ struct BasisFunction<QUAD, QUADRATIC_LAGRANGE> : FaceElementTraits<QUAD, QUADRAT
     basis_values[8] = x_values[2] * y_values[2];
   }
 
+  /**
+   * @brief Evaluate basis derivatives with respect to the parametric coordinates.
+   * @param parametric_coords Parametric coordinates in the normalized quadrilateral.
+   * @param parametric_derivatives Output derivative values in local-node order.
+   */
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static void evalParametricDerivatives(
       MdSpan<const RealT, parametric_dim> parametric_coords,
       MdSpan<RealT, size_basis, parametric_dim> parametric_derivatives )

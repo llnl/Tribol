@@ -39,10 +39,15 @@ namespace tribol {
 template <int SpatialDim>
 class GridSearch : public CoarseSearch {
  public:
+  /// Axis-aligned bounding box type.
   using BoundingBox = axom::primal::BoundingBox<RealT, SpatialDim>;
+  /// Physical point type.
   using Point = axom::primal::Point<RealT, SpatialDim>;
+  /// Axom implicit grid type.
   using ImplicitGrid = axom::spin::ImplicitGrid<SpatialDim, axom::SEQ_EXEC, int>;
+  /// Axom spatial vector type.
   using SpaceVector = typename ImplicitGrid::SpaceVec;
+  /// Axom spatial bounding box type.
   using SpatialBoundingBox = typename ImplicitGrid::SpatialBoundingBox;
 
   /**

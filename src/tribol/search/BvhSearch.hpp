@@ -42,9 +42,13 @@ namespace tribol {
 template <int SpatialDim, ExecutionMode Exec>
 class BvhSearch : public CoarseSearch {
  public:
+  /// Axom execution space used by this search.
   using AxomExecSpace = typename toAxomExecSpace<Exec>::type;
+  /// Axom bounding volume hierarchy type.
   using Bvh = axom::spin::BVH<SpatialDim, AxomExecSpace, RealT>;
+  /// Bounding box type stored in the hierarchy.
   using BoundingBox = typename Bvh::BoxType;
+  /// Physical point type.
   using Point = axom::primal::Point<RealT, SpatialDim>;
 
   /**
