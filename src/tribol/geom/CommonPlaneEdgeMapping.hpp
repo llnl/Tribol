@@ -35,6 +35,22 @@ struct CommonPlaneEdgeMapping {
     Vector tangent;  ///< Unit direction along the integration line.
   };
 
+  /** @brief Return the midpoint of two paired physical points on edge1 and edge2.
+   *
+   * Because the common-plane normal bisects -normal1 and normal2, the paired midpoints trace a straight line parallel
+   * to the common line with identical arc length, while remaining inside the convex hull of both edges.
+   * @param edge1 First current edge.
+   * @param edge2 Second current edge.
+   * @param parametric_coords1 Element parametric coordinate on edge1.
+   * @param parametric_coords2 Element parametric coordinate on edge2.
+   * @return Midpoint of the two paired physical points. */
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE static Point integrationSurfacePoint(
+      const Geometry1& edge1, const Geometry2& edge2, MdSpan<const RealT, Geometry1::parametric_dim> parametric_coords1,
+      MdSpan<const RealT, Geometry2::parametric_dim> parametric_coords2 )
+  {
+    return Point::lerp( edge1.position( parametric_coords1 ), edge2.position( parametric_coords2 ), 0.5 );
+  }
+
   /**
    * @brief Compute the common line used for projection and contact tractions.
    * @param edge1 First current edge.

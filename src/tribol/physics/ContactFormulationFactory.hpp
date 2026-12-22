@@ -7,6 +7,7 @@
 #define SRC_TRIBOL_PHYSICS_CONTACTFORMULATIONFACTORY_HPP_
 
 #include "tribol/physics/ContactFormulation.hpp"
+#include "tribol/common/Parameters.hpp"
 #include <memory>
 
 namespace tribol {
@@ -24,6 +25,14 @@ class CouplingScheme;
 std::unique_ptr<ContactFormulation> createContactFormulation( CouplingScheme* cs );
 
 namespace detail {
+/** @brief Validate a proposed integration measure and the scheme's supported geometry and timestep criteria.
+ * @param cs Registered coupling scheme; no configuration is changed.
+ * @param options Proposed axisymmetric integration options.
+ * @return True for Cartesian integration or a supported axisymmetric configuration.
+ * @note Reports a SLIC error for invalid settings, non-MFEM or non-formulation schemes, non-2D geometry, or enabled
+ * axisymmetric CFL voting. */
+bool validateAxisymmetricIntegration( CouplingScheme& cs, const AxisymmetricIntegrationOptions& options );
+
 /**
  * @brief Validate the supported Common Plane formulation configuration before selecting or rebuilding it.
  * @param cs Registered coupling scheme; no configuration is changed.

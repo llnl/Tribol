@@ -6,6 +6,10 @@
 #ifndef SRC_TRIBOL_COMMON_PARAMETERS_HPP_
 #define SRC_TRIBOL_COMMON_PARAMETERS_HPP_
 
+// Standard includes
+#include <cmath>
+#include <numbers>
+
 // Shared includes
 #include "tribol/common/BasicTypes.hpp"
 
@@ -516,6 +520,50 @@ struct TimestepCriteria {
   }
 };
 
+/** @brief Selects which coordinate supplies radius in a two-dimensional meridional plane. */
+enum class RadialComponent
+{
+  X = 0,  ///< First coordinate: (r, z).
+  Y = 1   ///< Second coordinate: (z, r).
+};
+
+/**
+ * @brief Selects optional surface-of-revolution integration in a two-dimensional meridional plane.
+ *
+ * Replaces the Cartesian line measure `ds` with `angular_measure * r * ds`, where `r` is the current coordinate in
+ * `radial_component` (`RadialComponent::X` for `(r, z)` or `RadialComponent::Y` for `(z, r)`) and the symmetry axis
+ * lies at zero in that component. The default `angular_measure` is a full revolution (`2*pi`); use `1.0` for per-radian
+ * quantities or any positive finite angle for a sector. Bulk mass, forces, and energies in the host code must use the
+ * same angular normalization. Spherical measures are not provided by this option.
+ */
+struct AxisymmetricIntegrationOptions {
+  static constexpr RealT full_revolution = 2.0 * std::numbers::pi_v<RealT>;  ///< Angular extent of a full revolution.
+  bool enabled = false;  ///< Whether to replace Cartesian line measure with revolved surface measure.
+  RadialComponent radial_component =
+      RadialComponent::X;                   ///< Radius component of the two-dimensional current spatial coordinates.
+  RealT angular_measure = full_revolution;  ///< Positive finite angular extent, in radians.
+
+  /** @brief Check whether radial_component and angular_measure define a valid axisymmetric measure.
+   * @param radial_component Coordinate component supplying radius.
+   * @param angular_measure Angular extent in radians.
+   * @return True when radial_component is X or Y and angular_measure is positive and finite. */
+  TRIBOL_HOST_DEVICE static bool isValidSettings( RadialComponent radial_component, RealT angular_measure )
+  {
+    return ( radial_component == RadialComponent::X || radial_component == RadialComponent::Y ) &&
+           std::isfinite( angular_measure ) && angular_measure > 0.0;
+  }
+
+  /** @brief Check whether radial_component and angular_measure are valid when enabled. */
+  TRIBOL_HOST_DEVICE bool isValid() const { return !enabled || isValidSettings( radial_component, angular_measure ); }
+
+  /** @brief Compare all axisymmetric integration options. @param other Options to compare with this one. */
+  TRIBOL_HOST_DEVICE bool operator==( const AxisymmetricIntegrationOptions& other ) const
+  {
+    return enabled == other.enabled && radial_component == other.radial_component &&
+           angular_measure == other.angular_measure;
+  }
+};
+
 /*!
  * \brief Coupling scheme parameters struct
  */
@@ -557,6 +605,7 @@ struct Parameters {
   /// Requested polynomial degree to integrate exactly.
   /// The default (5) corresponds to a three-point Gauss-Legendre rule in 1D.
   int quadrature_order = 5;
+  AxisymmetricIntegrationOptions axisymmetric_integration{};  ///< Optional meridional surface-of-revolution measure.
   bool use_quadrature_subdivision =
       false;  ///< Use pair-local quadrature subdivision instead of LOR on quadratic edges.
   int num_quadrature_subdivisions = default_num_quadrature_subdivisions;  ///< Uniform subelements per quadratic edge.

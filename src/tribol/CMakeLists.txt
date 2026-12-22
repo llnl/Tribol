@@ -52,6 +52,7 @@ set(tribol_headers
     geom/NodalNormal.hpp
     geom/SmoothedProjectedEdgeMapping.hpp
 
+    integ/IntegrationMeasure.hpp
     integ/BasisFunction.hpp
     integ/EdgeQuadratureRuleGenerator.hpp
     integ/FE.hpp
