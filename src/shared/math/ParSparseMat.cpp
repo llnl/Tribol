@@ -409,15 +409,15 @@ ParSparseMat MatrixAction::eval() const
   return result;
 }
 
-MatVecProduct::MatVecProduct( MatrixAction action, const mfem::Vector& input ) : action_( action ), input_( &input )
+MatVecProduct::MatVecProduct( MatrixAction action, LocalEntries input ) : action_( action ), input_( &input.vector )
 {
   const auto& matrix = action.matrix;
-  SLIC_ERROR_IF( input.Size() != ( action.transposed ? matrix.height() : matrix.width() ),
+  SLIC_ERROR_IF( input.vector.Size() != ( action.transposed ? matrix.height() : matrix.width() ),
                  "Matrix-vector input has the wrong local size." );
 }
 
 MatVecProduct::MatVecProduct( MatrixAction action, ConstParVectorView input )
-    : MatVecProduct( action, input.localValues() )
+    : MatVecProduct( action, localEntries( input.get() ) )
 {
   action.matrix.validateMatchingMemorySpace( input );
   const auto expected = action.transposed ? action.matrix.rows() : action.matrix.columns();
@@ -847,6 +847,12 @@ ParSparseMat ParSparseMat::diagonalMatrix( MemorySpace memory_space, MPI_Comm co
     values[row] = host_values[row];
   }
   return ParSparseMat( memory_space, comm, global_size, row_starts, std::move( diagonal_block ) );
+}
+
+ParSparseMat ParSparseMat::diagonalMatrix( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size,
+                                           HYPRE_BigInt* row_starts, ConstParVectorView diagonal_values )
+{
+  return diagonalMatrix( memory_space, comm, global_size, row_starts, diagonal_values.get() );
 }
 
 #endif  // TRIBOL_USE_MPI

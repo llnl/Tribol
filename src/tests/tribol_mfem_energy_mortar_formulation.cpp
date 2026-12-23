@@ -254,7 +254,7 @@ TEST_P( MfemEnergyMortarFormulationTest, zero_gap_keeps_compressive_derivative )
   for ( int dof = 0; dof < direction.Size(); ++dof ) {
     direction[dof] = dof + 1.0;
   }
-  ( *zero_gap_result.df_dx * direction ).evalTo( action );
+  ( *zero_gap_result.df_dx * shared::localEntries( direction ) ).evalTo( action );
   EXPECT_GT( mfem::InnerProduct( MPI_COMM_WORLD, action, action ), 1.0e-12 );
 }
 
@@ -355,7 +355,7 @@ TEST_P( MfemEnergyMortarFormulationTest, returns_owned_outputs_for_each_calculat
   mfem::Vector direction( retained_residual_result.df_dx->width() );
   mfem::Vector action( retained_residual_result.df_dx->height() );
   direction = 1.0;
-  ( *retained_residual_result.df_dx * direction ).evalTo( action );
+  ( *retained_residual_result.df_dx * shared::localEntries( direction ) ).evalTo( action );
   EXPECT_TRUE( std::isfinite( action.Norml2() ) );
 }
 
@@ -370,7 +370,7 @@ TEST_P( MfemEnergyMortarFormulationTest, result_views_reference_assembled_output
   const auto& cached = scheme.getContactFormulationResult();
   ASSERT_TRUE( cached.residual );
   const auto residual = getMfemContactResidual( coupling_scheme_id );
-  EXPECT_EQ( &residual.localValues(), &cached.residual->localValues() );
+  EXPECT_TRUE( residual.references( *cached.residual ) );
   const auto jacobian = getMfemDfDx( coupling_scheme_id );
   ASSERT_TRUE( jacobian );
   EXPECT_EQ( jacobian->memorySpace(), residual.memorySpace() );
@@ -385,8 +385,8 @@ TEST_P( MfemEnergyMortarFormulationTest, result_views_reference_assembled_output
   const auto pressure_jacobian = getMfemContactPressureJacobian( coupling_scheme_id );
   ASSERT_EQ( pressure_jacobian.has_value(), nodal );
   if ( nodal ) {
-    EXPECT_EQ( &gap->localValues(), &cached.gap->localValues() );
-    EXPECT_EQ( &pressure->localValues(), &cached.pressure->localValues() );
+    EXPECT_TRUE( gap->references( *cached.gap ) );
+    EXPECT_TRUE( pressure->references( *cached.pressure ) );
     EXPECT_EQ( pressure_jacobian->height(), pressure->size() );
     EXPECT_EQ( pressure_jacobian->width(), coordinate_space_->GetTrueVSize() );
   }
@@ -419,7 +419,7 @@ TEST_P( MfemEnergyMortarFormulationTest, accepts_series_penalty_stiffness )
   for ( int dof = 0; dof < direction.Size(); ++dof ) {
     direction[dof] = 1.0 + 0.1 * dof;
   }
-  ( *series_penalty_result.df_dx * direction ).evalTo( series_penalty_jacobian_action );
+  ( *series_penalty_result.df_dx * shared::localEntries( direction ) ).evalTo( series_penalty_jacobian_action );
   for ( const auto execution_mode : { ExecutionMode::Sequential
 #ifdef TRIBOL_USE_OPENMP
                                       ,
@@ -464,7 +464,7 @@ TEST_P( MfemEnergyMortarFormulationTest, accepts_series_penalty_stiffness )
     EXPECT_LT( average_penalty_result.residual->localNormL2(), 1.0e-11 );
     EXPECT_NEAR( *average_penalty_result.energy, stiffness_ratio * *series_penalty_result.energy, 1.0e-11 );
     mfem::Vector average_penalty_jacobian_action( average_penalty_result.df_dx->height() );
-    ( *average_penalty_result.df_dx * direction ).evalTo( average_penalty_jacobian_action );
+    ( *average_penalty_result.df_dx * shared::localEntries( direction ) ).evalTo( average_penalty_jacobian_action );
     average_penalty_jacobian_action.Add( -stiffness_ratio, series_penalty_jacobian_action );
     EXPECT_LT( average_penalty_jacobian_action.Norml2(), 1.0e-11 );
   }
@@ -667,16 +667,16 @@ TEST( MfemEnergyMortarConfiguration, rejects_quadrature_point_lm_without_releasi
   auto multiplier = tribol::getMfemContactMultiplier( coupling_scheme_id );
   ASSERT_FALSE( coupling_scheme.hasContactFormulation() );
   ASSERT_TRUE( coupling_scheme.init() );
-  EXPECT_EQ( &tribol::getMfemContactMultiplier( coupling_scheme_id ).localValues(), &multiplier.localValues() );
+  EXPECT_TRUE( tribol::getMfemContactMultiplier( coupling_scheme_id ).references( multiplier ) );
   multiplier.fill( 2.0 );
   const tribol::RealT multiplier_norm = multiplier.localNormL2();
   constexpr int minimum_three_point_order = two_point_polynomial_order + 1;
   tribol::setQuadratureOrder( coupling_scheme_id, minimum_three_point_order );
   EXPECT_FALSE( coupling_scheme.hasContactFormulation() );
-  EXPECT_EQ( &tribol::getMfemContactMultiplier( coupling_scheme_id ).localValues(), &multiplier.localValues() );
+  EXPECT_TRUE( tribol::getMfemContactMultiplier( coupling_scheme_id ).references( multiplier ) );
   EXPECT_EQ( multiplier.localNormL2(), multiplier_norm );
   ASSERT_TRUE( coupling_scheme.init() );
-  EXPECT_EQ( &tribol::getMfemContactMultiplier( coupling_scheme_id ).localValues(), &multiplier.localValues() );
+  EXPECT_TRUE( tribol::getMfemContactMultiplier( coupling_scheme_id ).references( multiplier ) );
   EXPECT_EQ( multiplier.localNormL2(), multiplier_norm );
   auto* formulation = coupling_scheme.getContactFormulation();
   auto* submesh_data = coupling_scheme.getMfemSubmeshData();
@@ -688,7 +688,7 @@ TEST( MfemEnergyMortarConfiguration, rejects_quadrature_point_lm_without_releasi
   EXPECT_EQ( coupling_scheme.getContactFormulation(), formulation );
   EXPECT_EQ( coupling_scheme.getMfemSubmeshData(), submesh_data );
   EXPECT_EQ( coupling_scheme.getMfemJacobianData(), jacobian_data );
-  EXPECT_EQ( &tribol::getMfemContactMultiplier( coupling_scheme_id ).localValues(), &multiplier.localValues() );
+  EXPECT_TRUE( tribol::getMfemContactMultiplier( coupling_scheme_id ).references( multiplier ) );
 }
 
 // LM residuals must read the multiplier passed in ContactFormulationInputs, not the submesh pressure field.
@@ -814,7 +814,7 @@ TEST_P( MfemEnergyMortarFormulationTest, switches_locations_without_rebuilding_t
     }
     mfem::Vector direction( location_result.df_dx->width() ), jacobian_action( location_result.df_dx->height() );
     direction = 1.0;
-    ( *location_result.df_dx * direction ).evalTo( jacobian_action );
+    ( *location_result.df_dx * shared::localEntries( direction ) ).evalTo( jacobian_action );
     EXPECT_TRUE( std::isfinite( jacobian_action.Norml2() ) );
   }
 }
@@ -884,10 +884,12 @@ TEST_P( MfemEnergyMortarFormulationTest, nodal_activation_preserves_only_compres
   for ( int dof = 0; dof < direction.Size(); ++dof ) {
     direction[dof] = dof + 1.0;
   }
-  ( *penalty_gap_result.weighted_gap_jacobian * direction ).evalTo( penalty_action );
-  ( *signed_gap_result.weighted_gap_jacobian * direction ).evalTo( signed_gap_action );
-  const auto* signed_gap = signed_gap_result.gap->localValues().HostRead();
-  const auto* penalty_gap = penalty_gap_result.gap->localValues().HostRead();
+  ( *penalty_gap_result.weighted_gap_jacobian * shared::localEntries( direction ) ).evalTo( penalty_action );
+  ( *signed_gap_result.weighted_gap_jacobian * shared::localEntries( direction ) ).evalTo( signed_gap_action );
+  const auto signed_host = signed_gap_result.gap->cloneTo( shared::MemorySpace::Host );
+  const auto signed_gap = signed_host.read();
+  const auto penalty_host = penalty_gap_result.gap->cloneTo( shared::MemorySpace::Host );
+  const auto penalty_gap = penalty_host.read();
   int local_open = 0, local_closed = 0;
   for ( int node = 0; node < signed_gap_result.gap->size(); ++node ) {
     if ( signed_gap[node] > 1.0e-12 ) {
@@ -941,7 +943,7 @@ TEST_P( MfemEnergyMortarFormulationTest, assembled_residual_and_jacobian_match_d
   const auto backward_result = evaluate_at( -step );
 
   const tribol::RealT directional_residual =
-      mfem::InnerProduct( MPI_COMM_WORLD, base_result.residual->localValues(), coordinate_true_direction );
+      mfem::InnerProduct( MPI_COMM_WORLD, base_result.residual->copyLocal(), coordinate_true_direction );
   const tribol::RealT finite_difference_energy = ( *forward_result.energy - *backward_result.energy ) / ( 2.0 * step );
   EXPECT_NEAR( directional_residual, finite_difference_energy, 1.0e-5 );
 
@@ -949,7 +951,7 @@ TEST_P( MfemEnergyMortarFormulationTest, assembled_residual_and_jacobian_match_d
   ( *base_result.df_dx * coordinate_true_direction ).evalTo( jacobian_action );
   auto finite_difference_residual = *forward_result.residual - *backward_result.residual;
   finite_difference_residual *= 1.0 / ( 2.0 * step );
-  jacobian_action -= finite_difference_residual.localValues();
+  finite_difference_residual.addTo( jacobian_action, -1.0 );
   const tribol::RealT jacobian_error =
       std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, jacobian_action, jacobian_action ) );
   EXPECT_LT( jacobian_error, 2.0e-4 );
@@ -962,7 +964,7 @@ TEST_P( MfemEnergyMortarFormulationTest, assembled_residual_and_jacobian_match_d
     ( *base_result.pressure_jacobian * coordinate_true_direction ).evalTo( pressure_change );
     auto finite_difference_pressure = *forward_result.pressure - *backward_result.pressure;
     finite_difference_pressure *= 1.0 / ( 2.0 * step );
-    pressure_change -= finite_difference_pressure.localValues();
+    finite_difference_pressure.addTo( pressure_change, -1.0 );
     const tribol::RealT pressure_error =
         std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, pressure_change, pressure_change ) );
     EXPECT_LT( pressure_error, 2.0e-4 );

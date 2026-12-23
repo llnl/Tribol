@@ -333,7 +333,7 @@ void runUniformSuite( const Config& cfg, int ranks )
   ones.fill( 1.0 );
 
   auto x_host = x.cloneTo( MemorySpace::Host );
-  auto D = ParSparseMat::diagonalMatrix( space, kComm, n, fine.starts.GetData(), x_host.localValues() );
+  auto D = ParSparseMat::diagonalMatrix( space, kComm, n, fine.starts.GetData(), x_host.view() );
 
   compare(
       suite, "row_scale_vs_sparse", 3, cfg, [&]() { return D * A; }, [&]() { return ( diag( x ) * A ).eval(); }, &y );
@@ -503,7 +503,7 @@ void runContactSuite( const Config& cfg, int ranks )
 
   auto d_gg_host = d_gg.cloneTo( MemorySpace::Host );
   auto D_gg_prebuilt =
-      ParSparseMat::diagonalMatrix( space, kComm, contact.size, contact.starts.GetData(), d_gg_host.localValues() );
+      ParSparseMat::diagonalMatrix( space, kComm, contact.size, contact.starts.GetData(), d_gg_host.view() );
 
   compare(
       suite, "row_scale_vs_sparse", 8, cfg, [&]() { return D_gg_prebuilt * G_x; },
@@ -536,10 +536,8 @@ void runContactSuite( const Config& cfg, int ranks )
       [&]() {
         auto gg_h = d_gg.cloneTo( MemorySpace::Host );
         auto ga_h = d_ga.cloneTo( MemorySpace::Host );
-        auto D_gg =
-            ParSparseMat::diagonalMatrix( space, kComm, contact.size, contact.starts.GetData(), gg_h.localValues() );
-        auto D_ga =
-            ParSparseMat::diagonalMatrix( space, kComm, contact.size, contact.starts.GetData(), ga_h.localValues() );
+        auto D_gg = ParSparseMat::diagonalMatrix( space, kComm, contact.size, contact.starts.GetData(), gg_h.view() );
+        auto D_ga = ParSparseMat::diagonalMatrix( space, kComm, contact.size, contact.starts.GetData(), ga_h.view() );
         auto dp_dx = D_gg * G_x + D_ga * A_x;
 
         auto H = transpose( G_x ) * diag( d_gg ) * G_x;

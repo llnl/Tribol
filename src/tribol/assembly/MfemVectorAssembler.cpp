@@ -49,14 +49,14 @@ shared::ParVector MfemVectorAssembler::assemble( ExecutionMode execution_mode, c
   local = 0.0;
   space_.transfer( redecomp_values_, local );
   if ( path && path->final_fes == final_fes && path->memory_space == memory_space && !path->ops.empty() ) {
-    return transpose( path->ops.front() ) * local;
+    return transpose( path->ops.front() ) * shared::localEntries( local );
   }
   const shared::ConstParSparseMatView prolongation( *final_fes->Dof_TrueDof_Matrix() );
   if ( prolongation.memorySpace() == memory_space ) {
-    return transpose( prolongation ) * local;
+    return transpose( prolongation ) * shared::localEntries( local );
   }
   const auto copy = prolongation.cloneTo( memory_space );
-  return transpose( copy ) * local;
+  return transpose( copy ) * shared::localEntries( local );
 }
 
 namespace detail {

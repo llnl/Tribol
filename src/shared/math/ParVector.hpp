@@ -25,7 +25,7 @@
  *   Use `read()` for read-only access, `write()` to overwrite every entry (old values may be discarded), and
  *   `readWrite()` when an update needs the old values. Finish the kernel before accessing or releasing the vector.
  *   To inspect device entries on the host, keep the result of `cloneTo(MemorySpace::Host)` alive while reading it.
- * - `localValues()` exposes a `const mfem::Vector&` for read-only local MFEM calls.
+ * - Use `addTo()`, `copyTo()`, `setFromTrueDofs()` or `applyLocalOperator()` for MFEM interoperability.
  * - `cloneTo(space)` creates an independent `ParVector` copy (even when `space == memorySpace()`).
  * - `copyToMfem()` returns an independent `mfem::HypreParVector` in the caller's active HYPRE memory space.
  * - `release()` / `release(destination)` transfers ownership to a raw `mfem::HypreParVector*`, copying only when the
@@ -135,12 +135,22 @@ class ConstParVectorView {
   /// @return Independent uninitialized vector with this partition and memory space.
   ParVector makeCompatibleVector() const;
 
-  /**
-   * @return Local entries for read-only MFEM operations that do not require the parallel vector or its partition.
-   * @note Do not mutate entries through MFEM's legacy non-const `mfem::Vector::GetData() const`; use `read()` for
-   * const-safe pointer access.
-   */
-  const mfem::Vector& localValues() const { return *vec_; }
+  /// @param other Vector view to compare.
+  /// @return Whether both views reference the same MFEM object.
+  bool references( ConstParVectorView other ) const { return vec_ == other.vec_; }
+
+  /// @param output Preallocated MFEM vector in this rank's entry order.
+  /// @param scale Coefficient of this vector.
+  void addTo( mfem::Vector& output, RealT scale = 1.0 ) const;
+  /// @param output Preallocated MFEM vector in this rank's entry order.
+  void copyTo( mfem::Vector& output ) const;
+  /// @return An independent local MFEM vector.
+  mfem::Vector copyLocal() const;
+  /// @param field MFEM field on a compatible true DOF space.
+  void setFromTrueDofs( mfem::ParGridFunction& field ) const;
+  /// @param op MFEM operator accepting this rank's entries.
+  /// @param output Preallocated output of the operator.
+  void applyLocalOperator( const mfem::Operator& op, mfem::Vector& output ) const;
 
   /** @return Number of locally owned vector entries. */
   int size() const { return vec_->Size(); }
@@ -233,6 +243,7 @@ class ConstParVectorView {
   /** @return The parallel vector for internal algebra under its HYPRE policy. */
   const mfem::HypreParVector& get() const { return *vec_; }
 
+  friend class ParSparseMat;
   friend class ConstParSparseMatView;
   friend class ParSparseMatView;
 
@@ -342,7 +353,21 @@ class ParVectorView {
   /** @copydoc ConstParVectorView::read */
   Array1DView<const RealT> read() const { return asConst().read(); }
   /** @copydoc ConstParVectorView::localValues */
-  const mfem::Vector& localValues() const { return asConst().localValues(); }
+  /// @copydoc ConstParVectorView::references
+  bool references( ConstParVectorView other ) const { return asConst().references( other ); }
+  /// @copydoc ConstParVectorView::addTo
+  void addTo( mfem::Vector& output, RealT scale = 1.0 ) const { asConst().addTo( output, scale ); }
+  /// @copydoc ConstParVectorView::copyTo
+  void copyTo( mfem::Vector& output ) const { asConst().copyTo( output ); }
+  /// @copydoc ConstParVectorView::copyLocal
+  mfem::Vector copyLocal() const { return asConst().copyLocal(); }
+  /// @copydoc ConstParVectorView::setFromTrueDofs
+  void setFromTrueDofs( mfem::ParGridFunction& field ) const { asConst().setFromTrueDofs( field ); }
+  /// @copydoc ConstParVectorView::applyLocalOperator
+  void applyLocalOperator( const mfem::Operator& op, mfem::Vector& output ) const
+  {
+    asConst().applyLocalOperator( op, output );
+  }
   /** @copydoc ConstParVectorView::size */
   int size() const { return asConst().size(); }
   /** @copydoc ConstParVectorView::max */
@@ -563,8 +588,21 @@ class ParVector {
   /// @copydoc ConstParVectorView::makeCompatibleVector
   ParVector makeCompatibleVector() const { return view().makeCompatibleVector(); }
   /** @copydoc ConstParVectorView::localValues */
-  const mfem::Vector& localValues() const& { return view().localValues(); }
-  const mfem::Vector& localValues() const&& = delete;
+  /// @copydoc ConstParVectorView::references
+  bool references( ConstParVectorView other ) const { return view().references( other ); }
+  /// @copydoc ConstParVectorView::addTo
+  void addTo( mfem::Vector& output, RealT scale = 1.0 ) const { view().addTo( output, scale ); }
+  /// @copydoc ConstParVectorView::copyTo
+  void copyTo( mfem::Vector& output ) const { view().copyTo( output ); }
+  /// @copydoc ConstParVectorView::copyLocal
+  mfem::Vector copyLocal() const { return view().copyLocal(); }
+  /// @copydoc ConstParVectorView::setFromTrueDofs
+  void setFromTrueDofs( mfem::ParGridFunction& field ) const { view().setFromTrueDofs( field ); }
+  /// @copydoc ConstParVectorView::applyLocalOperator
+  void applyLocalOperator( const mfem::Operator& op, mfem::Vector& output ) const
+  {
+    view().applyLocalOperator( op, output );
+  }
   /** @copydoc ConstParVectorView::size */
   int size() const { return view().size(); }
   /** @copydoc ConstParVectorView::max */

@@ -114,6 +114,57 @@ ParVector ConstParVectorView::makeCompatibleVector() const
   return ParVector( memory_space_, comm(), vec_->GlobalSize(), const_cast<HYPRE_BigInt*>( vec_->Partitioning() ) );
 }
 
+void ConstParVectorView::addTo( mfem::Vector& output, RealT scale ) const
+{
+  if ( !canAccess( memory_space_ ) || output.Size() != size() ) {
+    SLIC_ERROR( "Incompatible MFEM vector output." );
+    return;
+  }
+  const bool device = detail::HypreMemory::usesDevice( memory_space_ );
+  const auto x = read();
+  auto* y = output.GetMemory().ReadWrite( entryMemoryClass( device ), size() );
+  mfem::forall_switch( device, size(), [=] TRIBOL_HOST_DEVICE( int i ) { y[i] += scale * x[i]; } );
+}
+
+void ConstParVectorView::copyTo( mfem::Vector& output ) const
+{
+  if ( !canAccess( memory_space_ ) || output.Size() != size() ) {
+    SLIC_ERROR( "Incompatible MFEM vector output." );
+    return;
+  }
+  const bool device = detail::HypreMemory::usesDevice( memory_space_ );
+  const auto x = read();
+  auto* y = output.GetMemory().Write( entryMemoryClass( device ), size() );
+  mfem::forall_switch( device, size(), [=] TRIBOL_HOST_DEVICE( int i ) { y[i] = x[i]; } );
+}
+
+mfem::Vector ConstParVectorView::copyLocal() const
+{
+  mfem::Vector output( size() );
+  copyTo( output );
+  return output;
+}
+
+void ConstParVectorView::setFromTrueDofs( mfem::ParGridFunction& field ) const
+{
+  const auto* fes = field.ParFESpace();
+  if ( !canAccess( memory_space_ ) || !fes ||
+       partition() != detail::HyprePartition{ fes->GetComm(), fes->GlobalTrueVSize(), fes->GetTrueDofOffsets() } ) {
+    SLIC_ERROR( "Incompatible field true DOF partition." );
+    return;
+  }
+  field.SetFromTrueDofs( *vec_ );
+}
+
+void ConstParVectorView::applyLocalOperator( const mfem::Operator& op, mfem::Vector& output ) const
+{
+  if ( !canAccess( memory_space_ ) || op.Width() != size() || op.Height() != output.Size() ) {
+    SLIC_ERROR( "Incompatible local MFEM operator dimensions." );
+    return;
+  }
+  op.Mult( *vec_, output );
+}
+
 void ConstParVectorView::validateMemorySpace() const
 {
   SLIC_ERROR_IF( !vec_, "Cannot access an empty or released ParVector." );

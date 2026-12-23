@@ -1762,6 +1762,8 @@ class MfemSubmeshData {
    * zero field.
    */
   mfem::GridFunction TransferTrueDofsToRedecomp( const mfem::Vector& true_dofs ) const;
+  /// @copydoc TransferTrueDofsToRedecomp(const mfem::Vector&)
+  mfem::GridFunction TransferTrueDofsToRedecomp( shared::ConstParVectorView true_dofs ) const;
 
   /**
    * @brief Get the parent-linked boundary submesh to redecomp mesh pressure

@@ -169,7 +169,7 @@ void CompareHoToLorTransfers( const mfem::Operator& F, const shared::ConstParSpa
 
   mfem::Vector y_tribol( lor_fes.GetVSize() );
   y_tribol = 0.0;
-  ( T_mat * x_ho ).evalTo( y_tribol );
+  ( T_mat * shared::localEntries( x_ho ) ).evalTo( y_tribol );
 
   mfem::Vector diff( y_mfem.Size() );
   diff = 0.0;

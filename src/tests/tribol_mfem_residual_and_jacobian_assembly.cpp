@@ -367,7 +367,7 @@ TEST_F( MfemResidualAndJacobianAssemblyTest, assembles_prescribed_residual_and_n
   EXPECT_FALSE( assembled_result.pressure );
   EXPECT_FALSE( assembled_result.weighted_gap_jacobian );
   EXPECT_FALSE( assembled_result.df_dp );
-  mfem::Vector residual_difference( assembled_result.residual->localValues() );
+  mfem::Vector residual_difference( assembled_result.residual->copyLocal() );
   residual_difference -= *residual_reference;
   EXPECT_LT( norm( residual_difference ), assembly_tolerance );
   mfem::Vector jacobian_action( coordinate_space_->GetTrueVSize() );
@@ -407,7 +407,7 @@ TEST_F( MfemResidualAndJacobianAssemblyTest, returns_zero_outputs_for_empty_or_r
   EXPECT_EQ( residual.normL2(), 0.0 );
   mfem::Vector direction( coordinate_space_->GetTrueVSize() ), action( coordinate_space_->GetTrueVSize() );
   direction = 1.0;
-  ( df_dx * direction ).evalTo( action );
+  ( df_dx * shared::localEntries( direction ) ).evalTo( action );
   EXPECT_EQ( norm( action ), 0.0 );
 }
 
@@ -422,7 +422,7 @@ TEST_F( MfemResidualAndJacobianAssemblyTest, assembles_scalar_fields_and_dual_tr
   const auto& dual_fes = dual_data.GetSubmeshFESpace();
   shared::ParVector field( MemorySpace::Host, const_cast<mfem::ParFiniteElementSpace*>( &dual_fes ) );
   field.fill( 2.5 );
-  const auto redecomp_field = dual_data.TransferTrueDofsToRedecomp( field.localValues() );
+  const auto redecomp_field = dual_data.TransferTrueDofsToRedecomp( field );
   for ( int dof = 0; dof < redecomp_field.Size(); ++dof ) {
     EXPECT_NEAR( redecomp_field[dof], 2.5, assembly_tolerance );
   }
@@ -451,7 +451,7 @@ TEST_F( MfemResidualAndJacobianAssemblyTest, assembles_scalar_fields_and_dual_tr
     const RealT global_sum = assembled_fields[field_index].values.sum();
     const RealT expected = global_pairs * node_weight_sum * factors[field_index];
     EXPECT_NEAR( global_sum, expected, assembly_tolerance );
-    ( assembled_fields[field_index].jacobian * direction ).evalTo( action );
+    ( assembled_fields[field_index].jacobian * shared::localEntries( direction ) ).evalTo( action );
     RealT local_action = action.Sum();
     RealT global_action = 0.0;
     MPI_Allreduce( &local_action, &global_action, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD );
@@ -526,7 +526,7 @@ TEST_P( MfemMatrixAssemblyTest, assembles_rectangular_matrices_in_both_orientati
     const auto zero = empty_forward_assembler.assemble();
     mfem::Vector coordinate_direction( coordinate_space_->GetTrueVSize() ), scalar_action( zero.height() );
     coordinate_direction = 1.0;
-    ( zero * coordinate_direction ).evalTo( scalar_action );
+    ( zero * shared::localEntries( coordinate_direction ) ).evalTo( scalar_action );
     EXPECT_EQ( norm( scalar_action ), 0.0 );
 
     const ForwardMatrixReader read_forward;
@@ -549,8 +549,8 @@ TEST_P( MfemMatrixAssemblyTest, assembles_rectangular_matrices_in_both_orientati
     for ( int dof = 0; dof < coordinate_direction.Size(); ++dof ) {
       coordinate_direction[dof] = 1.0 + 0.1 * dof;
     }
-    ( expected_forward * coordinate_direction ).evalTo( expected_scalar );
-    ( actual_forward * coordinate_direction ).evalTo( scalar_action );
+    ( expected_forward * shared::localEntries( coordinate_direction ) ).evalTo( expected_scalar );
+    ( actual_forward * shared::localEntries( coordinate_direction ) ).evalTo( scalar_action );
     scalar_action -= expected_scalar;
     EXPECT_LT( norm( scalar_action ), assembly_tolerance );
     mfem::Vector scalar_direction( actual_reverse.width() ), actual_coordinate_action( actual_reverse.height() ),
@@ -558,8 +558,8 @@ TEST_P( MfemMatrixAssemblyTest, assembles_rectangular_matrices_in_both_orientati
     for ( int dof = 0; dof < scalar_direction.Size(); ++dof ) {
       scalar_direction[dof] = 1.0 + 0.2 * dof;
     }
-    ( expected_reverse * scalar_direction ).evalTo( expected_coordinate_action );
-    ( actual_reverse * scalar_direction ).evalTo( actual_coordinate_action );
+    ( expected_reverse * shared::localEntries( scalar_direction ) ).evalTo( expected_coordinate_action );
+    ( actual_reverse * shared::localEntries( scalar_direction ) ).evalTo( actual_coordinate_action );
     EXPECT_GT( norm( expected_coordinate_action ), 0.0 );
     actual_coordinate_action -= expected_coordinate_action;
     EXPECT_LT( norm( actual_coordinate_action ), assembly_tolerance );
@@ -619,12 +619,12 @@ TEST_P( MfemMatrixAssemblyTest, composes_residual_and_jacobian_assembly_views )
     direction = 1.0;
     auto reference_jacobian = reference_jacobian_assembler.assemble();
     auto composed_jacobian = composed_jacobian_assembler.assemble();
-    ( reference_jacobian * direction ).evalTo( expected_action );
-    ( composed_jacobian * direction ).evalTo( action );
+    ( reference_jacobian * shared::localEntries( direction ) ).evalTo( expected_action );
+    ( composed_jacobian * shared::localEntries( direction ) ).evalTo( action );
     action -= expected_action;
     EXPECT_LT( norm( action ), assembly_tolerance );
     auto jacobian_only = jacobian_only_assembler.assemble();
-    ( jacobian_only * direction ).evalTo( action );
+    ( jacobian_only * shared::localEntries( direction ) ).evalTo( action );
     action -= expected_action;
     EXPECT_LT( norm( action ), assembly_tolerance );
   } );
@@ -662,8 +662,8 @@ TEST_P( MfemMatrixAssemblyTest, assembles_scalar_fields_and_gradients )
       auto value_difference = backend_fields[field].values -
                               sequential_fields[field].values.cloneTo( backend_fields[field].values.memorySpace() );
       EXPECT_LT( value_difference.normL2(), assembly_tolerance );
-      ( sequential_fields[field].jacobian * direction ).evalTo( expected_action );
-      ( backend_fields[field].jacobian * direction ).evalTo( action );
+      ( sequential_fields[field].jacobian * shared::localEntries( direction ) ).evalTo( expected_action );
+      ( backend_fields[field].jacobian * shared::localEntries( direction ) ).evalTo( action );
       action -= expected_action;
       EXPECT_LT( norm( action ), assembly_tolerance );
     }

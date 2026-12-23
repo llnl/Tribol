@@ -246,7 +246,7 @@ class MfemMortarEnergyPatchTest
         mfem::ParGridFunction pressure( const_cast<mfem::ParFiniteElementSpace*>( &pressure_fes ) );
         const auto nodal_pressure = tribol::getMfemContactPressure( cs_id );
         ASSERT_TRUE( nodal_pressure );
-        pressure.SetFromTrueDofs( nodal_pressure->localValues() );
+        nodal_pressure->setFromTrueDofs( pressure );
         tribol::RealT local_nonmortar_pressure = 0.0;
         for ( int e = 0; e < pressure_fes.GetNE(); ++e ) {
           mfem::Array<int> dofs;
@@ -272,9 +272,9 @@ class MfemMortarEnergyPatchTest
 
       // The physical force is the negative contact residual.
       mfem::Vector rhs( par_fe_space.GetTrueVSize() );
-      ( A_total * X_prescribed ).evalTo( rhs );
+      ( A_total * shared::localEntries( X_prescribed ) ).evalTo( rhs );
       rhs.Neg();
-      rhs -= residual.localValues();
+      residual.addTo( rhs, -1.0 );
 
       for ( int i = 0; i < ess_tdof_list.Size(); ++i ) {
         rhs( ess_tdof_list[i] ) = 0.0;

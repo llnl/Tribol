@@ -107,9 +107,9 @@ shared::ParSparseMat assembleWeightedNodalHessian(
   using PairNodalGap = typename PairFunction::PairNodalGap;
   constexpr IndexT num_nodes = PairFunction::num_nodes;
   static_assert( PairFunction::size_values == 2 * num_nodes );
-  const auto gap_field = submesh_data.TransferTrueDofsToRedecomp( gap_weights.localValues() );
+  const auto gap_field = submesh_data.TransferTrueDofsToRedecomp( gap_weights );
   const auto area_field =
-      area_weights ? submesh_data.TransferTrueDofsToRedecomp( area_weights->localValues() ) : mfem::GridFunction{};
+      area_weights ? submesh_data.TransferTrueDofsToRedecomp( *area_weights ) : mfem::GridFunction{};
   const bool use_device = isOnDevice( Exec );
   const Array1DView<const RealT> gap( gap_field.Read( use_device ), gap_field.Size() );
   const Array1DView<const RealT> area( area_field.Read( use_device ), area_field.Size() );

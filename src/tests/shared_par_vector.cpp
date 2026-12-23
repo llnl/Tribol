@@ -309,7 +309,7 @@ TEST_F( ParVectorTest, AdoptHostVector )
   input->UseDevice( true );
   *input = 3.0;
   shared::ParVector v( std::move( input ) );
-  EXPECT_FALSE( v.localValues().UseDevice() );
+  EXPECT_FALSE( v.copyToMfem().UseDevice() );
   EXPECT_EQ( v.memorySpace(), HostMemorySpace() );
   EXPECT_EQ( v.sum(), 15.0 );
 }

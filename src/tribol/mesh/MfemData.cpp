@@ -1503,6 +1503,21 @@ mfem::GridFunction MfemSubmeshData::TransferTrueDofsToRedecomp( const mfem::Vect
   return result;
 }
 
+mfem::GridFunction MfemSubmeshData::TransferTrueDofsToRedecomp( shared::ConstParVectorView true_dofs ) const
+{
+  auto* fes = const_cast<mfem::ParFiniteElementSpace*>( &GetSubmeshFESpace() );
+  mfem::GridFunction result( const_cast<mfem::FiniteElementSpace*>( &GetRedecompFESpace() ) );
+  result = 0.0;
+  if ( fes->GetVDim() != 1 || true_dofs.size() != fes->GetTrueVSize() ) {
+    SLIC_ERROR( "Scalar field vector length must match the submesh true DOFs." );
+    return result;
+  }
+  mfem::ParGridFunction field( fes );
+  true_dofs.setFromTrueDofs( field );
+  GetPressureTransfer().SubmeshToRedecomp( field, result );
+  return result;
+}
+
 MfemSubmeshData::UpdateData::UpdateData( mfem::ParFiniteElementSpace& submesh_fes, SubmeshLORTransfer* submesh_lor_xfer,
                                          redecomp::RedecompMesh& redecomp_mesh )
     : pressure_xfer_{ submesh_fes, submesh_lor_xfer, redecomp_mesh }

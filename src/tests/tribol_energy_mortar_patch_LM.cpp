@@ -270,11 +270,11 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         ASSERT_TRUE( G_transpose );
 
         mfem::Vector R_u( disp_size );
-        ( K_elastic * U ).evalTo( R_u );  // R_u = K * U
-        R_u += r_contact.localValues();   // R_u += G^T * lambda
+        ( K_elastic * shared::localEntries( U ) ).evalTo( R_u );  // R_u = K * U
+        r_contact.addTo( R_u );                                   // R_u += G^T * lambda
 
         mfem::Vector R_lambda( contact_size );
-        R_lambda = r_gap->localValues();  // R_lambda = g_tilde
+        r_gap->copyTo( R_lambda );  // R_lambda = g_tilde
 
         // Compute residual norms for convergence check
         tribol::RealT norm_R_u = mfem::InnerProduct( MPI_COMM_WORLD, R_u, R_u );

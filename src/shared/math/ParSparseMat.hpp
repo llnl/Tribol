@@ -64,7 +64,7 @@
  * shared::ParVector y = A * x;
  * y += 2.0 * transpose( B ) * z;
  * y = 0.5 * A * x + 2.0 * y;
- * ( A * mfem_in ).evalTo( mfem_out );
+ * ( A * localEntries( mfem_in ) ).evalTo( mfem_out );
  *
  * // Galerkin products, diagonal scaling, and CSR reductions.
  * shared::ParSparseMat K = transpose( P ) * A * P;
@@ -660,6 +660,10 @@ class ParSparseMat {
   static ParSparseMat diagonalMatrix( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size,
                                       HYPRE_BigInt* row_starts, const mfem::Vector& diagonal_values );
 
+  /// @copydoc diagonalMatrix(MemorySpace,MPI_Comm,HYPRE_BigInt,HYPRE_BigInt*,const mfem::Vector&)
+  static ParSparseMat diagonalMatrix( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size,
+                                      HYPRE_BigInt* row_starts, ConstParVectorView diagonal_values );
+
   /// Identify the storage of an existing MFEM object.
   static MemorySpace memorySpaceOf( const mfem::HypreParMatrix& object )
   {
@@ -880,6 +884,15 @@ inline MatrixProduct operator*( MatrixAction a, ConstParSparseMatView b ) { retu
  * Keep the matrix and vector alive until evaluation. Use eval() or initialize a ParVector to retain a snapshot.
  * Evaluation is collective on the matrix communicator. Local MFEM inputs must follow the matrix partition.
  */
+/// Local MFEM entries in matrix partition order. The vector must outlive the product.
+struct LocalEntries {
+  const mfem::Vector& vector;  ///< Referenced local entries.
+};
+/// @param vector Local entries in partition order.
+/// @return Explicit local operand.
+inline LocalEntries localEntries( const mfem::Vector& vector ) { return { vector }; }
+LocalEntries localEntries( const mfem::Vector&& ) = delete;
+
 class MatVecProduct {
  public:
   /// Bind an input with a distributed partition.
@@ -889,8 +902,8 @@ class MatVecProduct {
   /// Bind local entries in the matrix domain (range for a transpose).
   /// @param action Matrix, orientation and coefficient.
   /// @param input Local entries referenced until evaluation.
-  MatVecProduct( MatrixAction action, const mfem::Vector& input );
-  MatVecProduct( MatrixAction, const mfem::Vector&& ) = delete;
+  MatVecProduct( MatrixAction action, LocalEntries input );
+
   /// Validate the distributed input layout.
   /// @param input Distributed entries referenced until evaluation.
   /// @param action Matrix and orientation defining the expected partition.
@@ -930,12 +943,12 @@ inline MatVecProduct operator*( ConstParSparseMatView matrix, ConstParVectorView
 /// Bind a scaled or transposed matrix to a distributed vector.
 inline MatVecProduct operator*( MatrixAction action, ConstParVectorView input ) { return { action, input }; }
 /// Bind local MFEM entries to an operator.
-inline MatVecProduct operator*( ConstParSparseMatView matrix, const mfem::Vector& input )
+inline MatVecProduct operator*( ConstParSparseMatView matrix, LocalEntries input )
 {
   return { { matrix, false, 1.0 }, input };
 }
 /// Bind local MFEM entries to a scaled or transposed operator.
-inline MatVecProduct operator*( MatrixAction action, const mfem::Vector& input ) { return { action, input }; }
+inline MatVecProduct operator*( MatrixAction action, LocalEntries input ) { return { action, input }; }
 MatVecProduct operator*( ConstParSparseMatView, const mfem::Vector&& ) = delete;
 MatVecProduct operator*( MatrixAction, const mfem::Vector&& ) = delete;
 
