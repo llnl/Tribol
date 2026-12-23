@@ -211,6 +211,7 @@ class SubdividedPairQuadratureRuleGenerator {
           output.geom1_parametric_coords( output_point, 0 ) = element_coords.geom1_parametric_coord;
           output.geom2_parametric_coords( output_point, 0 ) = element_coords.geom2_parametric_coord;
           output.weights[output_point] = subelement_rule.weights[point];
+          output.measure_factors[output_point] = subelement_rule.measure_factors[point];
           for ( IndexT component = 0; component < LinearEdgeGeometry::spatial_dim; ++component ) {
             output.integration_surface_normals( output_point, component ) = normal[component];
           }

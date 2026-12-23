@@ -9,7 +9,9 @@
  *
  * Tests cover formulation selection and rebuilding, residual and Jacobian modes, quadrature and penalty settings,
  * quadratic 2D meshes evaluated without low-order refinement (and restoring LOR when disabled), and MPI ranks without
- * contact elements. CFL tests check active pairs, local bulk frequencies and parent data on LOR edges.
+ * contact elements. CFL tests check active pairs, local bulk frequencies and transfer of parent data to linear,
+ * LOR and native quadratic contact meshes under Cartesian and axisymmetric integration. Two concentric rings check
+ * that physical and meridional trace coefficients give the same radial force and CFL vote.
  * Element-penalty cases check reference thickness, modulus sampling across subdivision modes and agreement
  * with the legacy response. Pair-level quadrature and derivatives are tested separately.
  */
@@ -120,10 +122,11 @@ class MfemCommonPlaneTest : public testing::TestWithParam<int> {
   }
   /** @brief Request only the CFL criterion so the test needs no velocity or element thickness.
    * @param boundary Trace and bulk data indexed by local parent boundary element.
+   * @param convention Trace measure and integration options used for the boundary data.
    */
-  void enableContactCfl( const std::vector<ContactCflElement>& boundary )
+  void enableContactCfl( const std::vector<ContactCflElement>& boundary, ContactCflDataConvention convention = {} )
   {
-    registerMfemContactCfl( coupling_scheme_id, boundary );
+    registerMfemContactCfl( coupling_scheme_id, { boundary.data(), boundary.size() }, convention );
     setTimestepCriteria( coupling_scheme_id, { .current_gap = false, .velocity_projection = false } );
     enableTimestepVote( coupling_scheme_id, true );
   }
@@ -188,7 +191,7 @@ TEST_P( MfemCommonPlaneTest, combines_bulk_and_contact_frequencies_on_active_pai
   for ( auto& value : boundary ) {
     value = { 4.0 };
   }
-  registerMfemContactCfl( coupling_scheme_id, boundary );
+  registerMfemContactCfl( coupling_scheme_id, { boundary.data(), boundary.size() } );
   setExplicitIntegratorStabilityFactor( coupling_scheme_id, 1.0 );
   updateMfemParallelDecomposition( 1 );
   dt = 1.0;
@@ -521,8 +524,8 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_configuration_allows_any_setter_order_
   difference -= original_residual;
   EXPECT_EQ( parallelL2Norm( difference ), 0.0 );
 
-  // Enabling voting before disabling contact_cfl is allowed at setter time, fails both init() and update() (even with
-  // SLIC aborts disabled) if CFL remains enabled, and succeeds once contact_cfl is turned off.
+  // Without registered CFL data the default criteria must fail at init() and update(). Disabling all criteria
+  // allows the same scheme to return an infinite vote.
   enableTimestepVote( coupling_scheme_id, true );
   EXPECT_SLIC_ERROR( EXPECT_FALSE( couplingScheme().init() ) );
   {
@@ -549,6 +552,145 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_configuration_allows_any_setter_order_
     EXPECT_NE( update( 0, 0.0, dt ), 0 );
     axom::slic::setAbortOnError( abort_on_error );
   }
+}
+
+// Shift the two unit squares away from the axis and interpret (x, y) as (z, r). The resulting rings contact at
+// radii 2 and 1.99 over a unit axial length. Both trace conventions must include the paired radius exactly once.
+TEST_P( MfemCommonPlaneTest, concentric_rings_agree_for_both_cfl_trace_measures )
+{
+  constexpr int radial_component = 1;
+  constexpr RealT bore_radius = 1.0;
+  constexpr RealT interference = 0.01;
+  constexpr RealT outer_ring_bore = 2.0 - interference;
+  constexpr RealT paired_radius = 0.5 * ( 2.0 + outer_ring_bore );
+
+  // Sum the outward radial force on the outer ring using true DOFs so shared nodes contribute only once.
+  mfem::ParGridFunction outer_indicator( coordinate_space_.get() );
+  outer_indicator = 0.0;
+  auto* indicator = outer_indicator.HostReadWrite();
+  auto* coords = coordinates_->HostReadWrite();
+  const auto outer_nodes = upperBodyNodes();
+  for ( int node = 0; node < outer_nodes.Size(); ++node ) {
+    const int radial_dof = coordinate_space_->DofToVDof( node, radial_component );
+    coords[radial_dof] += bore_radius;
+    if ( outer_nodes[node] ) {
+      indicator[radial_dof] = 1.0;
+    }
+  }
+  mfem::Vector outer_true;
+  outer_indicator.GetTrueDofs( outer_true );
+
+  constexpr RealT mesh_penalty = 200.0;
+  setMfemKinematicConstantPenalty( coupling_scheme_id, mesh_penalty, mesh_penalty );
+  enableCommonPlaneFormulation( false );
+  const AxisymmetricIntegrationOptions measure{ true, RadialComponent::Y,
+                                                AxisymmetricIntegrationOptions::full_revolution };
+  setAxisymmetricIntegration( coupling_scheme_id, measure );
+
+  // With unit density and thickness the linear Cartesian trace bound is 4. Bound the axisymmetric mass from
+  // below using each ring's minimum radius, then convert the edge measure at the common integration radius.
+  const RealT inner_trace = 4.0 / ( measure.angular_measure * bore_radius );
+  const RealT outer_trace = 4.0 / ( measure.angular_measure * outer_ring_bore );
+  const RealT radial_factor = measure.angular_measure * paired_radius;
+  const RealT penalty = 0.5 * mesh_penalty;  // Equal penalties in series.
+  const RealT expected_force = penalty * interference * radial_factor;
+  const RealT expected_dt = 2.0 / std::sqrt( penalty * radial_factor * ( inner_trace + outer_trace ) );
+
+  for ( const auto trace_measure :
+        { ContactCflTraceMeasure::MeridionalSurface, ContactCflTraceMeasure::PhysicalSurface } ) {
+    const bool physical = trace_measure == ContactCflTraceMeasure::PhysicalSurface;
+    SCOPED_TRACE( physical ? "PhysicalSurface" : "MeridionalSurface" );
+    const RealT scale = physical ? radial_factor : 1.0;
+    std::vector<ContactCflElement> boundary( parent_mesh_->GetNBE(), { 0.0, 0.0 } );
+    for ( int b = 0; b < parent_mesh_->GetNBE(); ++b ) {
+      const int attribute = parent_mesh_->GetBdrAttribute( b );
+      if ( attribute == 3 ) {
+        boundary[b] = { scale * inner_trace, 0.0 };
+      } else if ( attribute == 5 ) {
+        boundary[b] = { scale * outer_trace, 0.0 };
+      }
+    }
+    enableContactCfl( boundary, { trace_measure, measure } );
+    updateMfemParallelDecomposition();
+    RealT dt = 1.0;
+    ASSERT_EQ( update( 0, 0.0, dt ), 0 );
+    const auto residual = getMfemContactResidual( coupling_scheme_id );
+    const RealT force = -mfem::InnerProduct( parent_mesh_->GetComm(), outer_true, residual );
+    EXPECT_NEAR( force, expected_force, 1.0e-11 );
+    EXPECT_NEAR( dt, expected_dt, 1.0e-12 );
+  }
+}
+
+// The fixture's contact boundaries span x in [0, 1] at y = 1 and 0.99. Taking y as radius gives the constant shared
+// radius 0.995 and penetration 0.01. The two penalties, 2 and 6, combine in series to give 2*6/(2+6) = 1.5.
+// Meridional coefficients 1/angle and 2/angle give contact frequency squared 1.5*angle*0.995*(3/angle), while the
+// larger bulk frequency squared is 16. The expected vote is therefore dt = 2/sqrt(16 + 1.5*0.995*3), independent
+// of angular normalization. Keep these supplied coefficients fixed across geometry modes to check their transfer.
+// Exercise linear contact, quadratic LOR, and native quadratic subdivision with one contact rank and with all ranks.
+// Other ranks have empty contact meshes in the one-rank solve, while the parent volume mesh remains distributed.
+// Changing the integration convention afterward without registering new CFL data must make update fail.
+TEST_P( MfemCommonPlaneTest, axisymmetric_cfl_transfers_data_and_rejects_stale_measures )
+{
+  for ( const int order : { 1, 2 } ) {
+    if ( order == 2 ) {
+      // Re-register after changing the parent coordinate space so quadratic LOR and native contact share that space.
+      finalize();
+      parent_mesh_->SetCurvature( order );
+      coordinates_.reset();
+      coordinate_space_.reset();
+      coordinate_collection_ = std::make_unique<mfem::H1_FECollection>( order, 2 );
+      coordinate_space_ =
+          std::make_unique<mfem::ParFiniteElementSpace>( parent_mesh_.get(), coordinate_collection_.get(), 2 );
+      coordinates_ = std::make_unique<mfem::ParGridFunction>( coordinate_space_.get() );
+      parent_mesh_->GetNodes( *coordinates_ );
+      registerScheme( ExecutionMode::Sequential );
+    }
+    enableCommonPlaneFormulation( false );
+    for ( const bool native : { false, true } ) {
+      if ( order == 1 && native ) {
+        continue;
+      }
+      if ( order == 2 ) {
+        enableQuadratureSubdivision( coupling_scheme_id, native );
+      }
+      for ( const RealT angle : { 1.0, AxisymmetricIntegrationOptions::full_revolution } ) {
+        setAxisymmetricIntegration( coupling_scheme_id, { true, RadialComponent::Y, angle } );
+        // Supply values in parent boundary order; both contact representations must inherit the same parent data.
+        std::vector<ContactCflElement> boundary( parent_mesh_->GetNBE(), { 0.0, 0.0 } );
+        for ( int b = 0; b < parent_mesh_->GetNBE(); ++b ) {
+          const int attribute = parent_mesh_->GetBdrAttribute( b );
+          if ( attribute == 3 ) {
+            boundary[b] = { 1.0 / angle, 1.0 };
+          } else if ( attribute == 5 ) {
+            boundary[b] = { 2.0 / angle, 16.0 };
+          }
+        }
+        const ContactCflDataConvention data_convention{ ContactCflTraceMeasure::MeridionalSurface,
+                                                        { true, RadialComponent::Y, angle } };
+        enableContactCfl( boundary, data_convention );
+        // Concentrating contact on one rank and then distributing it must leave the global timestep unchanged.
+        for ( const int contact_ranks : { 1, [&]() {
+                                           int ranks;
+                                           MPI_Comm_size( parent_mesh_->GetComm(), &ranks );
+                                           return ranks;
+                                         }() } ) {
+          updateMfemParallelDecomposition( contact_ranks, true );
+          RealT dt = 1.0;
+          ASSERT_EQ( update( 0, 0.0, dt ), 0 );
+          EXPECT_NEAR( dt, 2.0 / std::sqrt( 16.0 + 1.5 * 3.0 * 0.995 ), 1.0e-11 );
+        }
+      }
+    }
+    enableTimestepVote( coupling_scheme_id, false );
+  }
+  // The retained data uses the last y-radius/full-revolution convention; this change requires fresh registration.
+  enableTimestepVote( coupling_scheme_id, true );
+  setAxisymmetricIntegration( coupling_scheme_id, { true, RadialComponent::X, 1.0 } );
+  const bool abort_on_error = axom::slic::isAbortOnErrorsEnabled();
+  axom::slic::disableAbortOnError();
+  RealT dt = 1.0;
+  EXPECT_NE( update( 0, 0.0, dt ), 0 );
+  axom::slic::setAbortOnError( abort_on_error );
 }
 
 // Changing evaluation mode must rebuild the formulation and release matrix data; unavailable Enzyme must be rejected
@@ -1686,7 +1828,7 @@ TEST( MfemCommonPlaneTimestepTest, takes_minimum_of_enabled_criteria )
   setMfemUseCommonPlaneFormulation( coupling_scheme_id, true, false );
 
   std::vector<ContactCflElement> boundary( parallel_mesh.GetNBE(), { 0.125 } );
-  registerMfemContactCfl( coupling_scheme_id, boundary );
+  registerMfemContactCfl( coupling_scheme_id, { boundary.data(), boundary.size() } );
   setExplicitIntegratorStabilityFactor( coupling_scheme_id, 2.0 );
   updateMfemParallelDecomposition( 1, true );
   dt = 0.5;
@@ -1808,7 +1950,7 @@ TEST_P( MfemCommonPlaneLorCflTest, retains_element_modulus_across_subdivision )
   check_modulus_samples( { 4.5, 5.5 } );
   enableQuadratureSubdivision( scheme_id, true );
   const std::vector<ContactCflElement> boundary( parent_mesh.GetNBE(), { trace_coefficient } );
-  registerMfemContactCfl( scheme_id, boundary );
+  registerMfemContactCfl( scheme_id, { boundary.data(), boundary.size() } );
   enableTimestepVote( scheme_id, true );
   setTimestepCriteria( scheme_id, contact_cfl_only );
   setExplicitIntegratorStabilityFactor( scheme_id, stability_factor );

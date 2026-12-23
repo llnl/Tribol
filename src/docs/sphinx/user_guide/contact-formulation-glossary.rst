@@ -349,6 +349,13 @@ Trace coefficient
    adjacent volume element. Its units are area per mass for surface measures and length per mass for Cartesian line
    measures. The surface measure and mass must use the same angular normalization for axisymmetric contact.
 
+Meridional trace coefficient
+   A host-supplied bound used to estimate the contact CFL limit in an axisymmetric mesh. It relates displacement on a
+   contact edge in the 2D cross-section to mass-weighted displacement in the connected volume element. See the
+   `coefficient definition and CFL formula
+   <../../doxygen/html/structtribol_1_1ContactCflElement.html#contact_cfl_trace_coefficient>`_ for the precise bound and
+   the radius conversion.
+
 Local bulk frequency
    The angular frequency associated with the adjacent volume element's undamped timestep limit.
 

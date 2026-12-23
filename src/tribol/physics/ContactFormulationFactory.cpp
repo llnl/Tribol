@@ -96,9 +96,12 @@ bool validateAxisymmetricIntegration( CouplingScheme& cs, const AxisymmetricInte
     return false;
   }
   if ( cs.getParameters().enable_timestep_vote && cs.getParameters().timestep_criteria.contact_cfl ) {
-    SLIC_ERROR_ROOT(
-        "Axisymmetric contact CFL voting is not supported; select penetration criteria before enabling voting." );
-    return false;
+    const auto& data = *cs.getMfemMeshData();
+    if ( !data.HasContactCfl() || !data.GetContactCflConvention().isValid() ||
+         !data.GetContactCflConvention().matches( options ) ) {
+      SLIC_ERROR_ROOT( "Axisymmetric contact CFL requires registered data with compatible integration settings." );
+      return false;
+    }
   }
   return true;
 #else

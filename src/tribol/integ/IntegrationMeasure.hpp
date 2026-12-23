@@ -67,20 +67,27 @@ struct CartesianIntegrationMeasure {
     return 1.0;
   }
 
-  /** @brief Leave Euclidean quadrature weights unchanged.
+  /** @brief Record unit measure factors while leaving Euclidean quadrature weights unchanged.
    * @tparam Rule Pair quadrature rule type.
    * @tparam Mapping Element-pair mapping type.
    * @tparam Geometry1 First element geometry type.
-   * @tparam Geometry2 Second element geometry type. */
+   * @tparam Geometry2 Second element geometry type.
+   * @param rule Generated pair quadrature rule receiving unit measure factors.
+   * @param mapping Element-pair mapping, unused because the factor is constant.
+   * @param geometry1 First element geometry, unused.
+   * @param geometry2 Second element geometry, unused. */
   template <typename Rule, typename Mapping, typename Geometry1, typename Geometry2>
-  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE constexpr void scaleWeights(
-      Rule& TRIBOL_UNUSED_PARAM( rule ), const Mapping& TRIBOL_UNUSED_PARAM( mapping ),
-      const Geometry1& TRIBOL_UNUSED_PARAM( geometry1 ), const Geometry2& TRIBOL_UNUSED_PARAM( geometry2 ) ) const
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE constexpr void applyMeasure(
+      Rule& rule, const Mapping& TRIBOL_UNUSED_PARAM( mapping ), const Geometry1& TRIBOL_UNUSED_PARAM( geometry1 ),
+      const Geometry2& TRIBOL_UNUSED_PARAM( geometry2 ) ) const
   {
+    for ( IndexT q = 0; q < rule.metadata.num_required_points; ++q ) {
+      rule.measure_factors[q] = 1.0;
+    }
   }
 
   /** @brief Compare two Cartesian measures. @return Always true. */
-  TRIBOL_HOST_DEVICE constexpr bool operator==( const CartesianIntegrationMeasure& ) const = default;
+  TRIBOL_DEFAULT_HOST_DEVICE constexpr bool operator==( const CartesianIntegrationMeasure& ) const = default;
 };
 
 /**
@@ -168,12 +175,12 @@ class AxisymmetricIntegrationMeasure {
     return angular_measure_ * radius( point );
   }
 
-  /** @brief Multiply each quadrature weight by `angular_measure * r(x)` at the paired integration-surface point.
+  /** @brief Record `angular_measure * r(x)` at each paired integration-surface point and multiply its weight by it.
    * @tparam Rule Pair quadrature rule type.
    * @tparam Mapping Element-pair mapping providing integrationSurfacePoint().
    * @tparam Geometry1 First two-dimensional element geometry type.
    * @tparam Geometry2 Second two-dimensional element geometry type.
-   * @param rule Generated pair quadrature rule whose weights are scaled in place.
+   * @param rule Generated pair quadrature rule receiving measure factors and scaled weights.
    * @param mapping Element-pair mapping used to locate each physical integration point.
    * @param geometry1 First current element geometry.
    * @param geometry2 Second current element geometry. */
@@ -186,11 +193,11 @@ class AxisymmetricIntegrationMeasure {
                   mapping.integrationSurfacePoint( geometry1, geometry2, parametric_coords1, parametric_coords2 )
                 } -> std::same_as<typename Geometry1::Point>;
               } )
-  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE void scaleWeights( Rule& rule, const Mapping& mapping,
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE void applyMeasure( Rule& rule, const Mapping& mapping,
                                                              const Geometry1& geometry1,
                                                              const Geometry2& geometry2 ) const
   {
-    scaleWeightsFrom<0>( rule, mapping, geometry1, geometry2 );
+    applyMeasureFrom<0>( rule, mapping, geometry1, geometry2 );
   }
 
   /** @brief Compare fixed axisymmetric measure settings. @param other Settings to compare with this measure.
@@ -201,7 +208,7 @@ class AxisymmetricIntegrationMeasure {
   }
 
  private:
-  /** @brief Scale the initialized weights using compile-time point indices.
+  /** @brief Record measure factors and scale weights using compile-time point indices.
    * Enzyme can allocate heap storage for intermediate values when differentiating a loop with a runtime point count.
    * Expanding the fixed-capacity rule at compile time avoids that loop while skipping uninitialized points.
    * @tparam PointIndex First quadrature point to scale.
@@ -209,12 +216,12 @@ class AxisymmetricIntegrationMeasure {
    * @tparam Mapping Element-pair mapping type.
    * @tparam Geometry1 First element geometry type.
    * @tparam Geometry2 Second element geometry type.
-   * @param rule Generated pair quadrature rule whose weights are scaled in place.
+   * @param rule Generated pair quadrature rule receiving measure factors and scaled weights.
    * @param mapping Element-pair mapping used to locate each physical integration point.
    * @param geometry1 First current element geometry.
    * @param geometry2 Second current element geometry. */
   template <IndexT PointIndex, typename Rule, typename Mapping, typename Geometry1, typename Geometry2>
-  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE void scaleWeightsFrom( Rule& rule, const Mapping& mapping,
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE void applyMeasureFrom( Rule& rule, const Mapping& mapping,
                                                                  const Geometry1& geometry1,
                                                                  const Geometry2& geometry2 ) const
   {
@@ -228,8 +235,9 @@ class AxisymmetricIntegrationMeasure {
           &rule.geom2_parametric_coords( PointIndex, 0 ), Geometry2::parametric_dim };
       const auto point =
           mapping.integrationSurfacePoint( geometry1, geometry2, parametric_coords1, parametric_coords2 );
-      rule.weights[PointIndex] *= factor( point );
-      scaleWeightsFrom<PointIndex + 1>( rule, mapping, geometry1, geometry2 );
+      rule.measure_factors[PointIndex] = factor( point );
+      rule.weights[PointIndex] *= rule.measure_factors[PointIndex];
+      applyMeasureFrom<PointIndex + 1>( rule, mapping, geometry1, geometry2 );
     }
   }
 

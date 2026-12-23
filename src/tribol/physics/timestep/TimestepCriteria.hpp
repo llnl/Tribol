@@ -135,7 +135,8 @@ struct ContactCflTimestepCriterion {
   /** @brief Combine squared frequencies locally before reducing the timestep across the interface.
    * @param element1 Trace coefficient and adjacent bulk frequency squared on mesh1.
    * @param element2 Corresponding data on mesh2.
-   * @param penalty_stiffness Effective normal penalty per unit area used for the contact force.
+   * @param penalty_stiffness Effective normal penalty stiffness per unit of the registered trace measure. For
+   * meridional trace coefficients the caller multiplies the force law's stiffness by the angular extent and radius.
    * @param settings Supplies the explicit integrator stability coefficient.
    * @return Positive timestep, infinity for two rigid sides, or zero on invalid data or arithmetic failure.
    */

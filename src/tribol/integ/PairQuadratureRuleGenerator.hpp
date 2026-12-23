@@ -75,8 +75,8 @@ concept CompatibleQuadratureMappingAndGenerator =
     };
 
 /**
- * @brief Requires a measure compatible with both element geometries and able to scale generated pair quadrature
- * weights using the mapping and element geometries.
+ * @brief Requires a measure compatible with both element geometries and able to record measure factors and scale
+ * generated pair quadrature weights using the mapping and element geometries.
  * @tparam Mapping Element-pair mapping type.
  * @tparam Generator Integration-surface rule generator type.
  * @tparam Measure Integration measure type.
@@ -90,7 +90,7 @@ concept CompatibleQuadratureMeasure =
                                  Generator::max_num_points>& rule,
               const Mapping& mapping, const typename Mapping::Geometry1& geometry1,
               const typename Mapping::Geometry2& geometry2 ) {
-      measure.scaleWeights( rule, mapping, geometry1, geometry2 );
+      measure.applyMeasure( rule, mapping, geometry1, geometry2 );
     };
 
 /**
@@ -180,7 +180,7 @@ class PairQuadratureRuleGenerator {
     if ( output.metadata.status != QuadratureStatus::Success ) {
       return output;
     }
-    measure_.scaleWeights( output, mapping_, geometry1, geometry2 );
+    measure_.applyMeasure( output, mapping_, geometry1, geometry2 );
     output.metadata.warning = warning;
     return output;
   }
