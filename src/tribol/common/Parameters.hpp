@@ -482,56 +482,38 @@ struct EnforcementOptions {
 /** @brief Host data for one surface element and its adjacent volume element.
  *
  * @anchor contact_cfl_trace_coefficient
- * @par Definition of the trace coefficient
- * The host supplies the trace coefficient @f$C_e@f$ in inverse_mass_per_area. Let @f$v@f$ contain displacement degrees
- * of freedom in the volume element adjacent to the surface element, and let @f$M_e@f$ be its contribution
- * to the mass matrix used for time integration. The map @f$T_e@f$ evaluates this displacement on the contact boundary
- * using the host's displacement interpolation and constraints. The coefficient is intended to satisfy
+ * The trace coefficient @f$C_e@f$ (inverse_mass_per_area) bounds
  * @f[
  * \int_{\Gamma_e} \lVert T_e v \rVert^2\,d\mu \le C_e\,v^{\mathsf{T}}M_e v
  * \qquad\text{for every }v.
  * @f]
- * Here @f$\Gamma_e@f$ includes all surface elements loading the same volume element. Count repeated coverage each
- * time it contributes to the contact force. The left side integrates squared boundary displacement. The right side
- * weights the same displacement field by the volume mass.
+ * Here @f$v@f$ contains the volume element's displacement DOFs, @f$M_e@f$ is its contribution to the mass matrix
+ * used for time integration, and @f$T_e@f$ evaluates displacement on the contact boundary @f$\Gamma_e@f$.
+ * Include all loaded surface elements in the bound, counting repeated coverage.
  *
- * @par Surface measure and axisymmetric normalization
- * ContactCflDataConvention specifies the measure @f$d\mu@f$. PhysicalSurface uses the measure of the contact surface:
- * area in 3D, line length for Cartesian 2D, or @f$\theta r\,ds@f$ for axisymmetric contact. MeridionalSurface uses
- * the contact edge length @f$ds@f$ in the 2D axisymmetric cross-section. In both axisymmetric conventions, @f$M_e@f$
- * already includes the host's axisymmetric volume mass. The angular extent @f$\theta@f$ is angular_measure; it is
- * @f$2\pi@f$ for a full revolution or 1 for per-radian quantities. Mass and contact forces must use the same angular
- * normalization. MeridionalSurface coefficients have units of length per mass; axisymmetric PhysicalSurface
- * coefficients have units of area per mass.
+ * The measure @f$d\mu@f$ is area in 3D, line length in Cartesian 2D, or @f$\theta r\,ds@f$ for axisymmetric
+ * PhysicalSurface data. MeridionalSurface uses edge length @f$ds@f$. Both axisymmetric conventions use
+ * axisymmetric volume mass with the same angular normalization as the contact forces. The coefficient has
+ * units of length per mass for line measures and area per mass for area measures.
+ * A physical-surface bound must cover the paired integration radius, including changes due to penetration.
  *
- * For Common Plane, a PhysicalSurface bound must cover the radius at the midpoint of the paired points on the
- * integration surface. At finite penetration this radius can exceed the radius on one surface element. Using only
- * that element's radius can then underestimate its contribution. Recompute the bound if the current geometry
- * exceeds its range of validity.
- *
- * @par Use in the contact CFL vote
- * Each active quadrature point @f$q@f$ with positive physical integration weight can limit the timestep, including
- * at zero gap. For a positive sum of trace coefficients, the calculator uses the effective normal penalty stiffness
- * @f$k_n@f$ from the contact force law to compute
+ * At each active quadrature point with positive weight and positive trace sum, the CFL estimate is
  * @f[
  * \omega_c^2 = k_n s_q(C_1+C_2),\qquad
  * \Delta t = \frac{\beta}{\sqrt{\omega_c^2+\max(\omega_{b,1}^2,\omega_{b,2}^2)}}.
  * @f]
- * For PhysicalSurface, @f$s_q=1@f$ because the coefficient already includes the contact surface measure. For
- * MeridionalSurface, @f$s_q=\theta r_q@f$ converts the edge measure to the revolved surface measure. The radius
- * @f$r_q@f$ is taken at the same integration-surface point used for the contact force. The value @f$\beta@f$ is the
- * explicit integrator stability factor, and @f$\omega_{b,i}^2@f$ is bulk_frequency_squared for side @f$i@f$. Larger
- * coefficients give a larger contact frequency and a smaller timestep. The calculation holds contact geometry fixed;
- * an approximate host coefficient produces an approximate CFL estimate.
+ * Here @f$k_n@f$ is the effective normal penalty stiffness, @f$\beta@f$ is the explicit integrator stability factor,
+ * and @f$C_i@f$ and @f$\omega_{b,i}^2@f$ are the trace coefficient and bulk_frequency_squared on mesh i.
+ * The measure factor @f$s_q@f$ is 1 for PhysicalSurface or @f$\theta r_q@f$ for MeridionalSurface, where
+ * @f$\theta@f$ is angular_measure and @f$r_q@f$ is the radius at the integration-surface point used for contact force.
+ * The minimum point vote determines the CFL limit with contact geometry held fixed.
+ * If no point votes, the limit is positive infinity.
  *
- * The smallest point vote determines the contact CFL limit. Zero-weight points and pairs with two rigid sides
- * impose no limit. If no point limits the timestep, the contact CFL vote is positive infinity.
- *
- * For one Cartesian surface element of an affine tensor-product volume element with constant density and exact
- * integration, use (p + 1)^2 / (density * height), where p is the volume basis order. The height is the area divided
- * by edge length in 2D or the volume divided by face area in 3D.
- * Set the trace coefficient to zero for a rigid side. For a local bulk timestep before safety factors, supply
- * bulk_frequency_squared = (stability_factor / local_bulk_timestep)^2. Zero omits the bulk contribution.
+ * For one Cartesian surface element of an affine tensor-product volume element with constant density and
+ * exact integration, use (p + 1)^2 / (density * height), where p is the volume basis order and height is
+ * the volume measure divided by the surface measure. Use zero for a rigid side.
+ * Supply bulk_frequency_squared = (stability_factor / local_bulk_timestep)^2 before safety factors,
+ * or zero to omit the bulk contribution.
  */
 struct ContactCflElement {
   RealT inverse_mass_per_area;         ///< Trace coefficient; its surface measure is specified at registration.

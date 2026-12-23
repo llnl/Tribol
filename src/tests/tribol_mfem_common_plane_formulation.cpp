@@ -126,7 +126,7 @@ class MfemCommonPlaneTest : public testing::TestWithParam<int> {
    */
   void enableContactCfl( const std::vector<ContactCflElement>& boundary, ContactCflDataConvention convention = {} )
   {
-    registerMfemContactCfl( coupling_scheme_id, boundary, convention );
+    registerMfemContactCfl( coupling_scheme_id, { boundary.data(), boundary.size() }, convention );
     setTimestepCriteria( coupling_scheme_id, { .current_gap = false, .velocity_projection = false } );
     enableTimestepVote( coupling_scheme_id, true );
   }
@@ -191,7 +191,7 @@ TEST_P( MfemCommonPlaneTest, combines_bulk_and_contact_frequencies_on_active_pai
   for ( auto& value : boundary ) {
     value = { 4.0 };
   }
-  registerMfemContactCfl( coupling_scheme_id, boundary );
+  registerMfemContactCfl( coupling_scheme_id, { boundary.data(), boundary.size() } );
   setExplicitIntegratorStabilityFactor( coupling_scheme_id, 1.0 );
   updateMfemParallelDecomposition( 1 );
   dt = 1.0;
@@ -1828,7 +1828,7 @@ TEST( MfemCommonPlaneTimestepTest, takes_minimum_of_enabled_criteria )
   setMfemUseCommonPlaneFormulation( coupling_scheme_id, true, false );
 
   std::vector<ContactCflElement> boundary( parallel_mesh.GetNBE(), { 0.125 } );
-  registerMfemContactCfl( coupling_scheme_id, boundary );
+  registerMfemContactCfl( coupling_scheme_id, { boundary.data(), boundary.size() } );
   setExplicitIntegratorStabilityFactor( coupling_scheme_id, 2.0 );
   updateMfemParallelDecomposition( 1, true );
   dt = 0.5;
@@ -1950,7 +1950,7 @@ TEST_P( MfemCommonPlaneLorCflTest, retains_element_modulus_across_subdivision )
   check_modulus_samples( { 4.5, 5.5 } );
   enableQuadratureSubdivision( scheme_id, true );
   const std::vector<ContactCflElement> boundary( parent_mesh.GetNBE(), { trace_coefficient } );
-  registerMfemContactCfl( scheme_id, boundary );
+  registerMfemContactCfl( scheme_id, { boundary.data(), boundary.size() } );
   enableTimestepVote( scheme_id, true );
   setTimestepCriteria( scheme_id, contact_cfl_only );
   setExplicitIntegratorStabilityFactor( scheme_id, stability_factor );

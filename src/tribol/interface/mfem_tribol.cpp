@@ -637,7 +637,7 @@ void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v )
   cs->getMfemMeshData()->SetParentVelocity( v );
 }
 
-void registerMfemContactCfl( IndexT cs_id, std::span<const ContactCflElement> boundary,
+void registerMfemContactCfl( IndexT cs_id, ArrayViewT<const ContactCflElement> boundary,
                              ContactCflDataConvention convention )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
@@ -647,7 +647,7 @@ void registerMfemContactCfl( IndexT cs_id, std::span<const ContactCflElement> bo
   }
   auto& data = *cs->getMfemMeshData();
   const auto& mesh = *data.GetParentCoords().ParFESpace()->GetParMesh();
-  int invalid = std::ssize( boundary ) != mesh.GetNBE() || !convention.isValid() ||
+  int invalid = boundary.size() != mesh.GetNBE() || !convention.isValid() ||
                 !convention.matches( cs->getParameters().axisymmetric_integration );
   MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, mesh.GetComm() );
   if ( invalid ) {

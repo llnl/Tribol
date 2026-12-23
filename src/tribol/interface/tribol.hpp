@@ -203,18 +203,15 @@ void setQuadratureOrder( IndexT cs_id, int order );
  * CFL vote. Finite negative radii (including interior minima of quadratic edges) emit a SLIC warning without clamping
  * or reflection. Nonfinite radii produce QuadratureStatus::InvalidGeometry. With contact CFL enabled, failed rule
  * generation or any negative or nonfinite physical weight makes update() fail, even at an inactive point.
- * @note A changed setting invalidates the formulation and previous cached results; call update() to rebuild it. Set
- * identical options on every MPI rank. Invalid `radial_component` or `angular_measure` values report a SLIC error
- * immediately without changing the scheme. The formulation and timestep criteria can be set in either order.
- * init() and update() check the method and 2D MFEM mesh when axisymmetric integration is enabled.
- * Set the integration options before registerMfemContactCfl(), which checks them immediately. If the measure changes,
- * register compatible CFL data again and call updateMfemParallelDecomposition() before requesting another CFL vote.
- * @note Axisymmetric Common Plane CFL requires compatible data registered with registerMfemContactCfl(). For
- * MeridionalSurface data, the coefficient includes line measure against axisymmetric mass; the calculator applies the
- * actual point's angular/radial factor. PhysicalSurface data already includes the revolved surface measure.
- * CFL holds normals, overlap, and radial weights fixed and does not bound every coordinate derivative of the residual.
- * Energy Mortar does not compute timestep votes. To request only penetration criteria for Common Plane, supply
- * velocities and element thicknesses and use
+ * @note Changing the settings invalidates the formulation and cached results. Call update() to rebuild them.
+ * Use identical options on every MPI rank. Invalid radial_component or angular_measure values report a SLIC error
+ * without changing the scheme. init() and update() check method and mesh compatibility.
+ * @note For Common Plane CFL, call registerMfemContactCfl() after configuring axisymmetric integration.
+ * If the measure changes, register compatible CFL data again and call updateMfemParallelDecomposition().
+ * See @ref ContactCflElement for the CFL formula and @ref ContactCflDataConvention for the supported measures.
+ * The CFL estimate holds normals, overlap and radial weights fixed.
+ * Energy Mortar does not compute timestep votes. To request only penetration criteria, supply velocities and
+ * element thicknesses and use
  * @code{.cpp}
  * tribol::setTimestepCriteria(cs_id, {.current_gap = true, .velocity_projection = true, .contact_cfl = false});
  * tribol::enableTimestepVote(cs_id, true);

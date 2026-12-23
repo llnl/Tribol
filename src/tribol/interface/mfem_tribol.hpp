@@ -11,9 +11,9 @@
 #ifdef BUILD_REDECOMP
 
 #include "mfem.hpp"
-#include <span>
 
 #include "shared/common/ExecModel.hpp"
+#include "tribol/common/ArrayTypes.hpp"
 #include "tribol/common/Parameters.hpp"
 #include "tribol/common/ExecModel.hpp"
 
@@ -268,17 +268,15 @@ void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v );
  * @brief Copy contact CFL fields on all ranks before updateMfemParallelDecomposition().
  * @param cs_id Registered MFEM Common Plane penalty scheme.
  * @param boundary One host entry per local parent boundary element in MFEM order. Only contact entries are used.
- * See ContactCflElement for units and the relation to the local bulk timestep.
+ * See @ref ContactCflElement for the coefficient definitions, units and CFL formula.
  * LOR children inherit their parent values. Repeat registration and decomposition update when values change.
- * @param convention Use the same trace measure and integration options on every rank, including ranks with no
- * contact elements. Redistribution transfers coefficients between ranks and uses the receiving rank's convention.
- * The default describes Cartesian contact. For axisymmetric contact, setAxisymmetricIntegration() must precede
- * registration. Pass the same options here. MeridionalSurface uses length per axisymmetric mass, so Tribol multiplies
- * the contact frequency squared by the angular extent and paired radius. PhysicalSurface already includes both.
+ * @param convention Specifies how the trace coefficients were calculated (see @ref ContactCflDataConvention).
+ * Use the same convention on every MPI rank, including ranks with no contact elements. The default is Cartesian.
+ * For axisymmetric contact, call setAxisymmetricIntegration() first and pass matching integration options.
  * @note If any rank supplies the wrong boundary count or integration options that conflict with its scheme, Tribol
  * reports a SLIC error and keeps the previous registration. Register new data after changing the integration measure.
  */
-void registerMfemContactCfl( IndexT cs_id, std::span<const ContactCflElement> boundary,
+void registerMfemContactCfl( IndexT cs_id, ArrayViewT<const ContactCflElement> boundary,
                              ContactCflDataConvention convention = {} );
 
 /**

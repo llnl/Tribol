@@ -17,10 +17,11 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
   and holds that thickness fixed when calculating the coordinate Jacobian. Quadratic contact keeps separate modulus
   samples for the boundary submesh and LOR mesh so subdivision can be toggled after registration.
 - Added a local contact CFL estimate for undamped frictionless Common Plane penalty contact.
-  Use `registerContactCfl()` or `registerMfemContactCfl()` to supply a trace coefficient and optional local bulk
-  frequency squared per surface element. Both legacy and composed formulations combine frequencies on active pairs.
-  Select criteria through `setTimestepCriteria()`. Direct formulation callers can request a vote through
-  `ContactFormulationInputs::compute_time_step` and `dt` and read `ContactFormulationResult::time_step`.
+  Both `registerContactCfl()` and `registerMfemContactCfl()` accept `ArrayViewT<const ContactCflElement>` to supply a
+  trace coefficient and optional local bulk frequency squared per surface element. Both legacy and composed
+  formulations combine frequencies on active pairs. Select criteria through `setTimestepCriteria()`. Direct
+  formulation callers can request a vote through `ContactFormulationInputs::compute_time_step` and `dt` and read
+  `ContactFormulationResult::time_step`.
 - Added opt-in quadratic Lagrange edge support to composed 2D MFEM frictionless penalty Common Plane contact through
   `enableQuadratureSubdivision()`. The API accepts one to four uniform subelements per edge and defaults to two. While
   enabled, Common Plane bypasses LOR field transfer, assembles residuals and Enzyme coordinate Jacobians directly on the
