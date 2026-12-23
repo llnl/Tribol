@@ -35,6 +35,7 @@ tuolumne-llvm_amdgpu_6_4_2-src:
   variables:
     ALLOC_NODES: "1"
     ALLOC_TIME: "30"
+    EXTRA_CMAKE_OPTIONS: "-DENABLE_DOCS=OFF"
   extends: .src_build_on_tuolumne
 
 ####
