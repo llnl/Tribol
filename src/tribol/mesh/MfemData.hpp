@@ -858,10 +858,12 @@ class MfemMeshData {
 
   /** @brief Store contact CFL data in local parent boundary order.
    * @param boundary Entries transferred into this object, including unused boundary elements.
+   * @param convention Integration convention of the registered entries.
    */
-  void SetContactCfl( std::vector<ContactCflElement> boundary )
+  void SetContactCfl( std::vector<ContactCflElement> boundary, ContactCflDataConvention convention = {} )
   {
     cfl_boundary_ = std::move( boundary );
+    cfl_convention_ = convention;
     has_cfl_ = true;
     cfl_changed_ = true;
   }
@@ -874,6 +876,8 @@ class MfemMeshData {
 
   /** @brief True when the host has registered boundary CFL data, including on ranks with no faces. */
   bool HasContactCfl() const { return has_cfl_; }
+  /** @brief Return the registered CFL integration convention, including on ranks without local contact faces. */
+  const ContactCflDataConvention& GetContactCflConvention() const { return cfl_convention_; }
 
   /**
    * @brief Clears all kinematic and rate penalty data
@@ -1509,6 +1513,7 @@ class MfemMeshData {
 
   bool has_cfl_ = false;                         ///< Set collectively even when the local boundary is empty.
   std::vector<ContactCflElement> cfl_boundary_;  ///< Host data copied in parent boundary order.
+  ContactCflDataConvention cfl_convention_{};    ///< Integration convention shared by the parent boundary entries.
   bool cfl_changed_ = false;                     ///< Transfer new fields even when the decomposition is reused.
   ArrayT<ContactCflElement> cfl_mesh1_;          ///< Owned CFL entries on mesh1.
   ArrayT<ContactCflElement> cfl_mesh2_;          ///< Owned CFL entries on mesh2.

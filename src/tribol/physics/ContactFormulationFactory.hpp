@@ -29,8 +29,8 @@ namespace detail {
  * @param cs Registered coupling scheme; no configuration is changed.
  * @param options Proposed axisymmetric integration options.
  * @return True for Cartesian integration or a supported axisymmetric configuration.
- * @note Reports a SLIC error for invalid settings, non-MFEM or non-formulation schemes, non-2D geometry, or enabled
- * axisymmetric CFL voting. */
+ * @note With axisymmetric integration enabled, reports a SLIC error and returns false for invalid settings,
+ * unsupported methods or meshes, or a request for contact CFL without compatible registered data. */
 bool validateAxisymmetricIntegration( CouplingScheme& cs, const AxisymmetricIntegrationOptions& options );
 
 /**
