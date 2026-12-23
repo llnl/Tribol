@@ -1761,8 +1761,6 @@ class MfemSubmeshData {
    * @note Reports a SLIC error if the field space is nonscalar or the vector length does not match, then returns a
    * zero field.
    */
-  mfem::GridFunction TransferTrueDofsToRedecomp( const mfem::Vector& true_dofs ) const;
-  /// @copydoc TransferTrueDofsToRedecomp(const mfem::Vector&)
   mfem::GridFunction TransferTrueDofsToRedecomp( shared::ConstParVectorView true_dofs ) const;
 
   /**

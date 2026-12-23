@@ -426,8 +426,8 @@ TEST_F( MfemResidualAndJacobianAssemblyTest, assembles_scalar_fields_and_dual_tr
   for ( int dof = 0; dof < redecomp_field.Size(); ++dof ) {
     EXPECT_NEAR( redecomp_field[dof], 2.5, assembly_tolerance );
   }
-  mfem::Vector wrong_size( dual_fes.GetTrueVSize() + 1 );
-  EXPECT_SLIC_ERROR( dual_data.TransferTrueDofsToRedecomp( wrong_size ) );
+  shared::ParVector wrong_space( MemorySpace::Host, coordinate_space_.get() );
+  EXPECT_SLIC_ERROR( dual_data.TransferTrueDofsToRedecomp( wrong_space ) );
 
   constexpr IndexT num_fields = 3;
   const MdArray<RealT, num_fields> factors{ 1.0, -2.0, 3.0 };
