@@ -126,9 +126,10 @@ shared::ParSparseMat BuildTrueDofExtract( const mfem::ParFiniteElementSpace& vec
     column_indices[r] = tdofs_list[r];
     values[r] = 1.0;
   }
-  return shared::ParSparseMat( shared::MemorySpace::Host, scalar_fes.GetComm(), scalar_fes.GlobalTrueVSize(),
-                               vec_fes.GlobalTrueVSize(), scalar_fes.GetTrueDofOffsets(), vec_fes.GetTrueDofOffsets(),
-                               std::move( diag ) );
+  return shared::ParSparseMat::fromLocalBlock(
+             shared::MemorySpace::Host, scalar_fes.GetComm(), scalar_fes.GlobalTrueVSize(), vec_fes.GlobalTrueVSize(),
+             scalar_fes.GetTrueDofOffsets(), vec_fes.GetTrueDofOffsets(), std::move( diag ) )
+      .value();
 }
 
 shared::ParSparseMat BuildTrueDofInject( const mfem::ParFiniteElementSpace& vec_fes,
@@ -169,9 +170,10 @@ shared::ParSparseMat BuildTrueDofInject( const mfem::ParFiniteElementSpace& vec_
     values[entry] = 1.0;
   }
 
-  return shared::ParSparseMat( shared::MemorySpace::Host, vec_fes.GetComm(), vec_fes.GlobalTrueVSize(),
-                               scalar_fes.GlobalTrueVSize(), vec_fes.GetTrueDofOffsets(),
-                               scalar_fes.GetTrueDofOffsets(), std::move( diag ) );
+  return shared::ParSparseMat::fromLocalBlock( shared::MemorySpace::Host, vec_fes.GetComm(), vec_fes.GlobalTrueVSize(),
+                                               scalar_fes.GlobalTrueVSize(), vec_fes.GetTrueDofOffsets(),
+                                               scalar_fes.GetTrueDofOffsets(), std::move( diag ) )
+      .value();
 }
 
 }  // namespace
@@ -272,10 +274,20 @@ shared::ParSparseMat SubmeshParentTransferMat::Assemble( shared::MemorySpace mem
   auto submesh_parent_I = redecomp::ArrayUtility::IndexArray<int>( submesh2parent_vdof_list_.Size() + 1 );
   mfem::Vector submesh_parent_data( submesh2parent_vdof_list_.Size() );
   std::fill_n( submesh_parent_data.HostWrite(), submesh_parent_data.Size(), 1.0 );
-  return shared::ParSparseMat( memory_space, parent_fes_.GetComm(), submesh_fes_.GetVSize(), submesh_fes_.GlobalVSize(),
-                               parent_fes_.GlobalVSize(), submesh_parent_I.data(), submesh2parent_vdof_list_.HostRead(),
-                               submesh_parent_data.HostRead(), submesh_fes_.GetDofOffsets(),
-                               parent_fes_.GetDofOffsets() );
+  const shared::HostCSRView csr{ { submesh_parent_I.data(), submesh_parent_I.size() },
+                                 { submesh2parent_vdof_list_.HostRead(), submesh2parent_vdof_list_.Size() },
+                                 { submesh_parent_data.HostRead(), submesh_parent_data.Size() } };
+  const auto comm = parent_fes_.GetComm();
+  int invalid = !shared::ParSparseMat::validCSR( comm, submesh_fes_.GlobalVSize(), parent_fes_.GlobalVSize(), csr,
+                                                 submesh_fes_.GetDofOffsets(), parent_fes_.GetDofOffsets() );
+  MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, comm );
+  if ( invalid ) {
+    SLIC_ERROR( "Invalid submesh injection CSR." );
+    throw std::invalid_argument( "Invalid submesh injection CSR." );
+  }
+  return shared::ParSparseMat::fromCSR( memory_space, comm, submesh_fes_.GlobalVSize(), parent_fes_.GlobalVSize(), csr,
+                                        submesh_fes_.GetDofOffsets(), parent_fes_.GetDofOffsets() )
+      .value();
 }
 
 RedecompJacobianAssembler::RedecompJacobianAssembler( const redecomp::MatrixTransfer& transfer,
@@ -390,9 +402,11 @@ shared::ParSparseMat MfemJacobianTransfer::Assemble(
     if ( global_pairs == 0 ) {
       mfem::SparseMatrix empty_diag( row_surface_fes->GetVSize(), col_surface_fes->GetVSize() );
       empty_diag.Finalize();
-      return shared::ParSparseMat( row_path_.memory_space, row_surface_fes->GetComm(), row_surface_fes->GlobalVSize(),
-                                   col_surface_fes->GlobalVSize(), row_surface_fes->GetDofOffsets(),
-                                   col_surface_fes->GetDofOffsets(), std::move( empty_diag ) );
+      return shared::ParSparseMat::fromLocalBlock( row_path_.memory_space, row_surface_fes->GetComm(),
+                                                   row_surface_fes->GlobalVSize(), col_surface_fes->GlobalVSize(),
+                                                   row_surface_fes->GetDofOffsets(), col_surface_fes->GetDofOffsets(),
+                                                   std::move( empty_diag ) )
+          .value();
     }
 
     redecomp::MatrixTransfer transfer( *row_surface_fes, *col_surface_fes, *row_redecomp_fes, *col_redecomp_fes );

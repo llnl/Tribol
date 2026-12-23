@@ -99,9 +99,9 @@ TEST_P( ParVectorMemorySpaceTest, ReleaseUsesCallerMemorySpace )
     test_utils::ScopedHypreSettings policy( destination );
     shared::ParVector vector( source, MPI_COMM_WORLD, global_size, row_starts.GetData() );
     vector.fill( 3.0 );
-    std::unique_ptr<mfem::HypreParVector> released( vector.release() );
+    auto released = std::move( vector ).intoMfem();
     ASSERT_NE( released, nullptr );
-    EXPECT_EQ( vector.release(), nullptr );
+    EXPECT_EQ( std::move( vector ).intoMfem(), nullptr );
     EXPECT_SLIC_ERROR( vector.view() );
     EXPECT_EQ( shared::ParVector::memorySpaceOf( *released ), destination );
     EXPECT_EQ( shared::activeHypreMemorySpace(), destination );
@@ -109,7 +109,7 @@ TEST_P( ParVectorMemorySpaceTest, ReleaseUsesCallerMemorySpace )
     EXPECT_EQ( copy.Max(), 3.0 );
     auto* original = released.get();
     shared::ParVector wrapped( std::move( released ) );
-    released.reset( wrapped.release() );
+    released = std::move( wrapped ).intoMfem();
     EXPECT_EQ( released.get(), original );
   }
 }
@@ -131,7 +131,7 @@ TEST_P( ParVectorMemorySpaceTest, Construction )
   auto row_starts_array = GetRowStarts( MPI_COMM_WORLD, size );
   test_utils::ScopedHypreSettings memory( memory_space );
 
-  // 1. From mfem::HypreParVector*
+  // 1. From an owning MFEM pointer
   mfem::HypreParVector* v1 = new mfem::HypreParVector( MPI_COMM_WORLD, size, row_starts_array.GetData() );
   shared::ParVector pv1{ std::unique_ptr<mfem::HypreParVector>( v1 ) };
   EXPECT_EQ( pv1.size(), local_size );
@@ -246,6 +246,54 @@ TEST_P( ParVectorMemorySpaceTest, LocalEntryViews )
 }
 
 // Five equal entries split across ranks distinguish the local norm from the global norm and sum.
+// A rejected access is distinct from a valid empty view. All ranks agree before using the entries.
+TEST_P( ParVectorMemorySpaceTest, CheckedEntryAccess )
+{
+  int rank = 0;
+  MPI_Comm_rank( MPI_COMM_WORLD, &rank );
+  auto starts = GetRowStarts( MPI_COMM_WORLD, 1 );
+  shared::ParVector v( shared::MemorySpace::Host, MPI_COMM_WORLD, 1, starts.GetData() );
+  v.fill( 3.0 );
+  const auto valid = v.read<shared::MemorySpace::Host>();
+  ASSERT_TRUE( valid );
+  EXPECT_EQ( valid->size(), v.size() );
+  const bool previous_abort = axom::slic::isAbortOnErrorsEnabled();
+  axom::slic::disableAbortOnError();
+  int invalid = rank == 0 && !v.write<shared::MemorySpace::Dynamic>();
+  MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD );
+  if ( previous_abort ) {
+    axom::slic::enableAbortOnError();
+  }
+  EXPECT_EQ( invalid, 1 );
+  EXPECT_EQ( v.sum(), 3.0 );
+
+  auto compatible = v.makeCompatibleVector();
+  EXPECT_TRUE( compatible.compatible( v ) );
+  compatible.fill( 2.0 );
+  EXPECT_EQ( compatible.sum(), 2.0 );
+  EXPECT_EQ( v.sum(), 3.0 );
+}
+
+// External vector operations preserve the caller's MFEM execution preference.
+TEST_P( ParVectorMemorySpaceTest, ExternalDevicePreference )
+{
+  const auto space = GetParam();
+  test_utils::ScopedHypreSettings policy( space );
+  auto starts = GetRowStarts( MPI_COMM_WORLD, 5 );
+  shared::ParVector owner( space, MPI_COMM_WORLD, 5, starts.GetData() );
+  owner.fill( 2.0 );
+  auto external = std::move( owner ).intoMfem( space );
+  const bool preference = space == shared::MemorySpace::Host;
+  external->UseDevice( preference );
+  shared::ParVectorView v( *external );
+  EXPECT_EQ( v.sum(), 10.0 );
+  EXPECT_EQ( v.dot( v ), 20.0 );
+  EXPECT_EQ( external->UseDevice(), preference );
+  v.fill( 3.0 );
+  EXPECT_EQ( v.sum(), 15.0 );
+  EXPECT_EQ( external->UseDevice(), preference );
+}
+
 TEST_P( ParVectorMemorySpaceTest, Reductions )
 {
   constexpr HYPRE_BigInt global_size = 5;
@@ -275,7 +323,7 @@ TEST_P( ParVectorMemorySpaceTest, ViewRebindingAndCloneOwnership )
   EXPECT_EQ( b.sum(), 10.0 );
   test_utils::ScopedHypreSettings policy( GetParam() );
   auto copy = b.copyToMfem();
-  std::unique_ptr<mfem::HypreParVector> released( b.release() );
+  auto released = std::move( b ).intoMfem();
   EXPECT_EQ( copy.GetOwnership(), 1 );
   EXPECT_EQ( released->GetOwnership(), 1 );
   EXPECT_EQ( shared::ConstParVectorView( copy ).sum(), 10.0 );
@@ -521,21 +569,20 @@ TEST_P( ParVectorMemorySpaceTest, MoveAndRelease )
   // Move constructor
   shared::ParVector v2( std::move( v1 ) );
   EXPECT_NEAR( v2.max(), 7.0, 1e-12 );
-  EXPECT_EQ( v1.release(), nullptr );
+  EXPECT_EQ( std::move( v1 ).intoMfem(), nullptr );
 
   // Move assignment
   shared::ParVector v3( memory_space, MPI_COMM_WORLD, 10, row_starts.GetData() );
   v3 = std::move( v2 );
   EXPECT_NEAR( v3.max(), 7.0, 1e-12 );
-  EXPECT_EQ( v2.release(), nullptr );
+  EXPECT_EQ( std::move( v2 ).intoMfem(), nullptr );
 
   // Release
   test_utils::ScopedHypreSettings memory( memory_space );
-  mfem::HypreParVector* raw = v3.release();
+  auto raw = std::move( v3 ).intoMfem();
   ASSERT_NE( raw, nullptr );
-  EXPECT_EQ( v3.release(), nullptr );
+  EXPECT_EQ( std::move( v3 ).intoMfem(), nullptr );
   EXPECT_NEAR( raw->Max(), 7.0, 1e-12 );
-  delete raw;
 }
 
 // Test Fill

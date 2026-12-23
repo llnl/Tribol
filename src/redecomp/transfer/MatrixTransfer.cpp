@@ -26,6 +26,20 @@ shared::MemorySpace SelectRAPMemorySpace( shared::MemorySpace test_memory_space,
   return test_memory_space == trial_memory_space ? test_memory_space : destination_memory_space;
 }
 
+/// Construct a matrix only after every rank has validated its local CSR inputs.
+shared::ParSparseMat AssembleCSR( shared::MemorySpace space, MPI_Comm comm, HYPRE_BigInt rows, HYPRE_BigInt cols,
+                                  shared::HostCSRView csr, const HYPRE_BigInt* row_starts,
+                                  const HYPRE_BigInt* col_starts )
+{
+  int invalid = !shared::ParSparseMat::validCSR( comm, rows, cols, csr, row_starts, col_starts );
+  MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, comm );
+  if ( invalid ) {
+    SLIC_ERROR( "Invalid distributed CSR input." );
+    throw std::invalid_argument( "Invalid distributed CSR input." );
+  }
+  return shared::ParSparseMat::fromCSR( space, comm, rows, cols, csr, row_starts, col_starts ).value();
+}
+
 shared::ParSparseMat AssembleTrueMatrix( shared::ParSparseMat matrix, mfem::HypreParMatrix* test_prolongation,
                                          mfem::HypreParMatrix* trial_prolongation,
                                          shared::MemorySpace destination_memory_space )
@@ -383,10 +397,11 @@ shared::ParSparseMat MatrixTransfer::TransferToParallel( const axom::Array<int>&
   TRIBOL_MARK_END( "CSRConstruction" );
 
   if ( !parallel_assemble ) {
-    return shared::ParSparseMat( destination_memory_space, getMPIUtility().MPIComm(), num_rows,
-                                 parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), I_ptr.data(),
-                                 J_ptr.data(), data_ptr.data(), parent_test_fes_.GetDofOffsets(),
-                                 parent_trial_fes_.GetDofOffsets() );
+    return AssembleCSR(
+        destination_memory_space, getMPIUtility().MPIComm(), parent_test_fes_.GlobalVSize(),
+        parent_trial_fes_.GlobalVSize(),
+        { { I_ptr.data(), I_ptr.size() }, { J_ptr.data(), J_ptr.size() }, { data_ptr.data(), data_ptr.size() } },
+        parent_test_fes_.GetDofOffsets(), parent_trial_fes_.GetDofOffsets() );
   }
 
   auto* test_prolongation = parent_test_fes_.Dof_TrueDof_Matrix();
@@ -394,9 +409,10 @@ shared::ParSparseMat MatrixTransfer::TransferToParallel( const axom::Array<int>&
   const auto rap_memory_space =
       SelectRAPMemorySpace( shared::ParSparseMatView::memorySpaceOf( *test_prolongation ),
                             shared::ParSparseMatView::memorySpaceOf( *trial_prolongation ), destination_memory_space );
-  shared::ParSparseMat J_full( rap_memory_space, getMPIUtility().MPIComm(), num_rows, parent_test_fes_.GlobalVSize(),
-                               parent_trial_fes_.GlobalVSize(), I_ptr.data(), J_ptr.data(), data_ptr.data(),
-                               parent_test_fes_.GetDofOffsets(), parent_trial_fes_.GetDofOffsets() );
+  auto J_full = AssembleCSR(
+      rap_memory_space, getMPIUtility().MPIComm(), parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(),
+      { { I_ptr.data(), I_ptr.size() }, { J_ptr.data(), J_ptr.size() }, { data_ptr.data(), data_ptr.size() } },
+      parent_test_fes_.GetDofOffsets(), parent_trial_fes_.GetDofOffsets() );
   return AssembleTrueMatrix( std::move( J_full ), test_prolongation, trial_prolongation, destination_memory_space );
 }
 
@@ -427,10 +443,12 @@ shared::ParSparseMat MatrixTransfer::ConvertToParSparseMat( mfem::SparseMatrix&&
   J_bigint.HostRead();
 
   if ( !parallel_assemble ) {
-    return shared::ParSparseMat( destination_memory_space, getMPIUtility().MPIComm(), parent_test_fes_.GetVSize(),
-                                 parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), sparse.HostReadI(),
-                                 J_bigint.HostRead(), sparse.HostReadData(), parent_test_fes_.GetDofOffsets(),
-                                 parent_trial_fes_.GetDofOffsets() );
+    return AssembleCSR( destination_memory_space, getMPIUtility().MPIComm(), parent_test_fes_.GlobalVSize(),
+                        parent_trial_fes_.GlobalVSize(),
+                        { { sparse.HostReadI(), sparse.Height() + 1 },
+                          { J_bigint.HostRead(), num_J_vals },
+                          { sparse.HostReadData(), num_J_vals } },
+                        parent_test_fes_.GetDofOffsets(), parent_trial_fes_.GetDofOffsets() );
   }
 
   auto* test_prolongation = parent_test_fes_.Dof_TrueDof_Matrix();
@@ -438,10 +456,12 @@ shared::ParSparseMat MatrixTransfer::ConvertToParSparseMat( mfem::SparseMatrix&&
   const auto rap_memory_space =
       SelectRAPMemorySpace( shared::ParSparseMatView::memorySpaceOf( *test_prolongation ),
                             shared::ParSparseMatView::memorySpaceOf( *trial_prolongation ), destination_memory_space );
-  shared::ParSparseMat J_full( rap_memory_space, getMPIUtility().MPIComm(), parent_test_fes_.GetVSize(),
-                               parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), sparse.HostReadI(),
-                               J_bigint.HostRead(), sparse.HostReadData(), parent_test_fes_.GetDofOffsets(),
-                               parent_trial_fes_.GetDofOffsets() );
+  auto J_full = AssembleCSR( rap_memory_space, getMPIUtility().MPIComm(), parent_test_fes_.GlobalVSize(),
+                             parent_trial_fes_.GlobalVSize(),
+                             { { sparse.HostReadI(), sparse.Height() + 1 },
+                               { J_bigint.HostRead(), num_J_vals },
+                               { sparse.HostReadData(), num_J_vals } },
+                             parent_test_fes_.GetDofOffsets(), parent_trial_fes_.GetDofOffsets() );
   return AssembleTrueMatrix( std::move( J_full ), test_prolongation, trial_prolongation, destination_memory_space );
 }
 

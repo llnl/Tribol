@@ -13,8 +13,10 @@ ContactFormulationResult NodalPenaltyEnforcement::computeGaps( detail::EnergyMor
   // The weighted gaps are no longer needed after normalization. Only open nodes lose their Jacobian rows.
   auto normalized_gap = std::move( quantities.weighted_gap.values );
   const auto& areas = quantities.tributary_area.values;
-  if ( normalized_gap.memorySpace() != areas.memorySpace() || normalized_gap.size() != areas.size() ) {
-    SLIC_ERROR( "Weighted gaps and tributary areas must have matching local sizes and memory spaces." );
+  int invalid = !normalized_gap.compatible( areas );
+  MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, normalized_gap.comm() );
+  if ( invalid ) {
+    SLIC_ERROR( "Weighted gaps and tributary areas must have matching partitions and memory spaces." );
     return {};
   }
   const auto area = areas.read();

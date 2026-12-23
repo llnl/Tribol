@@ -16,6 +16,9 @@
  * coupling-scheme destruction). Destroy all `ParVector` owners before finalizing HYPRE and MPI.
  *
  * ### Memory spaces and MFEM interoperability
+ * Checked factories and tagged entry access return an empty optional on failure. Other algebra precondition
+ * violations report a SLIC error and throw if SLIC returns, unless the operation explicitly documents a return.
+ * Callers must agree on distributed input validity before invoking collective algebra.
  * Each owner and view records the concrete `shared::MemorySpace` (`Host` or `Device`) of its entries and validates
  * matching memory spaces, communicators, and partitions without implicit data migration. In host-only HYPRE builds,
  * HYPRE allocations tagged as logical device memory reside on the host and are treated as `MemorySpace::Host`.
@@ -28,9 +31,10 @@
  * - Use `addTo()`, `copyTo()`, `setFromTrueDofs()` or `applyLocalOperator()` for MFEM interoperability.
  * - `cloneTo(space)` creates an independent `ParVector` copy (even when `space == memorySpace()`).
  * - `copyToMfem()` returns an independent `mfem::HypreParVector` in the caller's active HYPRE memory space.
- * - `release()` / `release(destination)` transfers ownership to a raw `mfem::HypreParVector*`, copying only when the
- *   destination memory space differs. Activate the matching HYPRE policy before using or destroying the returned
- *   pointer. After a move or release, an owner supports assignment, destruction and repeated `release()` calls that
+ * - `intoMfem()` / `intoMfem(destination)` transfers ownership to an MFEM handle, copying only when the
+ *   destination memory space differs. The handle deleter selects the matching HYPRE policy. Activate that
+ *   policy before using the MFEM object. After a move or export, an owner supports assignment, destruction and
+ *   repeated `intoMfem()` calls that
  *   return null.
  * - HYPRE memory and execution policies are process-wide; callers must serialize concurrent policy changes.
  *
@@ -407,7 +411,7 @@ class ParVectorView {
   mfem::HypreParVector& get() const { return *vec_; }
   ParVectorView( mfem::HypreParVector* vec, MemorySpace space ) : vec_( vec ), memory_space_( space )
   {
-    SLIC_ERROR_IF( !vec_, "Cannot view an empty or released ParVector." );
+    detail::requireHypre( vec_ != nullptr, "Cannot view an empty or released ParVector." );
   }
   mfem::HypreParVector* vec_;  ///< Referenced object, owned by the caller.
   MemorySpace memory_space_;   ///< Location of its numerical data.
@@ -420,7 +424,7 @@ class ParVectorView {
  * in the same memory space; move construction and move assignment transfer ownership. Use `view()` (or implicit
  * conversion from an lvalue) for lightweight non-owning access, `cloneTo()` for an independent copy in a chosen
  * memory space, `copyToMfem()` for an independent `mfem::HypreParVector` under the caller's active HYPRE policy, or
- * `release()` to transfer ownership of the underlying `mfem::HypreParVector`.
+ * `intoMfem()` to transfer ownership of the underlying `mfem::HypreParVector`.
  */
 class ParVector {
  public:
@@ -441,6 +445,8 @@ class ParVector {
    * @param vec Vector owning its HYPRE handle and entries. Use a view for externally managed storage.
    */
   explicit ParVector( std::unique_ptr<mfem::HypreParVector> vec );
+  /// @copydoc ParVector(std::unique_ptr<mfem::HypreParVector>)
+  explicit ParVector( HypreVectorHandle vec );
 
   /**
    * @brief Clone an MFEM parallel vector to a destination memory space.
@@ -509,23 +515,11 @@ class ParVector {
    */
   ParVector& operator=( const ParVector& other );
 
-  /**
-   * @brief Transfer the vector to the caller in MFEM's active HYPRE memory space.
-   * @return Caller-owned pointer, or null if empty. Copies only when the memory space changes.
-   */
-  mfem::HypreParVector* release();
-
   /// @return Owned MFEM object in the active HYPRE memory space, or an empty handle.
   HypreVectorHandle intoMfem() &&;
   /// @param destination Required numerical memory space.
   /// @return Owned MFEM object, or an empty handle on failure or if empty.
   HypreVectorHandle intoMfem( MemorySpace destination ) &&;
-  /**
-   * @brief Transfer the vector for use under an explicitly selected HYPRE memory policy.
-   * @param destination Memory space the caller will activate when using the vector.
-   * @return Caller-owned pointer, or null if empty. Copies only when the memory space changes.
-   */
-  mfem::HypreParVector* release( MemorySpace destination );
   /**
    * @param other Vector in the same memory space.
    * @return This vector after addition.

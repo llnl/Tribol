@@ -288,7 +288,7 @@ class MfemMortarEnergyPatchTest
       // The solver accesses the raw MFEM matrix, so its HYPRE settings must match the matrix's memory space.
       test_utils::ScopedHypreSettings solver_memory_settings( A_total.memorySpace() );
 
-      std::unique_ptr<mfem::HypreParMatrix> system_matrix( A_total.release() );
+      auto system_matrix = std::move( A_total ).intoMfem();
       // Preconditioner: BoomerAMG on CPU builds; use MFEM's built-in diagonal/Jacobi smoother on GPU builds where
       // BoomerAMG may assert/crash with GPU-enabled Hypre.
 #if defined( MFEM_USE_CUDA ) || defined( MFEM_USE_HIP ) || defined( MFEM_USE_RAJA )

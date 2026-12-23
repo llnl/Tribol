@@ -12,6 +12,7 @@
 
 #ifdef TRIBOL_USE_MPI
 #include <HYPRE_utilities.h>
+#include <stdexcept>
 
 #include "axom/slic.hpp"
 
@@ -79,6 +80,17 @@ inline MemorySpace hypreMemorySpaceForExecution( ExecutionMode execution_mode )
 
 namespace detail {
 
+/// Enforce a precondition for algebra APIs that have no failure return value.
+/// @param condition Required condition.
+/// @param message Diagnostic on failure.
+inline void requireHypre( bool condition, const char* message )
+{
+  if ( !condition ) {
+    SLIC_ERROR( message );
+    throw std::invalid_argument( message );
+  }
+}
+
 /// Distribution of matrix rows, columns or vector entries. Offsets remain owned by HYPRE.
 struct HyprePartition {
   MPI_Comm comm;               ///< Communicator whose rank order defines the distribution.
@@ -126,9 +138,9 @@ class HypreMemory {
     if ( memory_space == MemorySpace::Device ) {
       return;
     }
-    SLIC_ERROR( "HYPRE numerical data requires concrete Host or Device memory." );
+    requireHypre( false, "HYPRE numerical data requires concrete Host or Device memory." );
 #else
-    SLIC_ERROR( "HYPRE numerical data requires Host memory in this configuration." );
+    requireHypre( false, "HYPRE numerical data requires Host memory in this configuration." );
 #endif
   }
 
@@ -163,9 +175,9 @@ class HypreMemory {
     if ( memory_location == HYPRE_MEMORY_DEVICE ) {
       return MemorySpace::Device;
     }
-    SLIC_ERROR( "A HYPRE object must use concrete Host or Device memory." );
+    requireHypre( false, "A HYPRE object must use concrete Host or Device memory." );
 #else
-    SLIC_ERROR( "A HYPRE object must use Host memory in this configuration." );
+    requireHypre( false, "A HYPRE object must use Host memory in this configuration." );
 #endif
     return MemorySpace::Host;
   }

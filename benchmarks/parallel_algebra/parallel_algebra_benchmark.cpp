@@ -120,8 +120,12 @@ ParSparseMat buildPeriodicStencil( MemorySpace memory_space, Partition& rows, Pa
   }
   offsets[local_rows] = local_rows * width;
 
-  return ParSparseMat( memory_space, kComm, local_rows, rows.size, global_cols, offsets.GetData(), indices.GetData(),
-                       values.GetData(), rows.starts.GetData(), cols.starts.GetData() );
+  return ParSparseMat::fromCSR( memory_space, kComm, rows.size, global_cols,
+                                { { offsets.HostRead(), offsets.Size() },
+                                  { indices.HostRead(), indices.Size() },
+                                  { values.HostRead(), values.Size() } },
+                                rows.starts.HostRead(), cols.starts.HostRead() )
+      .value();
 }
 
 /// @brief Build a synthetic contact Jacobian with two bands of nine displacement DOFs per row.
@@ -158,8 +162,12 @@ ParSparseMat buildContactJacobian( MemorySpace memory_space, Partition& rows, Pa
   }
   offsets[local_rows] = local_rows * kContactWidth;
 
-  return ParSparseMat( memory_space, kComm, local_rows, rows.size, global_cols, offsets.GetData(), indices.GetData(),
-                       values.GetData(), rows.starts.GetData(), cols.starts.GetData() );
+  return ParSparseMat::fromCSR( memory_space, kComm, rows.size, global_cols,
+                                { { offsets.HostRead(), offsets.Size() },
+                                  { indices.HostRead(), indices.Size() },
+                                  { values.HostRead(), values.Size() } },
+                                rows.starts.HostRead(), cols.starts.HostRead() )
+      .value();
 }
 
 /// @brief Fill entries by global index so changing the partition preserves all values.

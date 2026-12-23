@@ -16,6 +16,9 @@
  * and MPI.
  *
  * ### Memory spaces and MFEM interoperability
+ * Checked factories and tagged entry access return an empty optional on failure. Other algebra precondition
+ * violations report a SLIC error and throw if SLIC returns, unless the operation explicitly documents a return.
+ * Callers must agree on distributed input validity before invoking collective algebra.
  * Operands in every algebra operation must share the same concrete `shared::MemorySpace` (`Host` or `Device`),
  * compatible MPI communicators and matching partitions. For `A * x`, the input uses the column partition and the
  * result uses the row partition. Transposition exchanges these roles. Checks compare global sizes and each rank's
@@ -23,7 +26,7 @@
  * - `cloneTo(space)` creates an independent `ParSparseMat` copy (even when `space == memorySpace()`).
  * - `copyToMfem()` returns an independent `HypreMatrixHandle` in the caller's active HYPRE memory
  *   space.
- * - `release()` / `release(destination)` transfers ownership to a raw `mfem::HypreParMatrix*`, copying only when the
+ * - `intoMfem()` / `intoMfem(destination)` transfers ownership to an MFEM handle, copying only when the
  *   destination memory space differs. Activate the matching HYPRE policy before using or destroying the returned
  *   matrix.
  * - Adopting an `mfem::HypreParMatrix` into `ParSparseMat` requires MFEM/HYPRE to own the underlying CSR blocks and
@@ -430,7 +433,7 @@ class ParSparseMatView {
   mfem::HypreParMatrix& get() const { return *mat_; }
   ParSparseMatView( mfem::HypreParMatrix* mat, MemorySpace space ) : mat_( mat ), memory_space_( space )
   {
-    SLIC_ERROR_IF( !mat_, "Cannot view an empty or released ParSparseMat." );
+    detail::requireHypre( mat_ != nullptr, "Cannot view an empty or released ParSparseMat." );
   }
   mfem::HypreParMatrix* mat_;  ///< Referenced object, owned by the caller.
   MemorySpace memory_space_;   ///< Location of its numerical data.
@@ -443,7 +446,7 @@ class ParSparseMatView {
  * partition arrays are copied into host-owned storage so their lifetime is independent of the MFEM finite-element
  * space used to construct the matrix. Use `view()` (or implicit conversion from an lvalue) for non-owning access,
  * `cloneTo()` for an independent copy in a chosen memory space, `copyToMfem()` for an independent
- * `mfem::HypreParMatrix` under the caller's active HYPRE policy, or `release()` to transfer ownership.
+ * `mfem::HypreParMatrix` under the caller's active HYPRE policy, or `intoMfem()` to transfer ownership.
  */
 class ParSparseMat {
  public:
@@ -471,6 +474,8 @@ class ParSparseMat {
    * Use a view for externally managed storage.
    */
   explicit ParSparseMat( std::unique_ptr<mfem::HypreParMatrix> mat );
+  /// @copydoc ParSparseMat(std::unique_ptr<mfem::HypreParMatrix>)
+  explicit ParSparseMat( HypreMatrixHandle mat );
 
   /**
    * @brief Check local CSR input before collective construction.
@@ -516,47 +521,6 @@ class ParSparseMat {
                                                      HYPRE_BigInt* col_starts, mfem::SparseMatrix&& block );
 
   /**
-   * @brief Build from host CSR arrays, then move the owned matrix when needed.
-   * @param memory_space Destination memory space.
-   * @param comm MPI communicator.
-   * @param local_num_rows Number of rows owned by this rank.
-   * @param global_num_rows Global row count.
-   * @param global_num_cols Global column count.
-   * @param row_offsets Local CSR row offsets.
-   * @param column_indices Global CSR column indices.
-   * @param values Local CSR values.
-   * @param row_starts Global row partitioning.
-   * @param col_starts Global column partitioning.
-   */
-  ParSparseMat( MemorySpace memory_space, MPI_Comm comm, int local_num_rows, HYPRE_BigInt global_num_rows,
-                HYPRE_BigInt global_num_cols, const int* row_offsets, const HYPRE_BigInt* column_indices,
-                const RealT* values, const HYPRE_BigInt* row_starts, const HYPRE_BigInt* col_starts );
-
-  /**
-   * @brief Build a square matrix from an MFEM host sparse diagonal block.
-   * @param memory_space Destination memory space.
-   * @param comm MPI communicator.
-   * @param global_size Global row and column count.
-   * @param row_starts Global row partitioning.
-   * @param diagonal_block On-rank sparse block whose CSR ownership is transferred.
-   */
-  ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size, HYPRE_BigInt* row_starts,
-                mfem::SparseMatrix&& diagonal_block );
-
-  /**
-   * @brief Build a rectangular matrix from an MFEM host sparse diagonal block.
-   * @param memory_space Destination memory space.
-   * @param comm MPI communicator.
-   * @param global_num_rows Global row count.
-   * @param global_num_cols Global column count.
-   * @param row_starts Global row partitioning.
-   * @param col_starts Global column partitioning.
-   * @param diagonal_block On-rank sparse block whose CSR ownership is transferred.
-   */
-  ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_num_rows, HYPRE_BigInt global_num_cols,
-                HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts, mfem::SparseMatrix&& diagonal_block );
-
-  /**
    * @brief Move ownership and residency from another matrix.
    * @param other Matrix to move from.
    */
@@ -575,23 +539,11 @@ class ParSparseMat {
   /** @brief Owning parallel matrices cannot be copy-assigned implicitly. */
   ParSparseMat& operator=( const ParSparseMat& ) = delete;
 
-  /**
-   * @brief Transfer the matrix to the caller in MFEM's active HYPRE memory space.
-   * @return Caller-owned pointer, or null if empty. Copies only when the memory space changes.
-   */
-  mfem::HypreParMatrix* release();
-
   /// @return Owned MFEM object in the active HYPRE memory space, or an empty handle.
   HypreMatrixHandle intoMfem() &&;
   /// @param destination Required numerical memory space.
   /// @return Owned MFEM object, or an empty handle on failure or if empty.
   HypreMatrixHandle intoMfem( MemorySpace destination ) &&;
-  /**
-   * @brief Transfer the matrix for use under an explicitly selected HYPRE memory policy.
-   * @param destination Memory space the caller will activate when using the matrix.
-   * @return Caller-owned pointer, or null if empty. Copies only when the memory space changes.
-   */
-  mfem::HypreParMatrix* release( MemorySpace destination );
   /**
    * @param other Matrix in the same memory space.
    * @return This matrix after addition.
@@ -711,6 +663,36 @@ class ParSparseMat {
   friend class MatVecProduct;
   friend ParSparseMat operator*( const ConstParSparseMatView&, const ConstParSparseMatView& );
   MemorySpace memory_space_;  ///< Location of the owned numerical data.
+
+  /**
+   * @brief Build from host CSR arrays, then move the owned matrix when needed.
+   * @param memory_space Destination memory space.
+   * @param comm MPI communicator.
+   * @param local_num_rows Number of rows owned by this rank.
+   * @param global_num_rows Global row count.
+   * @param global_num_cols Global column count.
+   * @param row_offsets Local CSR row offsets.
+   * @param column_indices Global CSR column indices.
+   * @param values Local CSR values.
+   * @param row_starts Global row partitioning.
+   * @param col_starts Global column partitioning.
+   */
+  ParSparseMat( MemorySpace memory_space, MPI_Comm comm, int local_num_rows, HYPRE_BigInt global_num_rows,
+                HYPRE_BigInt global_num_cols, const int* row_offsets, const HYPRE_BigInt* column_indices,
+                const RealT* values, const HYPRE_BigInt* row_starts, const HYPRE_BigInt* col_starts );
+
+  /**
+   * @brief Build a rectangular matrix from an MFEM host sparse diagonal block.
+   * @param memory_space Destination memory space.
+   * @param comm MPI communicator.
+   * @param global_num_rows Global row count.
+   * @param global_num_cols Global column count.
+   * @param row_starts Global row partitioning.
+   * @param col_starts Global column partitioning.
+   * @param diagonal_block On-rank sparse block whose CSR ownership is transferred.
+   */
+  ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_num_rows, HYPRE_BigInt global_num_cols,
+                HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts, mfem::SparseMatrix&& diagonal_block );
 
   /** @brief Take ownership of an internally created matrix whose residency is already known. */
   ParSparseMat( MemorySpace memory_space, HypreMatrixHandle mat );
@@ -878,12 +860,6 @@ struct MatrixProduct {
 /// @param b Second matrix operand.
 inline MatrixProduct operator*( MatrixAction a, ConstParSparseMatView b ) { return { a, b }; }
 
-/**
- * @brief Lazy scaled matrix-vector product. Operand values are read at evaluation time.
- *
- * Keep the matrix and vector alive until evaluation. Use eval() or initialize a ParVector to retain a snapshot.
- * Evaluation is collective on the matrix communicator. Local MFEM inputs must follow the matrix partition.
- */
 /// Local MFEM entries in matrix partition order. The vector must outlive the product.
 struct LocalEntries {
   const mfem::Vector& vector;  ///< Referenced local entries.
@@ -893,6 +869,12 @@ struct LocalEntries {
 inline LocalEntries localEntries( const mfem::Vector& vector ) { return { vector }; }
 LocalEntries localEntries( const mfem::Vector&& ) = delete;
 
+/**
+ * @brief Lazy scaled matrix-vector product. Operand values are read at evaluation time.
+ *
+ * Keep the matrix and vector alive until evaluation. Use eval() or initialize a ParVector to retain a snapshot.
+ * Evaluation is collective on the matrix communicator. Local MFEM inputs must follow the matrix partition.
+ */
 class MatVecProduct {
  public:
   /// Bind an input with a distributed partition.
@@ -927,12 +909,16 @@ class MatVecProduct {
 
  private:
   friend class ParVector;
+  friend struct MatVecUpdate;
   /// Return whether output has the matrix output partition and memory space.
   bool compatible( ConstParVectorView output ) const;
   /// Apply output = alpha * product + beta * output, protecting self-assignment.
   void apply( mfem::Vector& output, RealT alpha, RealT beta ) const;
-  MatrixAction action_;        ///< Matrix, orientation and coefficient.
-  const mfem::Vector* input_;  ///< Entries referenced until evaluation.
+  MatrixAction action_;                                      ///< Matrix, orientation and coefficient.
+  const mfem::Vector* input_;                                ///< Entries referenced until evaluation.
+  const mfem::HypreParVector* distributed_input_ = nullptr;  ///< Keep the distributed layout for revalidation.
+  /// @return Whether the input still has the required size and distribution.
+  bool validInput() const;
 };
 
 /// Bind a matrix and a distributed vector for deferred multiplication.

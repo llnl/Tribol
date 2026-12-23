@@ -321,9 +321,9 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         test_utils::ScopedHypreSettings solver_memory_settings( J_uu.memorySpace() );
         mfem::BlockOperator J_block( block_offsets );
         J_block.owns_blocks = 1;
-        J_block.SetBlock( 0, 0, J_uu.release() );
-        J_block.SetBlock( 0, 1, G_T.release() );
-        J_block.SetBlock( 1, 0, G_mod.release() );
+        J_block.SetBlock( 0, 0, std::move( J_uu ).intoMfem().release() );
+        J_block.SetBlock( 0, 1, std::move( G_T ).intoMfem().release() );
+        J_block.SetBlock( 1, 0, std::move( G_mod ).intoMfem().release() );
 
         // Block RHS = -[R_u; R_lambda]
         mfem::BlockVector rhs( block_offsets );

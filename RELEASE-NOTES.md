@@ -42,7 +42,11 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
     destruction.
   - Removed the `destination_memory_space` getter overloads. Use `view.cloneTo(memory_space)` for an independent Tribol
     copy, `view.copyToMfem()` for an independent MFEM object in the caller's active HYPRE memory space, or
-    `view.localValues()` and `(matrix * x).evalTo(y)` to work directly with existing MFEM vectors.
+    `view.addTo(y)`, `view.copyTo(y)`, and `(matrix * shared::localEntries(x)).evalTo(y)` to work with local MFEM
+    vectors. Use `view.setFromTrueDofs(field)` for a true-DOF field transfer.
+  - Parallel algebra owners export through `std::move(A).intoMfem()`, which returns a memory-aware owning handle.
+    Matrix `copyToMfem()` returns the same handle type. Checked `read<Space>()`, `write<Space>()`, and
+    `readWrite<Space>()` return optional local entry views.
   - Separated Lagrange multiplier input from pressure output: set nodal multipliers before `update()` via
     `getMfemContactMultiplier(cs_id)` (e.g., `.copyFrom(values)` or `.fill(value)`), while `getMfemContactPressure()`
     returns a read-only view of the calculated penalty pressure or the multipliers used in the last update.

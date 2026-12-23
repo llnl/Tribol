@@ -187,7 +187,7 @@ tribol::RealT MaxAbsMatrixEntry( const shared::ConstParSparseMatView& mat )
   // Hypre stores diagonal and off-diagonal CSR blocks separately, so inspect both.
   tribol::RealT local_max = 0.0;
   auto host_matrix = mat.cloneTo( HostMemorySpace() );
-  std::unique_ptr<mfem::HypreParMatrix> host( host_matrix.release( HostMemorySpace() ) );
+  auto host = std::move( host_matrix ).intoMfem( HostMemorySpace() );
   HYPRE_ParCSRMatrix csr = *host;
   auto* parcsr = (hypre_ParCSRMatrix*)csr;
 
@@ -217,7 +217,7 @@ tribol::RealT LocalDiagonalEntry( const shared::ConstParSparseMatView& mat, int 
   // Helper to read the local diagonal entry (i,i) out of Hypre's diagonal CSR block. Used to validate the dual-dual
   // constraint identity block without needing a full matrix compare.
   auto host_matrix = shared::ConstParSparseMatView( mat ).cloneTo( HostMemorySpace() );
-  std::unique_ptr<mfem::HypreParMatrix> host( host_matrix.release( HostMemorySpace() ) );
+  auto host = std::move( host_matrix ).intoMfem( HostMemorySpace() );
   auto& host_mat = *host;
 
   tribol::RealT result = 0.0;
