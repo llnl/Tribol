@@ -9,6 +9,8 @@
 #include <_hypre_parcsr_mv.h>
 
 #include "axom/slic.hpp"
+#include "axom/core/execution/for_all.hpp"
+#include "axom/core/execution/reductions.hpp"
 
 namespace shared {
 
@@ -29,6 +31,42 @@ mfem::HypreParVector& RequireVector( mfem::HypreParVector* vector )
 {
   SLIC_ERROR_IF( vector == nullptr, "Cannot wrap a null MFEM HYPRE vector." );
   return *vector;
+}
+
+/// Memory class used by MFEM for HYPRE data in the selected space.
+mfem::MemoryClass entryMemoryClass( bool device )
+{
+  if ( !device ) {
+    return mfem::MemoryClass::HOST;
+  }
+#ifdef HYPRE_USING_UNIFIED_MEMORY
+  return mfem::MemoryClass::MANAGED;
+#else
+  return mfem::MemoryClass::DEVICE;
+#endif
+}
+
+/// Reduce explicitly in the memory space of the entries.
+template <template <typename, typename> class Reduction, typename Body>
+RealT reduceEntries( bool use_device, int size, RealT initial, Body body )
+{
+  auto perform = [&]<typename Exec>() {
+    Reduction<Exec, RealT> result( initial );
+    axom::for_all<Exec>( size, [=] TRIBOL_HOST_DEVICE( IndexT i ) { body( result, i ); } );
+    return result.get();
+  };
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+  if ( use_device ) {
+#ifdef TRIBOL_USE_CUDA
+    return perform.template operator()<axom::CUDA_EXEC<256>>();
+#elif defined( TRIBOL_USE_HIP )
+    return perform.template operator()<axom::HIP_EXEC<256>>();
+#endif
+  }
+#else
+  TRIBOL_UNUSED_VAR( use_device );
+#endif
+  return perform.template operator()<axom::SEQ_EXEC>();
 }
 
 }  // namespace
@@ -95,26 +133,30 @@ void ConstParVectorView::validateMatchingMemorySpace( const ConstParVectorView& 
 Array1DView<const RealT> ConstParVectorView::read() const
 {
   validateMemorySpace();
-  return { vec_->Read( detail::HypreMemory::usesDevice( memory_space_ ) ), size() };
+  return { vec_->GetMemory().Read( entryMemoryClass( detail::HypreMemory::usesDevice( memory_space_ ) ), size() ),
+           size() };
 }
 
 Array1DView<RealT> ParVectorView::write()
 {
   asConst().validateMemorySpace();
-  return { get().Write( detail::HypreMemory::usesDevice( memory_space_ ) ), size() };
+  return { get().GetMemory().Write( entryMemoryClass( detail::HypreMemory::usesDevice( memory_space_ ) ), size() ),
+           size() };
 }
 
 Array1DView<RealT> ParVectorView::readWrite()
 {
   asConst().validateMemorySpace();
-  return { get().ReadWrite( detail::HypreMemory::usesDevice( memory_space_ ) ), size() };
+  return { get().GetMemory().ReadWrite( entryMemoryClass( detail::HypreMemory::usesDevice( memory_space_ ) ), size() ),
+           size() };
 }
 
 void ParVectorView::fill( RealT val )
 {
   asConst().validateMemorySpace();
-  detail::HypreMemory::ScopedActivation scoped_memory( memory_space_ );
-  get() = val;
+  auto entries = write();
+  mfem::forall_switch( detail::HypreMemory::usesDevice( memory_space_ ), size(),
+                       [=] TRIBOL_HOST_DEVICE( int i ) { entries[i] = val; } );
 }
 
 void ParVectorView::copyFrom( const mfem::Vector& values )
@@ -131,15 +173,19 @@ void ParVectorView::copyFrom( const mfem::Vector& values )
 RealT ConstParVectorView::localMax() const
 {
   validateMemorySpace();
-  detail::HypreMemory::ScopedActivation scoped_memory( memory_space_ );
-  return vec_->Max();
+  auto values = read();
+  return reduceEntries<axom::ReduceMax>(
+      detail::HypreMemory::usesDevice( memory_space_ ), size(), -std::numeric_limits<RealT>::infinity(),
+      [=] TRIBOL_HOST_DEVICE( const auto& result, IndexT i ) { result.max( values[i] ); } );
 }
 
 RealT ConstParVectorView::localMin() const
 {
   validateMemorySpace();
-  detail::HypreMemory::ScopedActivation scoped_memory( memory_space_ );
-  return vec_->Min();
+  auto values = read();
+  return reduceEntries<axom::ReduceMin>(
+      detail::HypreMemory::usesDevice( memory_space_ ), size(), std::numeric_limits<RealT>::infinity(),
+      [=] TRIBOL_HOST_DEVICE( const auto& result, IndexT i ) { result.min( values[i] ); } );
 }
 
 RealT ConstParVectorView::max() const
@@ -327,8 +373,14 @@ ParVector& ParVector::operator+=( ScaledVector term )
   if ( memory_space_ != term.vector.memorySpace() || asConst().partition() != term.vector.partition() ) {
     return *this;
   }
-  detail::HypreMemory::ScopedActivation policy( memory_space_ );
-  owned_vec_->Add( term.scale, term.vector.get() );
+  if ( term.scale == 0.0 ) {
+    return *this;
+  }
+  const auto input = term.vector.read();
+  auto output = readWrite();
+  const auto scale = term.scale;
+  mfem::forall_switch( detail::HypreMemory::usesDevice( memory_space_ ), size(),
+                       [=] TRIBOL_HOST_DEVICE( int i ) { output[i] += scale * input[i]; } );
   return *this;
 }
 ParVector& ParVector::operator-=( ScaledVector term ) { return *this += ScaledVector{ -term.scale, term.vector }; }
@@ -338,17 +390,22 @@ ParVector& ParVector::operator-=( const ConstParVectorView& x ) { return *this +
 ParVector& ParVector::operator*=( RealT s )
 {
   asConst().validateMemorySpace();
-  detail::HypreMemory::ScopedActivation scoped_memory( memory_space_ );
-  *owned_vec_ *= s;
+  auto values = readWrite();
+  mfem::forall_switch( detail::HypreMemory::usesDevice( memory_space_ ), size(),
+                       [=] TRIBOL_HOST_DEVICE( int i ) { values[i] *= s; } );
   return *this;
 }
 
 RealT ConstParVectorView::dot( const ConstParVectorView& other ) const
 {
   validateMatchingMemorySpace( other );
-  detail::HypreMemory::ScopedActivation scoped_memory( memory_space_ );
-  return mfem::InnerProduct( vec_->GetComm(), static_cast<const mfem::Vector&>( *vec_ ),
-                             static_cast<const mfem::Vector&>( *other.vec_ ) );
+  auto x = read();
+  auto y = other.read();
+  RealT result =
+      reduceEntries<axom::ReduceSum>( detail::HypreMemory::usesDevice( memory_space_ ), size(), 0.0,
+                                      [=] TRIBOL_HOST_DEVICE( const auto& sum, IndexT i ) { sum += x[i] * y[i]; } );
+  MPI_Allreduce( MPI_IN_PLACE, &result, 1, HYPRE_MPI_REAL, MPI_SUM, comm() );
+  return result;
 }
 
 RealT ConstParVectorView::normL2() const { return std::sqrt( dot( *this ) ); }
@@ -356,15 +413,29 @@ RealT ConstParVectorView::normL2() const { return std::sqrt( dot( *this ) ); }
 RealT ConstParVectorView::localNormL2() const
 {
   validateMemorySpace();
-  detail::HypreMemory::ScopedActivation scoped_memory( memory_space_ );
-  return vec_->Norml2();
+  const auto x = read();
+  const bool use_device = detail::HypreMemory::usesDevice( memory_space_ );
+  const RealT scale = reduceEntries<axom::ReduceMax>(
+      use_device, size(), 0.0,
+      [=] TRIBOL_HOST_DEVICE( const auto& result, IndexT i ) { result.max( std::abs( x[i] ) ); } );
+  if ( scale == 0.0 || !std::isfinite( scale ) ) {
+    return scale;
+  }
+  const RealT squared =
+      reduceEntries<axom::ReduceSum>( use_device, size(), 0.0, [=] TRIBOL_HOST_DEVICE( const auto& result, IndexT i ) {
+        const RealT normalized = x[i] / scale;
+        result += normalized * normalized;
+      } );
+  return scale * std::sqrt( squared );
 }
 
 RealT ConstParVectorView::sum() const
 {
   validateMemorySpace();
-  detail::HypreMemory::ScopedActivation scoped_memory( memory_space_ );
-  RealT local = vec_->Sum();
+  const auto x = read();
+  RealT local =
+      reduceEntries<axom::ReduceSum>( detail::HypreMemory::usesDevice( memory_space_ ), size(), 0.0,
+                                      [=] TRIBOL_HOST_DEVICE( const auto& result, IndexT i ) { result += x[i]; } );
   RealT global = 0.0;
   MPI_Allreduce( &local, &global, 1, HYPRE_MPI_REAL, MPI_SUM, comm() );
   return global;
