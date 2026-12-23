@@ -30,7 +30,7 @@ def capture(*command):
 
 def hardware(memory_space):
     """Identify local hardware. Use --label for a remote compute node."""
-    if memory_space == "device":
+    if memory_space in ("device", "unified"):
         gpu = capture("nvidia-smi", "--query-gpu=name", "--format=csv,noheader")
         if gpu:
             return gpu.splitlines()[0]
@@ -102,7 +102,7 @@ def main():
     parser.add_argument("--build", action="store_true", help="Build the target in --build-dir first")
     parser.add_argument("--ranks", default="1,2", help="Comma-separated MPI rank counts")
     parser.add_argument("--trials", type=int, default=3, help="Launches per rank count")
-    parser.add_argument("--memory-space", choices=("host", "device"), default="host")
+    parser.add_argument("--memory-space", choices=("host", "device", "unified"), default="host")
     parser.add_argument("--suite", choices=("all", "uniform", "contact"), default="all")
     parser.add_argument("--batches", type=int, default=11, help="Paired batches per launch")
     sizes = parser.add_mutually_exclusive_group()

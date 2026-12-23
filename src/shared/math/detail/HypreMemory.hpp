@@ -68,14 +68,34 @@ constexpr ExecutionMode hypreExecutionMode( ExecutionMode execution_mode )
   return execution_mode;
 }
 
-/**
- * @brief Return the memory space used by HYPRE for a given execution mode.
- * @param execution_mode Concrete execution mode used to evaluate pairs.
- * @return Device for GPU execution with HYPRE device support and Umpire, otherwise Host.
- */
-inline MemorySpace hypreMemorySpaceForExecution( ExecutionMode execution_mode )
+namespace detail {
+
+/// @return Actual storage for HYPRE_MEMORY_DEVICE, or Dynamic if Tribol cannot represent it.
+constexpr MemorySpace hypreDeviceStorage()
 {
-  return memorySpaceForExecution( hypreExecutionMode( execution_mode ) );
+#if defined( HYPRE_USING_HOST_MEMORY )
+  return MemorySpace::Host;
+#elif TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+#ifdef HYPRE_USING_UNIFIED_MEMORY
+  return MemorySpace::Unified;
+#else
+  return MemorySpace::Device;
+#endif
+#else
+  return MemorySpace::Dynamic;
+#endif
+}
+
+}  // namespace detail
+
+/**
+ * @brief Select HYPRE storage for a given execution mode.
+ * @param execution_mode Concrete execution mode used to evaluate pairs.
+ * @return Unified or Device for supported GPU algebra, otherwise Host.
+ */
+constexpr MemorySpace hypreMemorySpaceForExecution( ExecutionMode execution_mode )
+{
+  return isOnDevice( hypreExecutionMode( execution_mode ) ) ? detail::hypreDeviceStorage() : MemorySpace::Host;
 }
 
 namespace detail {
@@ -122,92 +142,73 @@ class HypreMemory {
  private:
   static bool supported( MemorySpace memory_space )
   {
-    return memory_space == MemorySpace::Host
-#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
-           || memory_space == MemorySpace::Device
-#endif
-        ;
+    return memory_space == MemorySpace::Host ||
+           ( memory_space != MemorySpace::Dynamic && memory_space == hypreDeviceStorage() );
   }
 
   static void validate( MemorySpace memory_space )
   {
-    if ( memory_space == MemorySpace::Host ) {
-      return;
-    }
-#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
-    if ( memory_space == MemorySpace::Device ) {
-      return;
-    }
-    requireHypre( false, "HYPRE numerical data requires concrete Host or Device memory." );
-#else
-    requireHypre( false, "HYPRE numerical data requires Host memory in this configuration." );
-#endif
+    requireHypre( supported( memory_space ), "Unsupported HYPRE memory space for this build." );
   }
 
   static HYPRE_MemoryLocation location( MemorySpace memory_space )
   {
     validate( memory_space );
-#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
-    if ( memory_space == MemorySpace::Device ) {
-      return HYPRE_MEMORY_DEVICE;
-    }
-#endif
-    return HYPRE_MEMORY_HOST;
+    return memory_space == MemorySpace::Host ? HYPRE_MEMORY_HOST : HYPRE_MEMORY_DEVICE;
   }
 
-  static HYPRE_ExecutionPolicy executionPolicy( HYPRE_MemoryLocation memory_location )
+  /// Map the logical location without reporting an error, so callers can check compatibility.
+  static MemorySpace spaceOfLocation( HYPRE_MemoryLocation memory_location )
   {
-    return memory_location == HYPRE_MEMORY_HOST ? HYPRE_EXEC_HOST : HYPRE_EXEC_DEVICE;
+    if ( memory_location == HYPRE_MEMORY_HOST ) {
+      return MemorySpace::Host;
+    }
+    if ( memory_location == HYPRE_MEMORY_DEVICE ) {
+      return hypreDeviceStorage();
+    }
+    return MemorySpace::Dynamic;
   }
 
   static MemorySpace fromLocation( HYPRE_MemoryLocation memory_location )
   {
-    // In a host-only HYPRE build, even a logical device allocation uses host storage.
-#if defined( HYPRE_USING_HOST_MEMORY )
-    if ( memory_location == HYPRE_MEMORY_DEVICE ) {
-      return MemorySpace::Host;
-    }
-#endif
-    if ( memory_location == HYPRE_MEMORY_HOST ) {
-      return MemorySpace::Host;
-    }
-#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
-    if ( memory_location == HYPRE_MEMORY_DEVICE ) {
-      return MemorySpace::Device;
-    }
-    requireHypre( false, "A HYPRE object must use concrete Host or Device memory." );
-#else
-    requireHypre( false, "A HYPRE object must use Host memory in this configuration." );
-#endif
-    return MemorySpace::Host;
+    const auto space = spaceOfLocation( memory_location );
+    validate( space );
+    return space;
   }
 
+  /// Default algebra execution uses the GPU for both device and managed HYPRE allocations.
   static bool usesDevice( MemorySpace memory_space )
   {
     validate( memory_space );
-#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
-    return memory_space == MemorySpace::Device;
-#else
-    return false;
-#endif
+    return memory_space != MemorySpace::Host;
   }
 
   /// Restore HYPRE's process-wide settings on exit. Callers must serialize policy changes.
   class ScopedActivation {
    public:
-    explicit ScopedActivation( MemorySpace memory_space ) : ScopedActivation( location( memory_space ) ) {}
+    explicit ScopedActivation( MemorySpace memory_space )
+        : ScopedActivation( location( memory_space ), usesDevice( memory_space ) ? HYPRE_EXEC_DEVICE : HYPRE_EXEC_HOST )
+    {
+    }
 
     explicit ScopedActivation( HYPRE_MemoryLocation memory_location )
+        : ScopedActivation( memory_location,
+                            memory_location == HYPRE_MEMORY_HOST ? HYPRE_EXEC_HOST : HYPRE_EXEC_DEVICE )
+    {
+    }
+
+    /// Select storage and execution policy independently, including for managed allocations.
+    ScopedActivation( HYPRE_MemoryLocation memory_location, HYPRE_ExecutionPolicy execution_policy )
     {
       HYPRE_GetMemoryLocation( &previous_memory_location_ );
       HYPRE_GetExecutionPolicy( &previous_execution_policy_ );
       changed_location_ = previous_memory_location_ != memory_location;
-      changed_policy_ = previous_execution_policy_ != executionPolicy( memory_location );
+      changed_policy_ = previous_execution_policy_ != execution_policy;
       if ( changed_location_ ) {
         HYPRE_SetMemoryLocation( memory_location );
       }
       if ( changed_policy_ ) {
-        HYPRE_SetExecutionPolicy( executionPolicy( memory_location ) );
+        HYPRE_SetExecutionPolicy( execution_policy );
       }
     }
 

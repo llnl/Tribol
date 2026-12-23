@@ -53,8 +53,8 @@ HYPRE_MemoryLocation ConstParSparseMatView::getMemoryLocation( const mfem::Hypre
 
 void ConstParSparseMatView::validateMemorySpace() const
 {
-  detail::requireHypre( mat_ && getMemoryLocation( mat_ ) != HYPRE_MEMORY_UNDEFINED &&
-                            detail::HypreMemory::fromLocation( getMemoryLocation( mat_ ) ) == memory_space_,
+  detail::requireHypre( mat_ && detail::HypreMemory::supported( memory_space_ ) &&
+                            detail::HypreMemory::spaceOfLocation( getMemoryLocation( mat_ ) ) == memory_space_,
                         "ParSparseMat requires live storage in the recorded memory space." );
 }
 

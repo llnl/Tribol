@@ -608,7 +608,7 @@ Config parseArgs( int argc, char** argv, int rank )
     if ( option == "--help" || option == "-h" ) {
       if ( rank == 0 ) {
         std::printf(
-            "Usage: parallel_algebra_benchmark [--memory-space host|device] [--suite all|uniform|contact] "
+            "Usage: parallel_algebra_benchmark [--memory-space host|device|unified] [--suite all|uniform|contact] "
             "[--batches N] [--scale F]\n" );
       }
       MPI_Finalize();
@@ -623,13 +623,19 @@ Config parseArgs( int argc, char** argv, int rank )
       if ( value == "host" ) {
         cfg.memory_space = MemorySpace::Host;
       } else if ( value == "device" ) {
-#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED && !defined( HYPRE_USING_UNIFIED_MEMORY )
         cfg.memory_space = MemorySpace::Device;
 #else
-        fail( "Device memory requires CUDA or HIP, GPU-enabled HYPRE and Umpire." );
+        fail( "Device memory requires GPU-enabled HYPRE with conventional device storage and Umpire." );
+#endif
+      } else if ( value == "unified" ) {
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED && defined( HYPRE_USING_UNIFIED_MEMORY )
+        cfg.memory_space = MemorySpace::Unified;
+#else
+        fail( "Unified memory requires GPU-enabled HYPRE built with unified memory and Umpire." );
 #endif
       } else {
-        fail( "Expected --memory-space host or device." );
+        fail( "Expected --memory-space host, device or unified." );
       }
     } else if ( option == "--suite" ) {
       if ( value != "all" && value != "uniform" && value != "contact" ) {
@@ -670,7 +676,7 @@ int main( int argc, char** argv )
   const Config cfg = parseArgs( argc, argv, rank );
 #if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
   std::unique_ptr<mfem::Device> device;
-  if ( cfg.memory_space == MemorySpace::Device ) {
+  if ( cfg.memory_space != MemorySpace::Host ) {
 #ifdef TRIBOL_USE_CUDA
     device = std::make_unique<mfem::Device>( "cuda" );
 #elif defined( TRIBOL_USE_HIP )

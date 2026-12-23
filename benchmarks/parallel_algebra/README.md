@@ -26,7 +26,8 @@ python3 benchmarks/parallel_algebra/run_benchmarks.py --build-dir build \
 - Use `--suite uniform` or `--suite contact` to run one workload. The default runs both.
 - Use `--launcher "srun"` or `--launcher "flux run"` to change launchers. Set `--rank-flag=-np` if needed.
 - Host benchmarks work with or without Umpire. Device runs require CUDA or HIP, GPU-enabled HYPRE and Umpire.
-  Use `--memory-space device` and configure the launcher to expose the intended GPU to each rank.
+  Use `--memory-space device` with a conventional GPU HYPRE build or `--memory-space unified` with
+  `HYPRE_ENABLE_UNIFIED_MEMORY=ON`. Configure the launcher to expose the intended GPU to each rank.
 - The driver requests one OpenMP and BLAS thread per rank by default. Set `--threads` to change this.
   Use `--label` to specify compute hardware when running on different machines from the launch host.
 - The executable reports its compiler, build configuration, MFEM and HYPRE versions. The driver records the checkout

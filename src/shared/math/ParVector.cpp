@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: (MIT)
 
 #include "shared/math/ParVector.hpp"
+#include "shared/math/ParSparseMat.hpp"
 
 #include <cmath>
 #include <algorithm>
@@ -41,17 +42,21 @@ mfem::ParFiniteElementSpace& RequireSpace( mfem::ParFiniteElementSpace* fes )
   return *fes;
 }
 
-/// Memory class used by MFEM for HYPRE data in the selected space.
+/// Memory class required by a kernel, including for ordinary MFEM vectors with their own allocation type.
 mfem::MemoryClass entryMemoryClass( bool device )
 {
-  if ( !device ) {
-    return mfem::MemoryClass::HOST;
+  return device ? mfem::MemoryClass::DEVICE : mfem::MemoryClass::HOST;
+}
+
+/// Access the actual HYPRE allocation, including when managed memory is used by HYPRE alone.
+mfem::MemoryClass hypreEntryMemoryClass( MemorySpace space )
+{
+#ifdef TRIBOL_USE_UMPIRE
+  if ( space == MemorySpace::Unified ) {
+    return mfem::MemoryClass::MANAGED;
   }
-#ifdef HYPRE_USING_UNIFIED_MEMORY
-  return mfem::MemoryClass::MANAGED;
-#else
-  return mfem::MemoryClass::DEVICE;
 #endif
+  return entryMemoryClass( space != MemorySpace::Host );
 }
 
 /// Reduce explicitly in the memory space of the entries.
@@ -104,17 +109,7 @@ bool ConstParVectorView::canAccess( MemorySpace space ) const
   if ( !vec_ || !detail::HypreMemory::supported( space ) || memory_space_ != space ) {
     return false;
   }
-  const auto location = GetVectorMemoryLocation( vec_ );
-  if ( location == HYPRE_MEMORY_HOST ) {
-    return space == MemorySpace::Host;
-  }
-#if defined( HYPRE_USING_HOST_MEMORY )
-  return location == HYPRE_MEMORY_DEVICE && space == MemorySpace::Host;
-#elif TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
-  return location == HYPRE_MEMORY_DEVICE && space == MemorySpace::Device;
-#else
-  return false;
-#endif
+  return detail::HypreMemory::spaceOfLocation( GetVectorMemoryLocation( vec_ ) ) == space;
 }
 
 bool ConstParVectorView::compatible( ConstParVectorView other ) const
@@ -159,6 +154,17 @@ mfem::Vector ConstParVectorView::copyLocal() const
   return output;
 }
 
+std::optional<detail::HypreMemory::ScopedActivation> ConstParVectorView::activateMatrixPolicy(
+    const mfem::Operator& op )
+{
+  // MFEM wraps the vector entries using the active HYPRE memory class. It must match the matrix's CSR arrays.
+  if ( const auto* matrix = dynamic_cast<const mfem::HypreParMatrix*>( &op ) ) {
+    return std::optional<detail::HypreMemory::ScopedActivation>( std::in_place,
+                                                                 ConstParSparseMatView::memorySpaceOf( *matrix ) );
+  }
+  return std::nullopt;
+}
+
 void ConstParVectorView::setFromTrueDofs( mfem::ParGridFunction& field ) const
 {
   const auto* fes = field.ParFESpace();
@@ -167,6 +173,7 @@ void ConstParVectorView::setFromTrueDofs( mfem::ParGridFunction& field ) const
     SLIC_ERROR( "Incompatible field true DOF partition." );
     return;
   }
+  const auto policy = activateMatrixPolicy( *fes->GetProlongationMatrix() );
   field.SetFromTrueDofs( *vec_ );
 }
 
@@ -176,6 +183,7 @@ void ConstParVectorView::applyLocalOperator( const mfem::Operator& op, mfem::Vec
     SLIC_ERROR( "Incompatible local MFEM operator dimensions." );
     return;
   }
+  const auto policy = activateMatrixPolicy( op );
   op.Mult( *vec_, output );
 }
 
@@ -192,22 +200,19 @@ void ConstParVectorView::validateMatchingMemorySpace( const ConstParVectorView& 
 Array1DView<const RealT> ConstParVectorView::read() const
 {
   validateMemorySpace();
-  return { vec_->GetMemory().Read( entryMemoryClass( detail::HypreMemory::usesDevice( memory_space_ ) ), size() ),
-           size() };
+  return { vec_->GetMemory().Read( hypreEntryMemoryClass( memory_space_ ), size() ), size() };
 }
 
 Array1DView<RealT> ParVectorView::write()
 {
   asConst().validateMemorySpace();
-  return { get().GetMemory().Write( entryMemoryClass( detail::HypreMemory::usesDevice( memory_space_ ) ), size() ),
-           size() };
+  return { get().GetMemory().Write( hypreEntryMemoryClass( memory_space_ ), size() ), size() };
 }
 
 Array1DView<RealT> ParVectorView::readWrite()
 {
   asConst().validateMemorySpace();
-  return { get().GetMemory().ReadWrite( entryMemoryClass( detail::HypreMemory::usesDevice( memory_space_ ) ), size() ),
-           size() };
+  return { get().GetMemory().ReadWrite( hypreEntryMemoryClass( memory_space_ ), size() ), size() };
 }
 
 void ParVectorView::fill( RealT val )

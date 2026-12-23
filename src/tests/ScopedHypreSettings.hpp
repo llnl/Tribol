@@ -6,9 +6,21 @@
 #ifndef SRC_TESTS_SCOPEDHYPRESETTINGS_HPP_
 #define SRC_TESTS_SCOPEDHYPRESETTINGS_HPP_
 
-#include "shared/common/ExecModel.hpp"
+#include "shared/math/detail/HypreMemory.hpp"
 
 namespace test_utils {
+
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+/// @return The memory space provided by the GPU-enabled HYPRE build.
+constexpr shared::MemorySpace acceleratorMemorySpace()
+{
+#ifdef HYPRE_USING_UNIFIED_MEMORY
+  return shared::MemorySpace::Unified;
+#else
+  return shared::MemorySpace::Device;
+#endif
+}
+#endif
 
 /** @brief Temporarily select process-wide HYPRE settings for restoration tests. */
 class ScopedHypreSettings {
@@ -52,11 +64,11 @@ class ScopedHypreSettings {
       return HYPRE_MEMORY_HOST;
     }
 #ifdef TRIBOL_USE_UMPIRE
-    if ( memory_space == shared::MemorySpace::Device ) {
+    if ( memory_space == shared::MemorySpace::Device || memory_space == shared::MemorySpace::Unified ) {
       return HYPRE_MEMORY_DEVICE;
     }
 #endif
-    SLIC_ERROR( "HYPRE tests require concrete Host or Device memory." );
+    SLIC_ERROR( "HYPRE tests require a concrete memory space." );
     return HYPRE_MEMORY_HOST;
   }
 

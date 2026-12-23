@@ -4,12 +4,13 @@
 // SPDX-License-Identifier: (MIT)
 
 /** @file
- * @brief Check view lifetimes, distributed reductions, algebra, memory placement and ownership of MFEM copies.
+ * @brief Check view lifetimes, distributed reductions, algebra, memory placement, MFEM operator policies and copies.
  */
 #include "shared/config.hpp"
 
 #include <gtest/gtest.h>
 #include <cmath>
+#include <numeric>
 #include <type_traits>
 
 #ifdef TRIBOL_USE_MPI
@@ -26,22 +27,26 @@ namespace {
 
 constexpr shared::MemorySpace HostMemorySpace() { return shared::MemorySpace::Host; }
 
-#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
-constexpr shared::MemorySpace DeviceMemorySpace() { return shared::MemorySpace::Device; }
-#endif
-
 std::vector<shared::MemorySpace> SupportedMemorySpaces()
 {
   std::vector<shared::MemorySpace> memory_spaces{ HostMemorySpace() };
 #if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
-  memory_spaces.push_back( DeviceMemorySpace() );
+  memory_spaces.push_back( test_utils::acceleratorMemorySpace() );
 #endif
   return memory_spaces;
 }
 
 std::string MemorySpaceName( const testing::TestParamInfo<shared::MemorySpace>& info )
 {
-  return info.param == HostMemorySpace() ? "Host" : "Device";
+  if ( info.param == HostMemorySpace() ) {
+    return "Host";
+  }
+#ifdef TRIBOL_USE_UMPIRE
+  if ( info.param == shared::MemorySpace::Unified ) {
+    return "Unified";
+  }
+#endif
+  return "Device";
 }
 
 }  // namespace
@@ -154,10 +159,10 @@ TEST_F( ParVectorTest, DeviceConstructionCopyAndClonePreserveMemorySpace )
 
   test_utils::ScopedHypreSettings caller_memory( HostMemorySpace() );
 
-  shared::ParVector device_vector( DeviceMemorySpace(), MPI_COMM_WORLD, 10, row_starts.GetData() );
-  EXPECT_EQ( device_vector.memorySpace(), DeviceMemorySpace() );
+  shared::ParVector device_vector( test_utils::acceleratorMemorySpace(), MPI_COMM_WORLD, 10, row_starts.GetData() );
+  EXPECT_EQ( device_vector.memorySpace(), test_utils::acceleratorMemorySpace() );
   shared::ParVectorView device_view( device_vector );
-  EXPECT_EQ( device_view.memorySpace(), DeviceMemorySpace() );
+  EXPECT_EQ( device_view.memorySpace(), test_utils::acceleratorMemorySpace() );
 
   // Constructing a device vector must not leave later HYPRE allocations on the device.
   HYPRE_MemoryLocation restored_hypre_location;
@@ -169,12 +174,12 @@ TEST_F( ParVectorTest, DeviceConstructionCopyAndClonePreserveMemorySpace )
 
   setDeviceValues( device_vector );
   shared::ParVector copied_vector( device_vector );
-  EXPECT_EQ( copied_vector.memorySpace(), DeviceMemorySpace() );
+  EXPECT_EQ( copied_vector.memorySpace(), test_utils::acceleratorMemorySpace() );
   EXPECT_EQ( copied_vector.localMax(), device_vector.size() );
 
   shared::ParVector assigned_vector( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   assigned_vector = device_vector;
-  EXPECT_EQ( assigned_vector.memorySpace(), DeviceMemorySpace() );
+  EXPECT_EQ( assigned_vector.memorySpace(), test_utils::acceleratorMemorySpace() );
   EXPECT_EQ( assigned_vector.localMax(), device_vector.size() );
 
   auto host_clone = device_vector.cloneTo( HostMemorySpace() );
@@ -199,6 +204,11 @@ TEST( MemorySpaceTest, ExecutionModesSelectConcreteMemory )
 {
   EXPECT_EQ( shared::hypreExecutionMode( shared::ExecutionMode::Sequential ), shared::ExecutionMode::Sequential );
   EXPECT_EQ( shared::memorySpaceForExecution( shared::ExecutionMode::Sequential ), shared::MemorySpace::Host );
+  EXPECT_TRUE( shared::isAccessible( shared::MemorySpace::Host, shared::ExecutionMode::Sequential ) );
+#ifdef TRIBOL_USE_UMPIRE
+  EXPECT_TRUE( shared::isAccessible( shared::MemorySpace::Unified, shared::ExecutionMode::Sequential ) );
+  EXPECT_FALSE( shared::isAccessible( shared::MemorySpace::Device, shared::ExecutionMode::Sequential ) );
+#endif
 #ifdef TRIBOL_USE_OPENMP
   EXPECT_EQ( shared::hypreExecutionMode( shared::ExecutionMode::OpenMP ), shared::ExecutionMode::OpenMP );
   EXPECT_EQ( shared::memorySpaceForExecution( shared::ExecutionMode::OpenMP ), shared::MemorySpace::Host );
@@ -213,12 +223,63 @@ TEST( MemorySpaceTest, ExecutionModesSelectConcreteMemory )
 #if defined( TRIBOL_USE_CUDA ) || defined( TRIBOL_USE_HIP )
 #if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
   EXPECT_EQ( shared::hypreExecutionMode( device_execution_mode ), device_execution_mode );
-  EXPECT_EQ( shared::hypreMemorySpaceForExecution( device_execution_mode ), shared::MemorySpace::Device );
+  EXPECT_EQ( shared::hypreMemorySpaceForExecution( device_execution_mode ), test_utils::acceleratorMemorySpace() );
 #else
   EXPECT_EQ( shared::hypreExecutionMode( device_execution_mode ), shared::ExecutionMode::Sequential );
   EXPECT_EQ( shared::hypreMemorySpaceForExecution( device_execution_mode ), shared::MemorySpace::Host );
 #endif
 #endif
+}
+
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED && defined( HYPRE_USING_UNIFIED_MEMORY )
+// CPU and GPU kernels can update the same managed allocation without cloning the distributed vector.
+TEST_F( ParVectorTest, UnifiedEntriesAccessibleFromBothBackends )
+{
+  constexpr auto space = shared::MemorySpace::Unified;
+  auto starts = GetRowStarts( MPI_COMM_WORLD, 5 );
+  shared::ParVector vector( space, MPI_COMM_WORLD, 5, starts.GetData() );
+  vector.fill( 2.0 );
+  MFEM_DEVICE_SYNC;
+  auto host = vector.readWrite<space>();
+  ASSERT_TRUE( host );
+  for ( int i = 0; i < vector.size(); ++i ) {
+    EXPECT_EQ( ( *host )[i], 2.0 );
+    ( *host )[i] = 3.0;
+  }
+
+  auto gpu = vector.readWrite<space>();
+  ASSERT_TRUE( gpu );
+  EXPECT_EQ( gpu->data(), host->data() );
+  auto entries = *gpu;
+  mfem::forall( vector.size(), [=] MFEM_HOST_DEVICE( int i ) { entries[i] *= 2.0; } );
+  MFEM_DEVICE_SYNC;
+  EXPECT_EQ( vector.sum(), 30.0 );
+  auto result = vector.read<space>();
+  ASSERT_TRUE( result );
+  for ( int i = 0; i < vector.size(); ++i ) {
+    EXPECT_EQ( ( *result )[i], 6.0 );
+  }
+  EXPECT_FALSE( vector.view().asConst().canAccess( shared::MemorySpace::Device ) );
+  EXPECT_FALSE( vector.view().asConst().canAccess( shared::MemorySpace::Host ) );
+}
+#endif
+
+// MFEM vectors can have ordinary host/device storage even when HYPRE uses managed memory.
+TEST_P( ParVectorMemorySpaceTest, CopyAndAddToMfemVector )
+{
+  auto starts = GetRowStarts( MPI_COMM_WORLD, 5 );
+  shared::ParVector vector( GetParam(), MPI_COMM_WORLD, 5, starts.GetData() );
+  vector.fill( 2.0 );
+  mfem::Vector result( vector.size(), mfem::MemoryType::HOST );
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+  result.GetMemory().SetDeviceMemoryType( mfem::MemoryType::DEVICE );
+#endif
+  vector.copyTo( result );
+  vector.addTo( result, 3.0 );
+  const auto* entries = result.HostRead();
+  for ( int i = 0; i < result.Size(); ++i ) {
+    EXPECT_EQ( entries[i], 8.0 );
+  }
 }
 
 // An uneven partition on two ranks checks that each view covers only local entries and updates the same storage.
@@ -272,6 +333,70 @@ TEST_P( ParVectorMemorySpaceTest, CheckedEntryAccess )
   compatible.fill( 2.0 );
   EXPECT_EQ( compatible.sum(), 2.0 );
   EXPECT_EQ( v.sum(), 3.0 );
+}
+
+// Record the settings inside MFEM's multiplication, since the caller's settings must be restored on return.
+TEST_P( ParVectorMemorySpaceTest, HypreProlongationPolicy )
+{
+  struct Prolongation : mfem::HypreParMatrix {
+    mutable HYPRE_MemoryLocation location{};
+    mutable HYPRE_ExecutionPolicy execution{};
+
+    void Mult( const mfem::Vector& input, mfem::Vector& output ) const override
+    {
+      HYPRE_GetMemoryLocation( &location );
+      HYPRE_GetExecutionPolicy( &execution );
+      mfem::HypreParMatrix::Mult( input, output );
+    }
+  };
+  // Use the assembled prolongation even on one rank, where MFEM normally returns an identity operator.
+  struct Space : mfem::ParFiniteElementSpace {
+    using mfem::ParFiniteElementSpace::ParFiniteElementSpace;
+    Prolongation prolongation;
+    const mfem::Operator* GetProlongationMatrix() const override { return &prolongation; }
+  };
+
+  const bool host = GetParam() == HostMemorySpace();
+  test_utils::ScopedHypreSettings matrix_policy( GetParam() );
+  // One element per rank gives shared nodes on multiple ranks and works with MFEM builds without METIS.
+  int ranks;
+  MPI_Comm_size( MPI_COMM_WORLD, &ranks );
+  auto serial = mfem::Mesh::MakeCartesian2D( ranks, 1, mfem::Element::QUADRILATERAL );
+  std::vector<int> partition( ranks );
+  std::iota( partition.begin(), partition.end(), 0 );
+  mfem::ParMesh mesh( MPI_COMM_WORLD, serial, partition.data() );
+  mfem::H1_FECollection elements( 1, 2 );
+  Space fes( &mesh, &elements );
+  auto& op = fes.prolongation;
+  op.MakeRef( *fes.Dof_TrueDof_Matrix() );
+  mfem::ParGridFunction field( &fes );
+  const auto caller_location = host ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST;
+  const auto caller_execution =
+      host && TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED ? HYPRE_EXEC_DEVICE : HYPRE_EXEC_HOST;
+  for ( auto space : SupportedMemorySpaces() ) {
+    shared::ParVector x( space, &fes );
+    x.fill( 2.0 );
+    test_utils::ScopedHypreSettings caller( caller_location, caller_execution );
+    auto check = [&]() {
+      EXPECT_EQ( op.location, host ? HYPRE_MEMORY_HOST : HYPRE_MEMORY_DEVICE );
+      EXPECT_EQ( op.execution, host ? HYPRE_EXEC_HOST : HYPRE_EXEC_DEVICE );
+      HYPRE_MemoryLocation location;
+      HYPRE_ExecutionPolicy execution;
+      HYPRE_GetMemoryLocation( &location );
+      HYPRE_GetExecutionPolicy( &execution );
+      EXPECT_EQ( location, caller_location );
+      EXPECT_EQ( execution, caller_execution );
+      const auto* values = field.HostRead();
+      for ( int i = 0; i < field.Size(); ++i ) {
+        EXPECT_EQ( values[i], 2.0 );
+      }
+    };
+    x.setFromTrueDofs( field );
+    check();
+    field = 0.0;
+    x.applyLocalOperator( op, field );
+    check();
+  }
 }
 
 // External vector operations preserve the caller's MFEM execution preference.

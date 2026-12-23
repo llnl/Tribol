@@ -19,10 +19,11 @@
  * Checked factories and tagged entry access return an empty optional on failure. Other algebra precondition
  * violations report a SLIC error and throw if SLIC returns, unless the operation explicitly documents a return.
  * Callers must agree on distributed input validity before invoking collective algebra.
- * Operands in every algebra operation must share the same concrete `shared::MemorySpace` (`Host` or `Device`),
- * compatible MPI communicators and matching partitions. For `A * x`, the input uses the column partition and the
- * result uses the row partition. Transposition exchanges these roles. Checks compare global sizes and each rank's
- * own interval without gathering every rank's partition.
+ * Operands in every algebra operation must share the same concrete `shared::MemorySpace` (`Host`, `Device`, or
+ * `Unified`), compatible MPI communicators and matching partitions. For `A * x`, the input uses the column partition
+ * and the result uses the row partition. Transposition exchanges these roles. Checks compare global sizes and each
+ * rank's own interval without gathering every rank's partition. GPU-enabled HYPRE provides either Device or Unified
+ * storage depending on its build configuration. Unified matrix algebra defaults to GPU execution.
  * - `cloneTo(space)` creates an independent `ParSparseMat` copy (even when `space == memorySpace()`).
  * - `copyToMfem()` returns an independent `HypreMatrixHandle` in the caller's active HYPRE memory
  *   space.

@@ -30,22 +30,26 @@ namespace {
 
 constexpr shared::MemorySpace HostMemorySpace() { return shared::MemorySpace::Host; }
 
-#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
-constexpr shared::MemorySpace DeviceMemorySpace() { return shared::MemorySpace::Device; }
-#endif
-
 std::vector<shared::MemorySpace> SupportedMemorySpaces()
 {
   std::vector<shared::MemorySpace> memory_spaces{ HostMemorySpace() };
 #if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
-  memory_spaces.push_back( DeviceMemorySpace() );
+  memory_spaces.push_back( test_utils::acceleratorMemorySpace() );
 #endif
   return memory_spaces;
 }
 
 std::string MemorySpaceName( const testing::TestParamInfo<shared::MemorySpace>& info )
 {
-  return info.param == HostMemorySpace() ? "Host" : "Device";
+  if ( info.param == HostMemorySpace() ) {
+    return "Host";
+  }
+#ifdef TRIBOL_USE_UMPIRE
+  if ( info.param == shared::MemorySpace::Unified ) {
+    return "Unified";
+  }
+#endif
+  return "Device";
 }
 
 }  // namespace
@@ -130,6 +134,27 @@ TEST_P( ParSparseMatMemorySpaceTest, ReleaseUsesCallerMemorySpace )
   }
 }
 
+#ifdef TRIBOL_USE_UMPIRE
+// HYPRE's build configuration determines which GPU allocation type it can create.
+TEST_F( ParSparseMatTest, RejectUnsupportedGpuStorage )
+{
+  auto starts = GetRowStarts( MPI_COMM_WORLD, 5 );
+  auto matrix = shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 5, starts, 2.0 );
+  auto vector = matrix.domainVector();
+  for ( auto space : { shared::MemorySpace::Device, shared::MemorySpace::Unified } ) {
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+    if ( space == test_utils::acceleratorMemorySpace() ) {
+      continue;
+    }
+#endif
+    EXPECT_SLIC_ERROR( matrix.cloneTo( space ) );
+    EXPECT_SLIC_ERROR( vector.cloneTo( space ) );
+  }
+  EXPECT_EQ( matrix.memorySpace(), HostMemorySpace() );
+  EXPECT_EQ( vector.memorySpace(), HostMemorySpace() );
+}
+#endif
+
 // Test Construction
 TEST_P( ParSparseMatMemorySpaceTest, Construction )
 {
@@ -207,7 +232,7 @@ TEST_F( ParSparseMatTest, HostConstructionAndDestructionRestoreDeviceGlobalPolic
 {
   constexpr HYPRE_BigInt global_size = 10;
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, global_size );
-  test_utils::ScopedHypreSettings caller_memory( DeviceMemorySpace() );
+  test_utils::ScopedHypreSettings caller_memory( test_utils::acceleratorMemorySpace() );
 
   {
     auto matrix =
@@ -452,18 +477,18 @@ TEST_F( ParSparseMatTest, DeviceAlgebraUsesExplicitClones )
   auto A_host = shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 2.0 );
   auto B_host = shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 3.0 );
   auto I_host = shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts, 1.0 );
-  auto A = A_host.cloneTo( DeviceMemorySpace() );
-  auto B = B_host.cloneTo( DeviceMemorySpace() );
-  auto I = I_host.cloneTo( DeviceMemorySpace() );
+  auto A = A_host.cloneTo( test_utils::acceleratorMemorySpace() );
+  auto B = B_host.cloneTo( test_utils::acceleratorMemorySpace() );
+  auto I = I_host.cloneTo( test_utils::acceleratorMemorySpace() );
 
   auto raw_mult = ParMultWithMemoryLocation( A, B, HYPRE_MEMORY_DEVICE );
   ASSERT_NE( raw_mult, nullptr );
 
   shared::ParSparseMatView device_view( A );
-  EXPECT_EQ( device_view.memorySpace(), DeviceMemorySpace() );
+  EXPECT_EQ( device_view.memorySpace(), test_utils::acceleratorMemorySpace() );
 
   shared::ParSparseMat external_result( std::move( raw_mult ) );
-  EXPECT_EQ( external_result.memorySpace(), DeviceMemorySpace() );
+  EXPECT_EQ( external_result.memorySpace(), test_utils::acceleratorMemorySpace() );
   auto x = external_result.domainVector();
   x.fill( 1.0 );
 
@@ -516,8 +541,8 @@ TEST_F( ParSparseMatTest, DeviceClonesPreserveOffRankEntries )
                                      row_starts.GetData(), row_starts.GetData() )
           .value();
 
-  auto device_matrix = host_matrix.cloneTo( DeviceMemorySpace() );
-  auto device_clone = device_matrix.cloneTo( DeviceMemorySpace() );
+  auto device_matrix = host_matrix.cloneTo( test_utils::acceleratorMemorySpace() );
+  auto device_clone = device_matrix.cloneTo( test_utils::acceleratorMemorySpace() );
 
   auto input = device_matrix.domainVector();
   input.fill( 1.0 );

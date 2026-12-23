@@ -19,15 +19,18 @@
  * Checked factories and tagged entry access return an empty optional on failure. Other algebra precondition
  * violations report a SLIC error and throw if SLIC returns, unless the operation explicitly documents a return.
  * Callers must agree on distributed input validity before invoking collective algebra.
- * Each owner and view records the concrete `shared::MemorySpace` (`Host` or `Device`) of its entries and validates
- * matching memory spaces, communicators, and partitions without implicit data migration. In host-only HYPRE builds,
- * HYPRE allocations tagged as logical device memory reside on the host and are treated as `MemorySpace::Host`.
+ * Each owner and view records the concrete `shared::MemorySpace` (`Host`, `Device`, or `Unified`) of its entries and
+ * validates matching memory spaces, communicators, and partitions without implicit data migration. In host-only HYPRE
+ * builds, HYPRE allocations tagged as logical device memory reside on the host and are treated as `MemorySpace::Host`.
+ * In GPU builds, HYPRE's logical device location represents either device or unified memory, according to its
+ * build configuration. Algebra on unified allocations defaults to GPU execution.
  * - Adopting an MFEM vector requires ownership of its HYPRE object and entries. Adoption synchronizes the entries
  *   before setting the MFEM device preference for the vector's memory space.
  * - `view()` references the distributed vector. For a kernel, use a local `shared::Array1DView` in `memorySpace()`.
  *   Use `read()` for read-only access, `write()` to overwrite every entry (old values may be discarded), and
  *   `readWrite()` when an update needs the old values. Finish the kernel before accessing or releasing the vector.
  *   To inspect device entries on the host, keep the result of `cloneTo(MemorySpace::Host)` alive while reading it.
+ *   Unified entries can be used directly by either backend. Complete GPU work before accessing them on the host.
  * - Use `addTo()`, `copyTo()`, `setFromTrueDofs()` or `applyLocalOperator()` for MFEM interoperability.
  * - `cloneTo(space)` creates an independent `ParVector` copy (even when `space == memorySpace()`).
  * - `copyToMfem()` returns an independent `mfem::HypreParVector` in the caller's active HYPRE memory space.
@@ -150,8 +153,10 @@ class ConstParVectorView {
   void copyTo( mfem::Vector& output ) const;
   /// @return An independent local MFEM vector.
   mfem::Vector copyLocal() const;
+  /// @brief Populate a field using its prolongation matrix's HYPRE settings when applicable.
   /// @param field MFEM field on a compatible true DOF space.
   void setFromTrueDofs( mfem::ParGridFunction& field ) const;
+  /// @brief Apply a local operator, temporarily selecting its storage policy for an MFEM HYPRE matrix.
   /// @param op MFEM operator accepting this rank's entries.
   /// @param output Preallocated output of the operator.
   void applyLocalOperator( const mfem::Operator& op, mfem::Vector& output ) const;
@@ -244,6 +249,10 @@ class ConstParVectorView {
   friend struct ScaledVector;
 
  private:
+  /// @param op Operator that will multiply the local entries.
+  /// @return A guard restoring the caller's HYPRE settings, or nullopt for other MFEM operators.
+  static std::optional<detail::HypreMemory::ScopedActivation> activateMatrixPolicy( const mfem::Operator& op );
+
   /** @return The parallel vector for internal algebra under its HYPRE policy. */
   const mfem::HypreParVector& get() const { return *vec_; }
 

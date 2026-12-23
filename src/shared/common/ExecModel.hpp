@@ -150,6 +150,31 @@ constexpr bool isOnDevice( ExecutionMode exec )
 }
 
 /**
+ * @brief Check whether an execution mode can access an allocation in a concrete memory space.
+ * @param space Allocation memory space.
+ * @param exec Execution mode accessing the allocation.
+ * @return True for matching host/device execution or for unified allocations accessed by either backend.
+ */
+constexpr bool isAccessible( MemorySpace space, ExecutionMode exec )
+{
+  if ( exec == ExecutionMode::Dynamic ) {
+    return false;
+  }
+  switch ( space ) {
+    case MemorySpace::Host:
+      return !isOnDevice( exec );
+#ifdef TRIBOL_USE_UMPIRE
+    case MemorySpace::Device:
+      return isOnDevice( exec );
+    case MemorySpace::Unified:
+      return true;
+#endif
+    default:
+      return false;
+  }
+}
+
+/**
  * @brief Return the concrete memory space used by one execution mode.
  * @param execution_mode Concrete host or device execution mode.
  * @return Host for Sequential/OpenMP or Device for CUDA/HIP.

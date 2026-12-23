@@ -198,7 +198,8 @@ struct NodalPenaltyEnforcement {
     const auto algebra_memory_space = jacobian_data.memorySpace();
     // Pair evaluation can run on a GPU even when HYPRE assembles the true-DOF vectors on the host.
     constexpr auto nodal_exec = shared::hypreExecutionMode( Exec );
-    constexpr auto space = shared::memorySpaceForExecution( nodal_exec );
+    constexpr auto space = shared::hypreMemorySpaceForExecution( Exec );
+    static_assert( shared::isAccessible( space, nodal_exec ) );
     const auto& gap_values = quantities.weighted_gap.values;
     const auto& area_values = quantities.tributary_area.values;
     const auto gap_entries = gap_values.template read<space>();
