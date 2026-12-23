@@ -9,7 +9,8 @@
  *
  * Tests cover formulation selection and rebuilding, residual and Jacobian modes, quadrature and penalty settings,
  * quadratic 2D meshes evaluated without low-order refinement (and restoring LOR when disabled), and MPI ranks without
- * contact elements. CFL tests check active pairs, local bulk frequencies and parent data on LOR edges.
+ * contact elements. CFL tests check active pairs, local bulk frequencies and transfer of parent data to linear,
+ * LOR and native quadratic contact meshes under Cartesian and axisymmetric integration.
  * Element-penalty cases check reference thickness, modulus sampling across subdivision modes and agreement
  * with the legacy response. Pair-level quadrature and derivatives are tested separately.
  */
@@ -521,8 +522,8 @@ TEST_P( MfemCommonPlaneTest, axisymmetric_configuration_allows_any_setter_order_
   difference -= original_residual;
   EXPECT_EQ( parallelL2Norm( difference ), 0.0 );
 
-  // Enabling voting before disabling contact_cfl is allowed at setter time, fails both init() and update() (even with
-  // SLIC aborts disabled) if CFL remains enabled, and succeeds once contact_cfl is turned off.
+  // Without registered CFL data the default criteria must fail at init() and update(). Disabling all criteria
+  // allows the same scheme to return an infinite vote.
   enableTimestepVote( coupling_scheme_id, true );
   EXPECT_SLIC_ERROR( EXPECT_FALSE( couplingScheme().init() ) );
   {

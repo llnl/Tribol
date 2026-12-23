@@ -250,7 +250,8 @@ struct PairQuadratureRuleView {
   /// Unit normal of the integration surface at each point, along which the mapping paired the two element points; zero
   /// when the mapping does not pair points along a direction.
   ArrayViewT<Value, 2> integration_surface_normals;
-  ArrayViewT<Value> measure_factors;  ///< Coordinate-system factors, separate from Euclidean quadrature weights.
+  /// Optional factors already included in weights. Meridional CFL data needs the factor without the line weight.
+  ArrayViewT<Value> measure_factors;
 
   /**
    * @brief View matching coordinate and weight arrays without copying their entries.
@@ -258,7 +259,7 @@ struct PairQuadratureRuleView {
    * @param geometry2_points Quadrature-point coordinates in geometry2's element parameterization.
    * @param weights Physical integration weights.
    * @param normals Integration-surface unit normals [point][spatial_dim].
-   * @param factors Optional coordinate-system factors, one per quadrature point.
+   * @param factors Optional factors already applied to the physical integration weights, one per point.
    */
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE PairQuadratureRuleView( ArrayViewT<Value, 2> geometry1_points,
                                                                   ArrayViewT<Value, 2> geometry2_points,

@@ -484,17 +484,16 @@ struct EnforcementOptions {
  * @anchor contact_cfl_trace_coefficient
  * @par Definition of the trace coefficient
  * The host supplies the trace coefficient @f$C_e@f$ in inverse_mass_per_area. Let @f$v@f$ contain displacement degrees
- * of freedom in the volume element connected to the contact face, and let @f$M_e@f$ be that element's contribution
+ * of freedom in the volume element adjacent to the surface element, and let @f$M_e@f$ be its contribution
  * to the mass matrix used for time integration. The map @f$T_e@f$ evaluates this displacement on the contact boundary
  * using the host's displacement interpolation and constraints. The coefficient is intended to satisfy
  * @f[
  * \int_{\Gamma_e} \lVert T_e v \rVert^2\,d\mu \le C_e\,v^{\mathsf{T}}M_e v
  * \qquad\text{for every }v.
  * @f]
- * Here @f$\Gamma_e@f$ contains the contact boundary portions loading the same volume element. Multiple loaded faces
- * and repeated coverage must be counted together. The left side measures squared boundary displacement; the right
- * side uses the volume mass to weight the same displacement field. This is where the boundary interpolation and
- * volume mass enter the coefficient.
+ * Here @f$\Gamma_e@f$ includes all surface elements loading the same volume element. Count repeated coverage each
+ * time it contributes to the contact force. The left side integrates squared boundary displacement. The right side
+ * weights the same displacement field by the volume mass.
  *
  * @par Surface measure and axisymmetric normalization
  * ContactCflDataConvention specifies the measure @f$d\mu@f$. PhysicalSurface uses the measure of the contact surface:
@@ -505,9 +504,15 @@ struct EnforcementOptions {
  * normalization. MeridionalSurface coefficients have units of length per mass; axisymmetric PhysicalSurface
  * coefficients have units of area per mass.
  *
+ * For Common Plane, a PhysicalSurface bound must cover the radius at the midpoint of the paired points on the
+ * integration surface. At finite penetration this radius can exceed the radius on one surface element. Using only
+ * that element's radius can then underestimate its contribution. Recompute the bound if the current geometry
+ * exceeds its range of validity.
+ *
  * @par Use in the contact CFL vote
- * At an active contact quadrature point @f$q@f$, the calculator combines the two surface coefficients with the
- * effective normal penalty stiffness @f$k_n@f$ used for the contact force:
+ * Each active quadrature point @f$q@f$ with positive physical integration weight can limit the timestep, including
+ * at zero gap. For a positive sum of trace coefficients, the calculator uses the effective normal penalty stiffness
+ * @f$k_n@f$ from the contact force law to compute
  * @f[
  * \omega_c^2 = k_n s_q(C_1+C_2),\qquad
  * \Delta t = \frac{\beta}{\sqrt{\omega_c^2+\max(\omega_{b,1}^2,\omega_{b,2}^2)}}.
@@ -519,8 +524,12 @@ struct EnforcementOptions {
  * coefficients give a larger contact frequency and a smaller timestep. The calculation holds contact geometry fixed;
  * an approximate host coefficient produces an approximate CFL estimate.
  *
- * For a single Cartesian face of an affine tensor-product element with constant density and exact integration, use
- * (p + 1)^2 / (density * height), where p is the volume basis order and height is volume divided by face area.
+ * The smallest point vote determines the contact CFL limit. Zero-weight points and pairs with two rigid sides
+ * impose no limit. If no point limits the timestep, the contact CFL vote is positive infinity.
+ *
+ * For one Cartesian surface element of an affine tensor-product volume element with constant density and exact
+ * integration, use (p + 1)^2 / (density * height), where p is the volume basis order. The height is the area divided
+ * by edge length in 2D or the volume divided by face area in 3D.
  * Set the trace coefficient to zero for a rigid side. For a local bulk timestep before safety factors, supply
  * bulk_frequency_squared = (stability_factor / local_bulk_timestep)^2. Zero omits the bulk contribution.
  */
@@ -600,6 +609,11 @@ struct AxisymmetricIntegrationOptions {
   }
 };
 
+/** @example mfem_axisymmetric_rings.cpp
+ * Two concentric rings in axisymmetric Common Plane contact. The example compares the radial force and contact CFL
+ * vote for equivalent meridional and physical trace coefficients. See ContactCflElement for the coefficient definition.
+ */
+
 /** @brief Surface measure already included in a registered contact trace coefficient. */
 enum class ContactCflTraceMeasure
 {
@@ -613,7 +627,8 @@ enum class ContactCflTraceMeasure
  * it with the penalty stiffness directly. For axisymmetric MeridionalSurface data, the coefficient uses contact edge
  * length and axisymmetric volume mass, so the calculator also applies angular_measure * r at the contact point.
  * Mass and contact forces must use the same angular normalization. See ContactCflElement for the definition and CFL
- * formula. This estimate holds contact geometry fixed.
+ * formula. This estimate holds contact geometry fixed. The @ref mfem_axisymmetric_rings.cpp "two-ring example"
+ * shows how to register equivalent coefficients with both trace measures.
  */
 struct ContactCflDataConvention {
   ContactCflTraceMeasure trace_measure = ContactCflTraceMeasure::PhysicalSurface;  ///< Registered trace measure.

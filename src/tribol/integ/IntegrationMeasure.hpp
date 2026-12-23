@@ -72,7 +72,10 @@ struct CartesianIntegrationMeasure {
    * @tparam Mapping Element-pair mapping type.
    * @tparam Geometry1 First element geometry type.
    * @tparam Geometry2 Second element geometry type.
-   * @param rule Generated pair quadrature rule receiving unit measure factors. */
+   * @param rule Generated pair quadrature rule receiving unit measure factors.
+   * @param mapping Element-pair mapping, unused because the factor is constant.
+   * @param geometry1 First element geometry, unused.
+   * @param geometry2 Second element geometry, unused. */
   template <typename Rule, typename Mapping, typename Geometry1, typename Geometry2>
   TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE constexpr void scaleWeights(
       Rule& rule, const Mapping& TRIBOL_UNUSED_PARAM( mapping ), const Geometry1& TRIBOL_UNUSED_PARAM( geometry1 ),

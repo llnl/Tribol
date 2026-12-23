@@ -149,7 +149,9 @@ class TimestepCalculator {
     }
     if ( !( dt > 0.0 && std::isfinite( dt ) ) ) {
       SLIC_ERROR(
-          "Invalid contact timestep. Check active trace coefficients, bulk frequencies and penalty stiffness." );
+          "Invalid contact timestep. Check that the CFL convention matches the integration settings, quadrature "
+          "succeeded with finite nonnegative weights, and the trace coefficients, bulk frequencies and penalty "
+          "stiffness are valid." );
       return std::nullopt;
     }
     return dt;
@@ -243,7 +245,7 @@ class TimestepCalculator {
           min_dt.min( 0.0 );
           return;
         }
-        // Inspect the complete rule before a point can vote or an early return can hide an invalid later weight.
+        // A negative or nonfinite weight invalidates the whole CFL estimate, even at an inactive point.
         for ( IndexT q = 0; q < rule.metadata.num_required_points; ++q ) {
           if ( !( rule.weights[q] >= 0.0 && std::isfinite( rule.weights[q] ) ) ||
                ( data_convention.trace_measure == ContactCflTraceMeasure::MeridionalSurface &&

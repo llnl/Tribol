@@ -7,7 +7,8 @@
  * @file
  * @brief Check individual timestep criteria, criterion selection, and diagnostics for missing fields.
  *
- * Portable tests check active overlap, local bulk frequencies and the minimum vote on each enabled backend.
+ * Portable tests check active overlap, bulk frequencies, axisymmetric radius and angular scaling, and the minimum
+ * vote on each enabled backend. Failed rules and invalid weights must reject the vote even after valid points.
  */
 
 #include <cmath>
@@ -295,7 +296,7 @@ struct CflRuleWithInvalidWeight
     : tribol::PairQuadratureRuleGenerator<tribol::CommonPlaneEdgeMapping, tribol::EdgeQuadratureRuleGenerator<3>> {
   tribol::RealT last_weight = 0.0;  ///< Value replacing the last physical quadrature weight.
   bool invalid_geometry = false;    ///< Report failed geometry instead of a completed rule.
-  bool zero_area = false;           ///< Zero every physical weight without failing generation.
+  bool zero_measure = false;        ///< Zero every physical weight without failing generation.
 
   /** @brief Return a rule modified for the failure scenario.
    * @param geometry1 First current edge. @param geometry2 Second current edge. @return Modified quadrature rule. */
@@ -304,7 +305,7 @@ struct CflRuleWithInvalidWeight
     auto rule = PairQuadratureRuleGenerator::generate( geometry1, geometry2 );
     if ( invalid_geometry ) {
       rule.metadata = { tribol::QuadratureStatus::InvalidGeometry, 0 };
-    } else if ( zero_area ) {
+    } else if ( zero_measure ) {
       for ( tribol::IndexT q = 0; q < rule.metadata.num_required_points; ++q ) {
         rule.weights[q] = 0.0;
       }
@@ -319,7 +320,7 @@ struct CflRuleWithInvalidWeight
 // Cartesian rule. Penalty 4, coefficients C1 = C2 = 1, and no bulk contribution would give dt = 2/sqrt(8).
 // Corrupting the last weight must reject the entire estimate even though earlier positive-weight points can vote.
 // Failed generation also rejects the estimate; successful generation with all weights zero instead gives infinity.
-TEST_P( TimestepCalculatorExecutionTest, rejects_failed_rules_and_invalid_later_weights_but_accepts_zero_area )
+TEST_P( TimestepCalculatorExecutionTest, rejects_failed_rules_and_invalid_later_weights_but_accepts_zero_measure )
 {
   using namespace tribol;
   const auto connectivity1 = copyToExecutionSpace<IndexT>( { 0, 1 } );
@@ -356,7 +357,7 @@ TEST_P( TimestepCalculatorExecutionTest, rejects_failed_rules_and_invalid_later_
   EXPECT_SLIC_ERROR( EXPECT_FALSE( compute_vote( generator ).has_value() ) );
   generator.invalid_geometry = false;
   // A successful zero-measure rule imposes no contact limit and must return an available infinite vote.
-  generator.zero_area = true;
+  generator.zero_measure = true;
   const auto vote = compute_vote( generator );
   ASSERT_TRUE( vote.has_value() );
   EXPECT_TRUE( std::isinf( *vote ) );
