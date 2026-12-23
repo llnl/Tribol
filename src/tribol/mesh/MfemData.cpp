@@ -271,11 +271,10 @@ shared::ParSparseMat SubmeshParentTransferMat::Assemble( shared::MemorySpace mem
   // Each submesh vdof contributes directly to exactly one parent vdof with a unit entry.
   auto submesh_parent_I = redecomp::ArrayUtility::IndexArray<int>( submesh2parent_vdof_list_.Size() + 1 );
   mfem::Vector submesh_parent_data( submesh2parent_vdof_list_.Size() );
-  submesh_parent_data = 1.0;
+  std::fill_n( submesh_parent_data.HostWrite(), submesh_parent_data.Size(), 1.0 );
   return shared::ParSparseMat( memory_space, parent_fes_.GetComm(), submesh_fes_.GetVSize(), submesh_fes_.GlobalVSize(),
-                               parent_fes_.GlobalVSize(), submesh_parent_I.data(),
-                               const_cast<HYPRE_BigInt*>( submesh2parent_vdof_list_.GetData() ),
-                               submesh_parent_data.GetData(), submesh_fes_.GetDofOffsets(),
+                               parent_fes_.GlobalVSize(), submesh_parent_I.data(), submesh2parent_vdof_list_.HostRead(),
+                               submesh_parent_data.HostRead(), submesh_fes_.GetDofOffsets(),
                                parent_fes_.GetDofOffsets() );
 }
 

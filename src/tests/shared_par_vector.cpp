@@ -133,7 +133,7 @@ TEST_P( ParVectorMemorySpaceTest, Construction )
 
   // 1. From mfem::HypreParVector*
   mfem::HypreParVector* v1 = new mfem::HypreParVector( MPI_COMM_WORLD, size, row_starts_array.GetData() );
-  shared::ParVector pv1( v1 );
+  shared::ParVector pv1{ std::unique_ptr<mfem::HypreParVector>( v1 ) };
   EXPECT_EQ( pv1.size(), local_size );
 
   // 2. From unique_ptr

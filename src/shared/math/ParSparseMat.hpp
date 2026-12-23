@@ -21,7 +21,7 @@
  * result uses the row partition. Transposition exchanges these roles. Checks compare global sizes and each rank's
  * own interval without gathering every rank's partition.
  * - `cloneTo(space)` creates an independent `ParSparseMat` copy (even when `space == memorySpace()`).
- * - `copyToMfem()` returns an independent `std::unique_ptr<mfem::HypreParMatrix>` in the caller's active HYPRE memory
+ * - `copyToMfem()` returns an independent `HypreMatrixHandle` in the caller's active HYPRE memory
  *   space.
  * - `release()` / `release(destination)` transfers ownership to a raw `mfem::HypreParMatrix*`, copying only when the
  *   destination memory space differs. Activate the matching HYPRE policy before using or destroying the returned
@@ -75,7 +75,7 @@
  * auto diag_entries = diagonal( A );
  *
  * // MFEM interoperability.
- * std::unique_ptr<mfem::HypreParMatrix> mfem_copy = K.copyToMfem();
+ * auto mfem_copy = K.copyToMfem();
  * @endcode
  */
 #ifndef SRC_SHARED_MATH_PARSPARSEMAT_HPP_
@@ -106,6 +106,13 @@ struct MatrixAction;
 struct MatrixProduct;
 class ParSparseMat;
 class ParSparseMatView;
+
+/// Local CSR entries with global column indices, copied during matrix construction.
+struct HostCSRView {
+  Array1DView<const int, MemorySpace::Host> offsets;           ///< Local row offsets.
+  Array1DView<const HYPRE_BigInt, MemorySpace::Host> columns;  ///< Global column indices.
+  Array1DView<const RealT, MemorySpace::Host> values;          ///< Local coefficients.
+};
 
 /**
  * @brief Immutable, non-owning parallel sparse-matrix access using its detected memory space.
@@ -175,7 +182,7 @@ class ConstParSparseMatView {
   ParSparseMat cloneTo( MemorySpace memory_space ) const;
 
   /** @return An independent MFEM matrix in the caller's active HYPRE memory space. */
-  std::unique_ptr<mfem::HypreParMatrix> copyToMfem() const;
+  HypreMatrixHandle copyToMfem() const;
 
   /**
    * @brief Identify the memory space of an existing MFEM HYPRE matrix without moving its data.
@@ -404,7 +411,7 @@ class ParSparseMatView {
   /** @copydoc ConstParSparseMatView::transpose */
   ParSparseMat transpose() const;
   /** @copydoc ConstParSparseMatView::copyToMfem */
-  std::unique_ptr<mfem::HypreParMatrix> copyToMfem() const { return asConst().copyToMfem(); }
+  HypreMatrixHandle copyToMfem() const { return asConst().copyToMfem(); }
   /** @copydoc ConstParSparseMatView::memorySpace */
   MemorySpace memorySpace() const { return memory_space_; }
   /** @copydoc ConstParSparseMatView::cloneTo */
@@ -463,10 +470,50 @@ class ParSparseMat {
    * @param mat Matrix whose ownership is transferred. It must own its HYPRE matrix and numerical arrays.
    * Use a view for externally managed storage.
    */
-  explicit ParSparseMat( mfem::HypreParMatrix* mat );
-
-  /** @copydoc ParSparseMat(mfem::HypreParMatrix*) */
   explicit ParSparseMat( std::unique_ptr<mfem::HypreParMatrix> mat );
+
+  /**
+   * @brief Check local CSR input before collective construction.
+   * @param comm Matrix communicator.
+   * @param global_rows Global row count.
+   * @param global_cols Global column count.
+   * @param csr Input entries.
+   * @param row_starts Row partition.
+   * @param col_starts Column partition.
+   * @return True if this rank's input is valid.
+   */
+  static bool validCSR( MPI_Comm comm, HYPRE_BigInt global_rows, HYPRE_BigInt global_cols, HostCSRView csr,
+                        const HYPRE_BigInt* row_starts, const HYPRE_BigInt* col_starts );
+
+  /**
+   * @brief Copy host CSR entries into a matrix. All ranks must agree on valid inputs before calling.
+   * @param space Destination memory space.
+   * @param comm Matrix communicator.
+   * @param global_rows Global row count.
+   * @param global_cols Global column count.
+   * @param csr Input entries.
+   * @param row_starts Row partition.
+   * @param col_starts Column partition.
+   * @return Independent matrix, or nullopt if local validation fails.
+   */
+  static std::optional<ParSparseMat> fromCSR( MemorySpace space, MPI_Comm comm, HYPRE_BigInt global_rows,
+                                              HYPRE_BigInt global_cols, HostCSRView csr, const HYPRE_BigInt* row_starts,
+                                              const HYPRE_BigInt* col_starts );
+
+  /**
+   * @brief Consume a finalized, owned local sparse block. All ranks must supply valid blocks.
+   * @param space Destination memory space.
+   * @param comm Matrix communicator.
+   * @param global_rows Global row count.
+   * @param global_cols Global column count.
+   * @param row_starts Row partition.
+   * @param col_starts Column partition.
+   * @param block Local diagonal block.
+   * @return Independent matrix, or nullopt if local validation fails.
+   */
+  static std::optional<ParSparseMat> fromLocalBlock( MemorySpace space, MPI_Comm comm, HYPRE_BigInt global_rows,
+                                                     HYPRE_BigInt global_cols, HYPRE_BigInt* row_starts,
+                                                     HYPRE_BigInt* col_starts, mfem::SparseMatrix&& block );
 
   /**
    * @brief Build from host CSR arrays, then move the owned matrix when needed.
@@ -482,8 +529,8 @@ class ParSparseMat {
    * @param col_starts Global column partitioning.
    */
   ParSparseMat( MemorySpace memory_space, MPI_Comm comm, int local_num_rows, HYPRE_BigInt global_num_rows,
-                HYPRE_BigInt global_num_cols, int* row_offsets, HYPRE_BigInt* column_indices, RealT* values,
-                HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts );
+                HYPRE_BigInt global_num_cols, const int* row_offsets, const HYPRE_BigInt* column_indices,
+                const RealT* values, const HYPRE_BigInt* row_starts, const HYPRE_BigInt* col_starts );
 
   /**
    * @brief Build a square matrix from an MFEM host sparse diagonal block.
@@ -533,6 +580,12 @@ class ParSparseMat {
    * @return Caller-owned pointer, or null if empty. Copies only when the memory space changes.
    */
   mfem::HypreParMatrix* release();
+
+  /// @return Owned MFEM object in the active HYPRE memory space, or an empty handle.
+  HypreMatrixHandle intoMfem() &&;
+  /// @param destination Required numerical memory space.
+  /// @return Owned MFEM object, or an empty handle on failure or if empty.
+  HypreMatrixHandle intoMfem( MemorySpace destination ) &&;
   /**
    * @brief Transfer the matrix for use under an explicitly selected HYPRE memory policy.
    * @param destination Memory space the caller will activate when using the matrix.
@@ -625,7 +678,7 @@ class ParSparseMat {
   /** @copydoc ConstParSparseMatView::transpose */
   ParSparseMat transpose() const { return view().transpose(); }
   /** @copydoc ConstParSparseMatView::copyToMfem */
-  std::unique_ptr<mfem::HypreParMatrix> copyToMfem() const { return view().copyToMfem(); }
+  HypreMatrixHandle copyToMfem() const { return view().copyToMfem(); }
   /** @copydoc ConstParSparseMatView::memorySpace */
   MemorySpace memorySpace() const { return memory_space_; }
   /** @copydoc ConstParSparseMatView::cloneTo */

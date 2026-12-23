@@ -418,7 +418,7 @@ shared::ParSparseMat MatrixTransfer::ConvertToParSparseMat( mfem::SparseMatrix&&
   // TODO (EBC): mfem::SparseMatrix uses int for global column values; this needs to be HYPRE_BigInt to be compatible
   // with mfem::HypreParMatrix. The following copy is a hack to get this working for now, but true support for
   // HYPRE_BigInt needs a data structure for sparse that allows HYPRE_BigInt on the columns (J)
-  auto* J_int = sparse.GetJ();
+  auto* J_int = sparse.HostReadJ();
   auto num_J_vals = sparse.NumNonZeroElems();
   mfem::Array<HYPRE_BigInt> J_bigint( num_J_vals );
   auto* J_bigint_write = J_bigint.HostWrite();
@@ -428,8 +428,8 @@ shared::ParSparseMat MatrixTransfer::ConvertToParSparseMat( mfem::SparseMatrix&&
 
   if ( !parallel_assemble ) {
     return shared::ParSparseMat( destination_memory_space, getMPIUtility().MPIComm(), parent_test_fes_.GetVSize(),
-                                 parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), sparse.GetI(),
-                                 J_bigint.GetData(), sparse.GetData(), parent_test_fes_.GetDofOffsets(),
+                                 parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), sparse.HostReadI(),
+                                 J_bigint.HostRead(), sparse.HostReadData(), parent_test_fes_.GetDofOffsets(),
                                  parent_trial_fes_.GetDofOffsets() );
   }
 
@@ -439,8 +439,8 @@ shared::ParSparseMat MatrixTransfer::ConvertToParSparseMat( mfem::SparseMatrix&&
       SelectRAPMemorySpace( shared::ParSparseMatView::memorySpaceOf( *test_prolongation ),
                             shared::ParSparseMatView::memorySpaceOf( *trial_prolongation ), destination_memory_space );
   shared::ParSparseMat J_full( rap_memory_space, getMPIUtility().MPIComm(), parent_test_fes_.GetVSize(),
-                               parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), sparse.GetI(),
-                               J_bigint.GetData(), sparse.GetData(), parent_test_fes_.GetDofOffsets(),
+                               parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), sparse.HostReadI(),
+                               J_bigint.HostRead(), sparse.HostReadData(), parent_test_fes_.GetDofOffsets(),
                                parent_trial_fes_.GetDofOffsets() );
   return AssembleTrueMatrix( std::move( J_full ), test_prolongation, trial_prolongation, destination_memory_space );
 }

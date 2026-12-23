@@ -149,7 +149,7 @@ TEST_P( ParSparseMatMemorySpaceTest, Construction )
   const auto memory_space = GetParam();
   mfem::HypreParMatrix* m1 =
       shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, size, row_starts_array, 1.0 ).release();
-  shared::ParSparseMat psm1( m1 );
+  shared::ParSparseMat psm1{ std::unique_ptr<mfem::HypreParMatrix>( m1 ) };
   EXPECT_EQ( psm1.height(), local_size );
 
   // 2. From unique_ptr
@@ -246,20 +246,25 @@ TEST_P( ParSparseMatMemorySpaceTest, ForwardingConstructor )
   const int row_starts_idx = HYPRE_AssumedPartitionCheck() ? 0 : rank;
   const HYPRE_BigInt first_global_row = row_starts[row_starts_idx];
 
-  auto* I = new int[local_size + 1];
-  auto* J = new HYPRE_BigInt[local_size];
-  auto* data = new mfem::real_t[local_size];
-  for ( int i = 0; i < local_size; ++i ) {
-    I[i] = i;
-    J[i] = first_global_row + i;
-    data[i] = 7.0;
-  }
-  I[local_size] = local_size;
-
-  const auto memory_space = GetParam();
-  shared::ParSparseMat A( memory_space, MPI_COMM_WORLD, local_size, static_cast<HYPRE_BigInt>( global_size ),
-                          static_cast<HYPRE_BigInt>( global_size ), I, J, data, row_starts.GetData(),
-                          row_starts.GetData() );
+  // The CSR input arrays can be destroyed before applying the matrix.
+  auto create = [&]() {
+    mfem::Array<int> I( local_size + 1 );
+    mfem::Array<HYPRE_BigInt> J( local_size );
+    mfem::Array<mfem::real_t> data( local_size );
+    for ( int i = 0; i < local_size; ++i ) {
+      I[i] = i;
+      J[i] = first_global_row + i;
+      data[i] = 7.0;
+    }
+    I[local_size] = local_size;
+    return shared::ParSparseMat::fromCSR(
+        GetParam(), MPI_COMM_WORLD, global_size, global_size,
+        { { I.HostRead(), I.Size() }, { J.HostRead(), J.Size() }, { data.HostRead(), data.Size() } },
+        row_starts.HostRead(), row_starts.HostRead() );
+  };
+  auto result = create();
+  ASSERT_TRUE( result );
+  auto& A = *result;
 
   auto x = A.domainVector();
   x.fill( 1.0 );

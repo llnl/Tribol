@@ -108,6 +108,15 @@ struct HyprePartition {
 
 class HypreMemory {
  private:
+  static bool supported( MemorySpace memory_space )
+  {
+    return memory_space == MemorySpace::Host
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+           || memory_space == MemorySpace::Device
+#endif
+        ;
+  }
+
   static void validate( MemorySpace memory_space )
   {
     if ( memory_space == MemorySpace::Host ) {

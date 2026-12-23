@@ -224,7 +224,7 @@ std::unique_ptr<mfem::BlockOperator> BuildMfemBlockJacobian( const CouplingSchem
       }
       auto block_mat = shared::ParSparseMat::diagonalMatrix( jac_data->memorySpace(), comm, dual_fes.GlobalTrueVSize(),
                                                              dual_fes.GetTrueDofOffsets(), 1.0, inactive_tdofs, false );
-      block_J->SetBlock( r_blk, c_blk, block_mat.release() );
+      block_J->SetBlock( r_blk, c_blk, std::move( block_mat ).intoMfem().release() );
       continue;
     }
 
@@ -236,7 +236,7 @@ std::unique_ptr<mfem::BlockOperator> BuildMfemBlockJacobian( const CouplingSchem
     auto block_mat = jac_data->GetMfemJacobian( row_final_fes, col_final_fes, contributions );
 
     if ( block_mat.nonzeros() > 0 || ( r_blk == 1 && c_blk == 1 ) ) {
-      block_J->SetBlock( r_blk, c_blk, block_mat.release() );
+      block_J->SetBlock( r_blk, c_blk, std::move( block_mat ).intoMfem().release() );
     }
   }
 
@@ -755,6 +755,7 @@ std::unique_ptr<mfem::BlockOperator> getMfemBlockJacobian( IndexT cs_id )
     offsets[2] = offsets[1] + ( DfDp ? DfDp->Width() : DgDx ? DgDx->Height() : 0 );  // Pressure cols (pressure dofs)
 
     auto blockOp = std::make_unique<mfem::BlockOperator>( offsets );
+    blockOp->owns_blocks = 1;
     if ( DfDx ) {
       blockOp->SetBlock( 0, 0, DfDx.release() );
     }
@@ -766,8 +767,6 @@ std::unique_ptr<mfem::BlockOperator> getMfemBlockJacobian( IndexT cs_id )
     }
     // 1,1 block (DgDp) is implicitly zero for standard contact
 
-    // Manually set ownership to avoid leaks, as BlockOperator owns nothing by default
-    blockOp->owns_blocks = 1;
     return blockOp;
   }
 
@@ -802,7 +801,7 @@ std::unique_ptr<mfem::BlockOperator> getMfemBlockJacobian( IndexT cs_id )
       if ( !dfdx->IsZeroBlock( 0, 0 ) ) {
         block_00 += shared::ParSparseMatView( static_cast<mfem::HypreParMatrix&>( dfdx->GetBlock( 0, 0 ) ) );
       }
-      dfdx->SetBlock( 0, 0, block_00.release() );
+      dfdx->SetBlock( 0, 0, std::move( block_00 ).intoMfem().release() );
     }
 
     if ( !dfdn->IsZeroBlock( 1, 0 ) && !dndx->IsZeroBlock( 0, 0 ) ) {
@@ -812,7 +811,7 @@ std::unique_ptr<mfem::BlockOperator> getMfemBlockJacobian( IndexT cs_id )
       if ( !dfdx->IsZeroBlock( 1, 0 ) ) {
         block_10 += shared::ParSparseMatView( static_cast<mfem::HypreParMatrix&>( dfdx->GetBlock( 1, 0 ) ) );
       }
-      dfdx->SetBlock( 1, 0, block_10.release() );
+      dfdx->SetBlock( 1, 0, std::move( block_10 ).intoMfem().release() );
     }
 
     return dfdx;

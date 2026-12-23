@@ -147,8 +147,6 @@ void detail::HypreVectorDeleter::operator()( mfem::HypreParVector* object ) cons
   }
 }
 
-ParVector::ParVector( mfem::HypreParVector* vec ) : ParVector( std::unique_ptr<mfem::HypreParVector>( vec ) ) {}
-
 ParVector::ParVector( std::unique_ptr<mfem::HypreParVector> vec )
     : memory_space_( memorySpaceOf( RequireVector( vec.get() ) ) ), owned_vec_( vec.release() )
 {
@@ -224,14 +222,24 @@ ParVector ConstParVectorView::cloneTo( MemorySpace memory_space ) const
 
 mfem::HypreParVector ConstParVectorView::copyToMfem() const
 {
-  std::unique_ptr<mfem::HypreParVector> copy( cloneTo( activeHypreMemorySpace() ).release() );
+  auto copy = cloneTo( activeHypreMemorySpace() ).intoMfem();
   return std::move( *copy );
 }
 
-mfem::HypreParVector* ParVector::release() { return release( activeHypreMemorySpace() ); }
-
+mfem::HypreParVector* ParVector::release() { return std::move( *this ).intoMfem().release(); }
 mfem::HypreParVector* ParVector::release( MemorySpace destination )
 {
+  return std::move( *this ).intoMfem( destination ).release();
+}
+
+HypreVectorHandle ParVector::intoMfem() && { return std::move( *this ).intoMfem( activeHypreMemorySpace() ); }
+
+HypreVectorHandle ParVector::intoMfem( MemorySpace destination ) &&
+{
+  if ( !detail::HypreMemory::supported( destination ) ) {
+    SLIC_ERROR( "Unsupported destination memory space." );
+    return {};
+  }
   if ( owned_vec_ && destination != memory_space_ ) {
     *this = cloneTo( destination );
   }
@@ -240,7 +248,7 @@ mfem::HypreParVector* ParVector::release( MemorySpace destination )
     detail::HypreMemory::ScopedActivation policy( destination );
     owned_vec_->HypreRead();
   }
-  return owned_vec_.release();
+  return std::move( owned_vec_ );
 }
 
 ParVector operator+( const ConstParVectorView& lhs, const ConstParVectorView& rhs )

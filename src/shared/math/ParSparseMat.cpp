@@ -587,10 +587,6 @@ void detail::HypreMatrixDeleter::operator()( mfem::HypreParMatrix* object ) cons
   }
 }
 
-ParSparseMat::ParSparseMat( mfem::HypreParMatrix* mat ) : ParSparseMat( std::unique_ptr<mfem::HypreParMatrix>( mat ) )
-{
-}
-
 ParSparseMat::ParSparseMat( std::unique_ptr<mfem::HypreParMatrix> mat )
     : memory_space_( memorySpaceOf( RequireMatrix( mat.get() ) ) ), owned_mat_( mat.release() )
 {
@@ -619,9 +615,73 @@ ParSparseMat::ParSparseMat( MemorySpace memory_space, HypreMatrixHandle mat )
   view().asConst().validateMemorySpace();
 }
 
+bool ParSparseMat::validCSR( MPI_Comm comm, HYPRE_BigInt global_rows, HYPRE_BigInt global_cols, HostCSRView csr,
+                             const HYPRE_BigInt* row_starts, const HYPRE_BigInt* col_starts )
+{
+  if ( comm == MPI_COMM_NULL || !row_starts || !col_starts || global_rows < 0 || global_cols < 0 ||
+       csr.offsets.empty() || csr.columns.size() != csr.values.size() ) {
+    return false;
+  }
+  int rank = 0;
+  if ( !HYPRE_AssumedPartitionCheck() ) {
+    MPI_Comm_rank( comm, &rank );
+  }
+  if ( row_starts[rank] < 0 || row_starts[rank + 1] > global_rows || col_starts[rank] < 0 ||
+       col_starts[rank] > col_starts[rank + 1] || col_starts[rank + 1] > global_cols ||
+       row_starts[rank + 1] - row_starts[rank] != csr.offsets.size() - 1 || csr.offsets[0] != 0 ||
+       csr.offsets[csr.offsets.size() - 1] != csr.values.size() ) {
+    return false;
+  }
+  for ( IndexT i = 1; i < csr.offsets.size(); ++i ) {
+    if ( csr.offsets[i] < csr.offsets[i - 1] ) {
+      return false;
+    }
+  }
+  for ( auto column : csr.columns ) {
+    if ( column < 0 || column >= global_cols ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::optional<ParSparseMat> ParSparseMat::fromCSR( MemorySpace space, MPI_Comm comm, HYPRE_BigInt global_rows,
+                                                   HYPRE_BigInt global_cols, HostCSRView csr,
+                                                   const HYPRE_BigInt* row_starts, const HYPRE_BigInt* col_starts )
+{
+  if ( !detail::HypreMemory::supported( space ) ||
+       !validCSR( comm, global_rows, global_cols, csr, row_starts, col_starts ) ) {
+    SLIC_ERROR( "Invalid host CSR input." );
+    return std::nullopt;
+  }
+  return ParSparseMat( space, comm, csr.offsets.size() - 1, global_rows, global_cols, csr.offsets.data(),
+                       csr.columns.data(), csr.values.data(), row_starts, col_starts );
+}
+
+std::optional<ParSparseMat> ParSparseMat::fromLocalBlock( MemorySpace space, MPI_Comm comm, HYPRE_BigInt global_rows,
+                                                          HYPRE_BigInt global_cols, HYPRE_BigInt* row_starts,
+                                                          HYPRE_BigInt* col_starts, mfem::SparseMatrix&& block )
+{
+  if ( !detail::HypreMemory::supported( space ) || comm == MPI_COMM_NULL || !row_starts || !col_starts ||
+       !block.Finalized() || !block.OwnsGraph() || !block.OwnsData() ) {
+    SLIC_ERROR( "Expected an independently owned, finalized local sparse block." );
+    return std::nullopt;
+  }
+  int rank = 0;
+  if ( !HYPRE_AssumedPartitionCheck() ) {
+    MPI_Comm_rank( comm, &rank );
+  }
+  if ( row_starts[rank + 1] - row_starts[rank] != block.Height() ||
+       col_starts[rank + 1] - col_starts[rank] != block.Width() ) {
+    SLIC_ERROR( "Incompatible local block dimensions." );
+    return std::nullopt;
+  }
+  return ParSparseMat( space, comm, global_rows, global_cols, row_starts, col_starts, std::move( block ) );
+}
+
 ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, int local_num_rows, HYPRE_BigInt global_num_rows,
-                            HYPRE_BigInt global_num_cols, int* row_offsets, HYPRE_BigInt* column_indices, RealT* values,
-                            HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts )
+                            HYPRE_BigInt global_num_cols, const int* row_offsets, const HYPRE_BigInt* column_indices,
+                            const RealT* values, const HYPRE_BigInt* row_starts, const HYPRE_BigInt* col_starts )
     : memory_space_( MemorySpace::Host )
 {
   owned_mat_ = ConstParSparseMatView::createOwnedHypreParMatrix( MemorySpace::Host, comm, local_num_rows,
@@ -674,15 +734,22 @@ void ParSparseMat::moveToMemorySpace( MemorySpace memory_space )
   }
 }
 
-std::unique_ptr<mfem::HypreParMatrix> ConstParSparseMatView::copyToMfem() const
-{
-  return std::unique_ptr<mfem::HypreParMatrix>( cloneTo( activeHypreMemorySpace() ).release() );
-}
+HypreMatrixHandle ConstParSparseMatView::copyToMfem() const { return cloneTo( activeHypreMemorySpace() ).intoMfem(); }
 
-mfem::HypreParMatrix* ParSparseMat::release() { return release( activeHypreMemorySpace() ); }
-
+mfem::HypreParMatrix* ParSparseMat::release() { return std::move( *this ).intoMfem().release(); }
 mfem::HypreParMatrix* ParSparseMat::release( MemorySpace destination )
 {
+  return std::move( *this ).intoMfem( destination ).release();
+}
+
+HypreMatrixHandle ParSparseMat::intoMfem() && { return std::move( *this ).intoMfem( activeHypreMemorySpace() ); }
+
+HypreMatrixHandle ParSparseMat::intoMfem( MemorySpace destination ) &&
+{
+  if ( !detail::HypreMemory::supported( destination ) ) {
+    SLIC_ERROR( "Unsupported destination memory space." );
+    return {};
+  }
   if ( owned_mat_ && destination != memory_space_ ) {
     *this = cloneTo( destination );
   }
@@ -691,7 +758,7 @@ mfem::HypreParMatrix* ParSparseMat::release( MemorySpace destination )
     detail::HypreMemory::ScopedActivation policy( destination );
     owned_mat_->HypreRead();
   }
-  return owned_mat_.release();
+  return std::move( owned_mat_ );
 }
 
 ParSparseMat& ParSparseMat::operator+=( MatrixAction other ) { return *this = *this + other; }
@@ -772,8 +839,8 @@ ParSparseMat ParSparseMat::diagonalMatrix( MemorySpace memory_space, MPI_Comm co
   const int local_num_rows = diagonal_values.Size();
   constexpr int entries_per_row = 1;
   mfem::SparseMatrix diagonal_block( local_num_rows, local_num_rows, entries_per_row );
-  auto* column_indices = diagonal_block.GetJ();
-  auto* values = diagonal_block.GetData();
+  auto* column_indices = diagonal_block.HostWriteJ();
+  auto* values = diagonal_block.HostWriteData();
   const auto* host_values = diagonal_values.HostRead();
   for ( int row = 0; row < local_num_rows; ++row ) {
     column_indices[row] = row;

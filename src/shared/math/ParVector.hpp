@@ -357,9 +357,6 @@ class ParVector {
    * @brief Take ownership of an MFEM vector using its current residency.
    * @param vec Vector owning its HYPRE handle and entries. Use a view for externally managed storage.
    */
-  explicit ParVector( mfem::HypreParVector* vec );
-
-  /** @copydoc ParVector(mfem::HypreParVector*) */
   explicit ParVector( std::unique_ptr<mfem::HypreParVector> vec );
 
   /**
@@ -434,6 +431,12 @@ class ParVector {
    * @return Caller-owned pointer, or null if empty. Copies only when the memory space changes.
    */
   mfem::HypreParVector* release();
+
+  /// @return Owned MFEM object in the active HYPRE memory space, or an empty handle.
+  HypreVectorHandle intoMfem() &&;
+  /// @param destination Required numerical memory space.
+  /// @return Owned MFEM object, or an empty handle on failure or if empty.
+  HypreVectorHandle intoMfem( MemorySpace destination ) &&;
   /**
    * @brief Transfer the vector for use under an explicitly selected HYPRE memory policy.
    * @param destination Memory space the caller will activate when using the vector.
