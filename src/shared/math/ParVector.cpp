@@ -22,8 +22,7 @@ HYPRE_MemoryLocation GetVectorMemoryLocation( const mfem::HypreParVector* vec )
     return HYPRE_MEMORY_UNDEFINED;
   }
   auto* hypre_vec = static_cast<hypre_ParVector*>( *vec );
-  SLIC_ERROR_IF( !hypre_vec, "An initialized HYPRE vector is required." );
-  return hypre_ParVectorMemoryLocation( hypre_vec );
+  return hypre_vec ? hypre_ParVectorMemoryLocation( hypre_vec ) : HYPRE_MEMORY_UNDEFINED;
 }
 
 mfem::HypreParVector& RequireVector( mfem::HypreParVector* vector )
@@ -52,6 +51,29 @@ ParVectorView::ParVectorView( mfem::HypreParVector& object ) : ParVectorView( &o
 MemorySpace ConstParVectorView::memorySpaceOf( const mfem::HypreParVector& vector )
 {
   return detail::HypreMemory::fromLocation( GetVectorMemoryLocation( &vector ) );
+}
+
+bool ConstParVectorView::canAccess( MemorySpace space ) const
+{
+  if ( !vec_ || !detail::HypreMemory::supported( space ) || memory_space_ != space ) {
+    return false;
+  }
+  const auto location = GetVectorMemoryLocation( vec_ );
+  if ( location == HYPRE_MEMORY_UNDEFINED ) {
+    return false;
+  }
+  return detail::HypreMemory::fromLocation( location ) == space;
+}
+
+bool ConstParVectorView::compatible( ConstParVectorView other ) const
+{
+  return canAccess( memory_space_ ) && other.canAccess( memory_space_ ) && partition() == other.partition();
+}
+
+ParVector ConstParVectorView::makeCompatibleVector() const
+{
+  validateMemorySpace();
+  return ParVector( memory_space_, comm(), vec_->GlobalSize(), const_cast<HYPRE_BigInt*>( vec_->Partitioning() ) );
 }
 
 void ConstParVectorView::validateMemorySpace() const

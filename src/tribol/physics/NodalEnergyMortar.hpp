@@ -198,25 +198,42 @@ struct NodalPenaltyEnforcement {
     const auto algebra_memory_space = jacobian_data.memorySpace();
     // Pair evaluation can run on a GPU even when HYPRE assembles the true-DOF vectors on the host.
     constexpr auto nodal_exec = shared::hypreExecutionMode( Exec );
-    if ( algebra_memory_space != shared::memorySpaceForExecution( nodal_exec ) ||
-         quantities.weighted_gap.values.memorySpace() != algebra_memory_space ||
-         quantities.tributary_area.values.memorySpace() != algebra_memory_space ) {
-      SLIC_ERROR( "Nodal penalty vectors and Jacobians must use the same HYPRE memory space." );
+    constexpr auto space = shared::memorySpaceForExecution( nodal_exec );
+    const auto& gap_values = quantities.weighted_gap.values;
+    const auto& area_values = quantities.tributary_area.values;
+    const auto gap_entries = gap_values.template read<space>();
+    const auto area_entries = area_values.template read<space>();
+    int invalid =
+        algebra_memory_space != space || !gap_entries || !area_entries || !gap_values.compatible( area_values );
+    MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, gap_values.comm() );
+    if ( invalid ) {
+      SLIC_ERROR( "Nodal penalty vectors must have compatible layouts and memory spaces." );
       return {};
     }
-    auto* submesh_fes = const_cast<mfem::ParFiniteElementSpace*>( &submesh_data.GetSubmeshFESpace() );
-    shared::ParVector gap_weights( algebra_memory_space, submesh_fes );
-    shared::ParVector area_weights( algebra_memory_space, submesh_fes );
-    shared::ParVector d2energy_dweighted_gap2( algebra_memory_space, submesh_fes );
-    shared::ParVector d2energy_dweighted_gap_dtributary_area( algebra_memory_space, submesh_fes );
-    shared::ParVector d2energy_dtributary_area2( algebra_memory_space, submesh_fes );
-    const auto weighted_gap = quantities.weighted_gap.values.read();
-    const auto area = quantities.tributary_area.values.read();
-    auto gap_weight = gap_weights.write();
-    auto area_weight = area_weights.write();
-    auto gap_gap = d2energy_dweighted_gap2.write();
-    auto gap_area = d2energy_dweighted_gap_dtributary_area.write();
-    auto area_area = d2energy_dtributary_area2.write();
+
+    auto gap_weights = gap_values.makeCompatibleVector();
+    auto area_weights = gap_values.makeCompatibleVector();
+    auto d2energy_dweighted_gap2 = gap_values.makeCompatibleVector();
+    auto d2energy_dweighted_gap_dtributary_area = gap_values.makeCompatibleVector();
+    auto d2energy_dtributary_area2 = gap_values.makeCompatibleVector();
+    const auto gw = gap_weights.template write<space>();
+    const auto aw = area_weights.template write<space>();
+    const auto gg = d2energy_dweighted_gap2.template write<space>();
+    const auto ga = d2energy_dweighted_gap_dtributary_area.template write<space>();
+    const auto aa = d2energy_dtributary_area2.template write<space>();
+    invalid = !gw || !aw || !gg || !ga || !aa;
+    MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, gap_values.comm() );
+    if ( invalid ) {
+      SLIC_ERROR( "Unable to access nodal penalty output vectors." );
+      return {};
+    }
+    const auto weighted_gap = *gap_entries;
+    const auto area = *area_entries;
+    auto gap_weight = *gw;
+    auto area_weight = *aw;
+    auto gap_gap = *gg;
+    auto gap_area = *ga;
+    auto area_area = *aa;
     const RealT penalty_stiffness = penalty;
     const RealT energy = GlobalScalarAssembler::sum<nodal_exec>(
         weighted_gap.size(),

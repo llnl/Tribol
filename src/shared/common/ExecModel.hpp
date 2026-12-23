@@ -117,7 +117,16 @@ inline int getResourceAllocatorID( MemorySpace mem_space )
   return allocator_id;
 }
 
-inline bool isOnDevice( ExecutionMode exec )
+namespace detail {
+/// @param message Diagnostic for an invalid or unsupported execution mode.
+inline bool invalidExecutionMode( const char* message )
+{
+  SLIC_ERROR_ROOT( message );
+  return false;
+}
+}  // namespace detail
+
+constexpr bool isOnDevice( ExecutionMode exec )
 {
   switch ( exec ) {
 #if defined( TRIBOL_USE_CUDA )
@@ -132,13 +141,11 @@ inline bool isOnDevice( ExecutionMode exec )
       return false;
 #endif
     case ExecutionMode::Dynamic:
-      SLIC_ERROR_ROOT( "Dynamic execution mode does not define a memory space location." );
-      return false;
+      return detail::invalidExecutionMode( "Dynamic execution mode does not define a memory space location." );
     case ExecutionMode::Sequential:
       return false;
     default:
-      SLIC_ERROR_ROOT( "Unknown execution mode." );
-      return false;
+      return detail::invalidExecutionMode( "Unknown execution mode." );
   }
 }
 
@@ -147,13 +154,13 @@ inline bool isOnDevice( ExecutionMode exec )
  * @param execution_mode Concrete host or device execution mode.
  * @return Host for Sequential/OpenMP or Device for CUDA/HIP.
  */
-inline MemorySpace memorySpaceForExecution( ExecutionMode execution_mode )
+constexpr MemorySpace memorySpaceForExecution( ExecutionMode execution_mode )
 {
   if ( isOnDevice( execution_mode ) ) {
 #ifdef TRIBOL_USE_UMPIRE
     return MemorySpace::Device;
 #else
-    SLIC_ERROR_ROOT( "Device execution requires device memory support." );
+    detail::invalidExecutionMode( "Device execution requires device memory support." );
 #endif
   }
   return MemorySpace::Host;

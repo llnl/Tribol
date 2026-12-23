@@ -72,6 +72,7 @@
 #include "shared/math/detail/HypreOwnership.hpp"
 
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "mfem.hpp"
@@ -109,6 +110,30 @@ class ConstParVectorView {
    * @return This rank's entries in memorySpace(). Finish reading before modifying or releasing the vector.
    */
   Array1DView<const RealT> read() const;
+
+  /// @param space Requested concrete memory space.
+  /// @return Whether the live vector has that residency.
+  bool canAccess( MemorySpace space ) const;
+
+  /// @param other Vector to compare.
+  /// @return Whether both operands have matching residency and partitions.
+  bool compatible( ConstParVectorView other ) const;
+
+  /// @tparam Space Requested concrete memory space.
+  /// @return Readable entries, or nullopt on mismatched residency.
+  template <MemorySpace Space>
+  std::optional<Array1DView<const RealT, Space>> read() const
+  {
+    if ( !canAccess( Space ) ) {
+      SLIC_ERROR( "Vector read requires the selected memory space." );
+      return std::nullopt;
+    }
+    auto entries = read();
+    return Array1DView<const RealT, Space>( entries.data(), entries.size() );
+  }
+
+  /// @return Independent uninitialized vector with this partition and memory space.
+  ParVector makeCompatibleVector() const;
 
   /**
    * @return Local entries for read-only MFEM operations that do not require the parallel vector or its partition.
@@ -262,6 +287,39 @@ class ParVectorView {
    * Finish updating before accessing the vector again or releasing it.
    */
   Array1DView<RealT> readWrite();
+
+  /// @tparam Space Requested concrete memory space.
+  /// @return Entries for overwrite, or nullopt on mismatched residency.
+  template <MemorySpace Space>
+  std::optional<Array1DView<RealT, Space>> write()
+  {
+    if ( !asConst().canAccess( Space ) ) {
+      SLIC_ERROR( "Vector write requires the selected memory space." );
+      return std::nullopt;
+    }
+    auto entries = write();
+    return Array1DView<RealT, Space>( entries.data(), entries.size() );
+  }
+
+  /// @tparam Space Requested concrete memory space.
+  /// @return Readable and writable entries, or nullopt on mismatched residency.
+  template <MemorySpace Space>
+  std::optional<Array1DView<RealT, Space>> readWrite()
+  {
+    if ( !asConst().canAccess( Space ) ) {
+      SLIC_ERROR( "Vector update requires the selected memory space." );
+      return std::nullopt;
+    }
+    auto entries = readWrite();
+    return Array1DView<RealT, Space>( entries.data(), entries.size() );
+  }
+
+  /// @copydoc ConstParVectorView::read()
+  template <MemorySpace Space>
+  auto read() const
+  {
+    return asConst().template read<Space>();
+  }
 
   /**
    * @brief Assign one value to every local entry.
@@ -492,6 +550,18 @@ class ParVector {
   /** @copydoc ConstParVectorView::read */
   Array1DView<const RealT> read() const& { return view().read(); }
   Array1DView<const RealT> read() const&& = delete;
+  /// @copydoc ConstParVectorView::read()
+  template <MemorySpace Space>
+  auto read() const&
+  {
+    return view().template read<Space>();
+  }
+  template <MemorySpace Space>
+  auto read() const&& = delete;
+  /// @copydoc ConstParVectorView::compatible
+  bool compatible( ConstParVectorView other ) const { return view().compatible( other ); }
+  /// @copydoc ConstParVectorView::makeCompatibleVector
+  ParVector makeCompatibleVector() const { return view().makeCompatibleVector(); }
   /** @copydoc ConstParVectorView::localValues */
   const mfem::Vector& localValues() const& { return view().localValues(); }
   const mfem::Vector& localValues() const&& = delete;
@@ -536,6 +606,18 @@ class ParVector {
   Array1DView<RealT> write() & { return view().write(); }
   /** @copydoc ParVectorView::readWrite */
   Array1DView<RealT> readWrite() & { return view().readWrite(); }
+  /// @copydoc ParVectorView::write()
+  template <MemorySpace Space>
+  auto write() &
+  {
+    return view().template write<Space>();
+  }
+  /// @copydoc ParVectorView::readWrite()
+  template <MemorySpace Space>
+  auto readWrite() &
+  {
+    return view().template readWrite<Space>();
+  }
   /** @copydoc ParVectorView::fill */
   void fill( RealT value ) { view().fill( value ); }
   /** @copydoc ParVectorView::copyFrom */
