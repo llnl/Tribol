@@ -609,11 +609,6 @@ struct AxisymmetricIntegrationOptions {
   }
 };
 
-/** @example mfem_axisymmetric_rings.cpp
- * Two concentric rings in axisymmetric Common Plane contact. The example compares the radial force and contact CFL
- * vote for equivalent meridional and physical trace coefficients. See ContactCflElement for the coefficient definition.
- */
-
 /** @brief Surface measure already included in a registered contact trace coefficient. */
 enum class ContactCflTraceMeasure
 {
@@ -627,8 +622,7 @@ enum class ContactCflTraceMeasure
  * it with the penalty stiffness directly. For axisymmetric MeridionalSurface data, the coefficient uses contact edge
  * length and axisymmetric volume mass, so the calculator also applies angular_measure * r at the contact point.
  * Mass and contact forces must use the same angular normalization. See ContactCflElement for the definition and CFL
- * formula. This estimate holds contact geometry fixed. The @ref mfem_axisymmetric_rings.cpp "two-ring example"
- * shows how to register equivalent coefficients with both trace measures.
+ * formula. This estimate holds contact geometry fixed.
  */
 struct ContactCflDataConvention {
   ContactCflTraceMeasure trace_measure = ContactCflTraceMeasure::PhysicalSurface;  ///< Registered trace measure.

@@ -101,7 +101,6 @@ if ( BUILD_REDECOMP )
   set( examples
       mfem_mortar_lm_patch.cpp
       mfem_common_plane.cpp
-      mfem_axisymmetric_rings.cpp
       )
 
   foreach( example ${examples} )
@@ -124,11 +123,5 @@ if ( BUILD_REDECOMP )
     endif()
 
   endforeach()
-
-  if ( TRIBOL_ENABLE_TESTS AND ENABLE_TESTS )
-    blt_add_test( NAME tribol_mfem_axisymmetric_rings_ex
-                  COMMAND mfem_axisymmetric_rings_ex
-                  NUM_MPI_TASKS 2 )
-  endif()
-
+  
 endif()

@@ -15,4 +15,3 @@ This guide provides information for users working with Tribol.
    :maxdepth: 2
 
    contact-formulation-glossary
-   axisymmetric-rings

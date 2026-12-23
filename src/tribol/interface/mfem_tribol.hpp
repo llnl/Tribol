@@ -277,9 +277,6 @@ void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v );
  * the contact frequency squared by the angular extent and paired radius. PhysicalSurface already includes both.
  * @note If any rank supplies the wrong boundary count or integration options that conflict with its scheme, Tribol
  * reports a SLIC error and keeps the previous registration. Register new data after changing the integration measure.
- *
- * The example in `src/examples/mfem_axisymmetric_rings.cpp` calculates the same contact CFL vote for two concentric
- * rings using both trace measures. It requests only the contact CFL criterion and omits the bulk frequency.
  */
 void registerMfemContactCfl( IndexT cs_id, std::span<const ContactCflElement> boundary,
                              ContactCflDataConvention convention = {} );

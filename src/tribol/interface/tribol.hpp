@@ -213,8 +213,8 @@ void setQuadratureOrder( IndexT cs_id, int order );
  * MeridionalSurface data, the coefficient includes line measure against axisymmetric mass; the calculator applies the
  * actual point's angular/radial factor. PhysicalSurface data already includes the revolved surface measure.
  * CFL holds normals, overlap, and radial weights fixed and does not bound every coordinate derivative of the residual.
- * See the @ref mfem_axisymmetric_rings.cpp "two-ring example" for CFL registration. Energy Mortar does not vote.
- * To request only penetration criteria for Common Plane, supply velocities and element thicknesses and use
+ * Energy Mortar does not compute timestep votes. To request only penetration criteria for Common Plane, supply
+ * velocities and element thicknesses and use
  * @code{.cpp}
  * tribol::setTimestepCriteria(cs_id, {.current_gap = true, .velocity_projection = true, .contact_cfl = false});
  * tribol::enableTimestepVote(cs_id, true);
