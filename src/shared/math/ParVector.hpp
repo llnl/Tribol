@@ -69,6 +69,7 @@
 #include "shared/common/ArrayTypes.hpp"
 #include "shared/common/BasicTypes.hpp"
 #include "shared/math/detail/HypreMemory.hpp"
+#include "shared/math/detail/HypreOwnership.hpp"
 
 #include <memory>
 #include <utility>
@@ -350,7 +351,7 @@ class ParVector {
   operator ConstParVectorView() const&& = delete;
 
   /** @brief Destroy the owned vector under its actual HYPRE memory location. */
-  ~ParVector();
+  ~ParVector() = default;
 
   /**
    * @brief Take ownership of an MFEM vector using its current residency.
@@ -406,14 +407,14 @@ class ParVector {
    * @brief Move ownership and residency from another vector.
    * @param other Vector to move from.
    */
-  ParVector( ParVector&& other ) noexcept;
+  ParVector( ParVector&& other ) noexcept = default;
 
   /**
    * @brief Replace this vector with another vector's ownership and residency.
    * @param other Vector to move from.
    * @return This vector.
    */
-  ParVector& operator=( ParVector&& other ) noexcept;
+  ParVector& operator=( ParVector&& other ) noexcept = default;
 
   /**
    * @brief Copy a vector while preserving its residency.
@@ -552,7 +553,7 @@ class ParVector {
   ParVector( MemorySpace memory_space, const mfem::HypreParMatrix& matrix, int transpose );
 
   /// Adopt an internally allocated vector under its own policy.
-  ParVector( MemorySpace memory_space, std::unique_ptr<mfem::HypreParVector> vec );
+  ParVector( MemorySpace memory_space, HypreVectorHandle vec );
 
   friend class ConstParVectorView;
   friend class ParVectorView;
@@ -560,7 +561,7 @@ class ParVector {
   friend class ParSparseMatView;
 
   /// Owning storage for the wrapped parallel vector.
-  std::unique_ptr<mfem::HypreParVector> owned_vec_;
+  HypreVectorHandle owned_vec_;
 };
 
 inline ParVector ParVectorView::multiply( const ConstParVectorView& other ) const

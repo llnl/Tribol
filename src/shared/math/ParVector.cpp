@@ -134,18 +134,23 @@ RealT ConstParVectorView::min() const
   return result;
 }
 
-ParVector::~ParVector()
+void detail::HypreVectorDeleter::operator()( mfem::HypreParVector* object ) const noexcept
 {
-  if ( owned_vec_ ) {
-    detail::HypreMemory::ScopedActivation scoped_memory( GetVectorMemoryLocation( owned_vec_.get() ) );
-    owned_vec_.reset();
+  if ( object ) {
+    auto* raw = static_cast<hypre_ParVector*>( *object );
+    if ( raw ) {
+      HypreMemory::ScopedActivation policy( GetVectorMemoryLocation( object ) );
+      delete object;
+    } else {
+      delete object;
+    }
   }
 }
 
 ParVector::ParVector( mfem::HypreParVector* vec ) : ParVector( std::unique_ptr<mfem::HypreParVector>( vec ) ) {}
 
 ParVector::ParVector( std::unique_ptr<mfem::HypreParVector> vec )
-    : memory_space_( memorySpaceOf( RequireVector( vec.get() ) ) ), owned_vec_( std::move( vec ) )
+    : memory_space_( memorySpaceOf( RequireVector( vec.get() ) ) ), owned_vec_( vec.release() )
 {
   const auto* vector = static_cast<hypre_ParVector*>( *owned_vec_ );
   SLIC_ERROR_IF( !owned_vec_->GetOwnership() || !hypre_ParVectorOwnsData( vector ) ||
@@ -156,7 +161,7 @@ ParVector::ParVector( std::unique_ptr<mfem::HypreParVector> vec )
   owned_vec_->UseDevice( detail::HypreMemory::usesDevice( memory_space_ ) );
 }
 
-ParVector::ParVector( MemorySpace memory_space, std::unique_ptr<mfem::HypreParVector> vec )
+ParVector::ParVector( MemorySpace memory_space, HypreVectorHandle vec )
     : memory_space_( memory_space ), owned_vec_( std::move( vec ) )
 {
   owned_vec_->UseDevice( detail::HypreMemory::usesDevice( memory_space ) );
@@ -172,7 +177,7 @@ ParVector::ParVector( MemorySpace space, MPI_Comm comm, HYPRE_BigInt global_size
     : memory_space_( space )
 {
   detail::HypreMemory::ScopedActivation policy( space );
-  owned_vec_ = std::make_unique<mfem::HypreParVector>( comm, global_size, starts );
+  owned_vec_.reset( new mfem::HypreParVector( comm, global_size, starts ) );
   owned_vec_->UseDevice( detail::HypreMemory::usesDevice( space ) );
   asConst().validateMemorySpace();
 }
@@ -186,26 +191,6 @@ ParVector::ParVector( MemorySpace space, const mfem::HypreParMatrix& matrix, int
     : ParVector( space, matrix.GetComm(), transpose ? matrix.GetGlobalNumRows() : matrix.GetGlobalNumCols(),
                  transpose ? matrix.GetRowStarts() : matrix.GetColStarts() )
 {
-}
-
-ParVector::ParVector( ParVector&& other ) noexcept
-    : memory_space_( other.memory_space_ ), owned_vec_( std::move( other.owned_vec_ ) )
-{
-}
-
-ParVector& ParVector::operator=( ParVector&& other ) noexcept
-{
-  if ( this != &other ) {
-    if ( owned_vec_ ) {
-      const auto memory_location = GetVectorMemoryLocation( owned_vec_.get() );
-      detail::HypreMemory::ScopedActivation scoped_memory( memory_location );
-      owned_vec_.reset();
-    }
-    owned_vec_ = std::move( other.owned_vec_ );
-
-    memory_space_ = other.memory_space_;
-  }
-  return *this;
 }
 
 ParVector::ParVector( const ParVector& other ) : memory_space_( other.memory_space_ )
@@ -231,7 +216,7 @@ ParVector ConstParVectorView::cloneTo( MemorySpace memory_space ) const
   }
   detail::HypreMemory::ScopedActivation scoped_memory( memory_space );
   auto* source = static_cast<hypre_ParVector*>( *vec_ );
-  auto owner = std::make_unique<mfem::HypreParVector>();
+  HypreVectorHandle owner( new mfem::HypreParVector() );
   auto* copy = hypre_ParVectorCloneDeep_v2( source, detail::HypreMemory::location( memory_space ) );
   owner->WrapHypreParVector( copy, true );
   return ParVector( memory_space, std::move( owner ) );

@@ -210,6 +210,8 @@ class HypreMemory {
     HYPRE_ExecutionPolicy previous_execution_policy_{};
   };
 
+  friend struct HypreVectorDeleter;
+  friend struct HypreMatrixDeleter;
   friend auto ::shared::activeHypreMemorySpace() -> MemorySpace;
   friend class ::shared::ParSparseMat;
   friend class ::shared::ConstParSparseMatView;

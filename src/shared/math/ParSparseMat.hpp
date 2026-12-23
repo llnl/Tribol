@@ -92,6 +92,7 @@
 
 #include "shared/common/BasicTypes.hpp"
 #include "shared/math/detail/HypreMemory.hpp"
+#include "shared/math/detail/HypreOwnership.hpp"
 #include "shared/math/ParVector.hpp"
 
 namespace shared {
@@ -269,8 +270,9 @@ class ConstParSparseMatView {
    * input matrices or device-resident data.
    *
    * @param mat Newly allocated host-resident matrix returned by an MFEM/HYPRE algebra operation.
+   * @param preserve_diag Keep the diagonal CSR ownership established by MFEM.
    */
-  static void normalizeHostMatrixOwnership( mfem::HypreParMatrix* mat );
+  static void normalizeHostMatrixOwnership( mfem::HypreParMatrix* mat, bool preserve_diag = false );
 
   /**
    * @brief Invoke one operation while its memory space controls HYPRE's process-wide settings.
@@ -297,11 +299,10 @@ class ConstParSparseMatView {
    * @return Owned matrix returned by function.
    */
   template <typename Function, std::enable_if_t<std::is_invocable_v<Function>, int> = 0>
-  static std::unique_ptr<mfem::HypreParMatrix> createOwnedHypreParMatrix( MemorySpace memory_space,
-                                                                          Function&& function )
+  static HypreMatrixHandle createOwnedHypreParMatrix( MemorySpace memory_space, Function&& function )
   {
     return invokeWithHypreMemorySpace( memory_space, [&]() {
-      std::unique_ptr<mfem::HypreParMatrix> result( std::forward<Function>( function )() );
+      HypreMatrixHandle result( std::forward<Function>( function )() );
       if ( result ) {
         result->CopyRowStarts();
         result->CopyColStarts();
@@ -321,10 +322,10 @@ class ConstParSparseMatView {
    * @return Owned matrix.
    */
   template <typename... Args>
-  static std::unique_ptr<mfem::HypreParMatrix> createOwnedHypreParMatrix( MemorySpace memory_space, Args&&... args )
+  static HypreMatrixHandle createOwnedHypreParMatrix( MemorySpace memory_space, Args&&... args )
   {
-    return createOwnedHypreParMatrix(
-        memory_space, [&]() { return std::make_unique<mfem::HypreParMatrix>( std::forward<Args>( args )... ); } );
+    return createOwnedHypreParMatrix( memory_space,
+                                      [&]() { return new mfem::HypreParMatrix( std::forward<Args>( args )... ); } );
   }
 
   /// Referenced matrix used for all view operations.
@@ -449,7 +450,7 @@ class ParSparseMat {
   operator ConstParSparseMatView() const&& = delete;
 
   /** @brief Destroy the owned matrix under its actual HYPRE memory location. */
-  ~ParSparseMat();
+  ~ParSparseMat() = default;
   /// Multiply all entries by the scalar without changing the sparsity pattern.
   ParSparseMat& operator*=( RealT scalar )
   {
@@ -512,14 +513,14 @@ class ParSparseMat {
    * @brief Move ownership and residency from another matrix.
    * @param other Matrix to move from.
    */
-  ParSparseMat( ParSparseMat&& other ) noexcept;
+  ParSparseMat( ParSparseMat&& other ) noexcept = default;
 
   /**
    * @brief Replace this matrix with another matrix's ownership and residency.
    * @param other Matrix to move from.
    * @return This matrix.
    */
-  ParSparseMat& operator=( ParSparseMat&& other ) noexcept;
+  ParSparseMat& operator=( ParSparseMat&& other ) noexcept = default;
 
   /** @brief Owning parallel matrices cannot be copied implicitly. */
   ParSparseMat( const ParSparseMat& ) = delete;
@@ -651,10 +652,11 @@ class ParSparseMat {
 
  private:
   friend class MatVecProduct;
+  friend ParSparseMat operator*( const ConstParSparseMatView&, const ConstParSparseMatView& );
   MemorySpace memory_space_;  ///< Location of the owned numerical data.
 
   /** @brief Take ownership of an internally created matrix whose residency is already known. */
-  ParSparseMat( MemorySpace memory_space, std::unique_ptr<mfem::HypreParMatrix> mat );
+  ParSparseMat( MemorySpace memory_space, HypreMatrixHandle mat );
 
   friend class ConstParSparseMatView;
   friend class ParSparseMatView;
@@ -666,7 +668,7 @@ class ParSparseMat {
   void moveToMemorySpace( MemorySpace memory_space );
 
   /// Owning storage for the wrapped parallel matrix.
-  std::unique_ptr<mfem::HypreParMatrix> owned_mat_;
+  HypreMatrixHandle owned_mat_;
 };
 
 inline ParSparseMat ParSparseMatView::transpose() const { return asConst().transpose(); }

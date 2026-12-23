@@ -71,7 +71,7 @@ void ConstParSparseMatView::validateMatchingMemorySpace( const ConstParVectorVie
   SLIC_ERROR_IF( memory_space_ != vector.memorySpace(), "ParSparseMat and ParVector require identical memory spaces." );
 }
 
-void ConstParSparseMatView::normalizeHostMatrixOwnership( mfem::HypreParMatrix* mat )
+void ConstParSparseMatView::normalizeHostMatrixOwnership( mfem::HypreParMatrix* mat, bool preserve_diag )
 {
   detail::HypreMemory::ScopedActivation scoped_memory( MemorySpace::Host );
   mat->HostReadWrite();
@@ -103,7 +103,8 @@ void ConstParSparseMatView::normalizeHostMatrixOwnership( mfem::HypreParMatrix* 
 
   constexpr int hypre_owned_host_arrays = -1;
   constexpr int mfem_owned_host_array = 1;
-  mat->SetOwnerFlags( hypre_owned_host_arrays, hypre_owned_host_arrays, mfem_owned_host_array );
+  mat->SetOwnerFlags( preserve_diag ? mat->OwnsDiag() : hypre_owned_host_arrays, hypre_owned_host_arrays,
+                      mfem_owned_host_array );
 }
 
 MemorySpace ConstParSparseMatView::memorySpaceOf( const mfem::HypreParMatrix& matrix )
@@ -132,8 +133,9 @@ ParSparseMat operator*( const ConstParSparseMatView& lhs, const ConstParSparseMa
 {
   lhs.validateMatchingMemorySpace( rhs );
   SLIC_ERROR_IF( lhs.columns() != rhs.rows(), "Incompatible distributed matrix partitions." );
-  return ParSparseMat( ConstParSparseMatView::createOwnedHypreParMatrix(
-      lhs.memory_space_, [&]() { return mfem::ParMult( lhs.mat_, rhs.mat_, true ); } ) );
+  return ParSparseMat( lhs.memory_space_, ConstParSparseMatView::createOwnedHypreParMatrix( lhs.memory_space_, [&]() {
+                         return mfem::ParMult( lhs.mat_, rhs.mat_, true );
+                       } ) );
 }
 
 ParSparseMat operator*( ParSparseMat&& lhs, ConstParSparseMatView rhs ) { return lhs * rhs; }
@@ -572,12 +574,16 @@ ParSparseMat ConstParSparseMatView::add( RealT alpha, const ConstParSparseMatVie
                        } ) );
 }
 
-ParSparseMat::~ParSparseMat()
+void detail::HypreMatrixDeleter::operator()( mfem::HypreParMatrix* object ) const noexcept
 {
-  if ( owned_mat_ ) {
-    const auto memory_location = ConstParSparseMatView::getMemoryLocation( owned_mat_.get() );
-    detail::HypreMemory::ScopedActivation scoped_memory( memory_location );
-    owned_mat_.reset();
+  if ( object ) {
+    auto* raw = static_cast<hypre_ParCSRMatrix*>( *object );
+    if ( raw ) {
+      HypreMemory::ScopedActivation policy( hypre_ParCSRMatrixMemoryLocation( raw ) );
+      delete object;
+    } else {
+      delete object;
+    }
   }
 }
 
@@ -586,7 +592,7 @@ ParSparseMat::ParSparseMat( mfem::HypreParMatrix* mat ) : ParSparseMat( std::uni
 }
 
 ParSparseMat::ParSparseMat( std::unique_ptr<mfem::HypreParMatrix> mat )
-    : memory_space_( memorySpaceOf( RequireMatrix( mat.get() ) ) ), owned_mat_( std::move( mat ) )
+    : memory_space_( memorySpaceOf( RequireMatrix( mat.get() ) ) ), owned_mat_( mat.release() )
 {
   detail::HypreMemory::ScopedActivation policy( memory_space_ );
   auto* matrix = static_cast<hypre_ParCSRMatrix*>( *owned_mat_ );
@@ -607,7 +613,7 @@ ParSparseMat::ParSparseMat( std::unique_ptr<mfem::HypreParMatrix> mat )
   copyPartition();
 }
 
-ParSparseMat::ParSparseMat( MemorySpace memory_space, std::unique_ptr<mfem::HypreParMatrix> mat )
+ParSparseMat::ParSparseMat( MemorySpace memory_space, HypreMatrixHandle mat )
     : memory_space_( memory_space ), owned_mat_( std::move( mat ) )
 {
   view().asConst().validateMemorySpace();
@@ -629,10 +635,16 @@ ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigIn
                             mfem::SparseMatrix&& diagonal_block )
     : memory_space_( MemorySpace::Host )
 {
-  owned_mat_ = ConstParSparseMatView::createOwnedHypreParMatrix( MemorySpace::Host, comm, global_size, row_starts,
-                                                                 &diagonal_block );
-
-  mfem::HypreStealOwnership( *owned_mat_, diagonal_block );
+  {
+    detail::HypreMemory::ScopedActivation policy( MemorySpace::Host );
+    diagonal_block.HostReadI();
+    diagonal_block.HostReadJ();
+    diagonal_block.HostReadData();
+    owned_mat_.reset( new mfem::HypreParMatrix( comm, global_size, row_starts, &diagonal_block ) );
+    mfem::HypreStealOwnership( *owned_mat_, diagonal_block );
+    copyPartition();
+    ConstParSparseMatView::normalizeHostMatrixOwnership( owned_mat_.get(), true );
+  }
   moveToMemorySpace( memory_space );
 }
 
@@ -641,10 +653,17 @@ ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigIn
                             mfem::SparseMatrix&& diagonal_block )
     : memory_space_( MemorySpace::Host )
 {
-  owned_mat_ = ConstParSparseMatView::createOwnedHypreParMatrix(
-      MemorySpace::Host, comm, global_num_rows, global_num_cols, row_starts, col_starts, &diagonal_block );
-
-  mfem::HypreStealOwnership( *owned_mat_, diagonal_block );
+  {
+    detail::HypreMemory::ScopedActivation policy( MemorySpace::Host );
+    diagonal_block.HostReadI();
+    diagonal_block.HostReadJ();
+    diagonal_block.HostReadData();
+    owned_mat_.reset(
+        new mfem::HypreParMatrix( comm, global_num_rows, global_num_cols, row_starts, col_starts, &diagonal_block ) );
+    mfem::HypreStealOwnership( *owned_mat_, diagonal_block );
+    copyPartition();
+    ConstParSparseMatView::normalizeHostMatrixOwnership( owned_mat_.get(), true );
+  }
   moveToMemorySpace( memory_space );
 }
 
@@ -653,26 +672,6 @@ void ParSparseMat::moveToMemorySpace( MemorySpace memory_space )
   if ( memory_space_ != memory_space ) {
     *this = cloneTo( memory_space );
   }
-}
-
-ParSparseMat::ParSparseMat( ParSparseMat&& other ) noexcept
-    : memory_space_( other.memory_space_ ), owned_mat_( std::move( other.owned_mat_ ) )
-{
-}
-
-ParSparseMat& ParSparseMat::operator=( ParSparseMat&& other ) noexcept
-{
-  if ( this != &other ) {
-    if ( owned_mat_ ) {
-      const auto memory_location = ConstParSparseMatView::getMemoryLocation( owned_mat_.get() );
-      detail::HypreMemory::ScopedActivation scoped_memory( memory_location );
-      owned_mat_.reset();
-    }
-    owned_mat_ = std::move( other.owned_mat_ );
-
-    memory_space_ = other.memory_space_;
-  }
-  return *this;
 }
 
 std::unique_ptr<mfem::HypreParMatrix> ConstParSparseMatView::copyToMfem() const
