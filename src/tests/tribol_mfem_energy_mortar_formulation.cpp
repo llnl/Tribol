@@ -140,6 +140,48 @@ class MfemEnergyMortarFormulationTest : public testing::TestWithParam<std::tuple
   std::unique_ptr<mfem::ParGridFunction> coordinates_;             ///< Registered parent-mesh coordinates.
 };
 
+// Both nodal and quadrature-point Energy Mortar must rebuild when the integration measure changes, scale energy and
+// residual by 2*pi between per-radian and full-revolution modes, and restore Cartesian integration when disabled.
+TEST_P( MfemEnergyMortarFormulationTest, axisymmetric_measure_rebuilds_with_consistent_angular_scaling )
+{
+  constexpr auto radial_component_x =
+      tribol::RadialComponent::X;  // (r, z) coordinates: x in [0, 1] sweeps a unit disk.
+  constexpr tribol::RealT per_radian = 1.0;
+  constexpr int contact_rank_count = 1;
+  // The fixture's opposing unit-square boundaries are separated by 1.0 in y; a residual gap of 1.1 activates contact
+  // with an effective compressive gap of -0.1 across the disk.
+  constexpr tribol::RealT residual_gap_offset = 1.1;
+  auto& scheme = tribol::CouplingSchemeManager::getInstance().at( coupling_scheme_id );
+  tribol::setResidualGap( coupling_scheme_id, residual_gap_offset );
+  tribol::updateMfemParallelDecomposition( contact_rank_count, true );
+  tribol::RealT dt = 1.0;
+  ASSERT_EQ( tribol::update( 0, 0.0, dt ), 0 );
+  ASSERT_TRUE( scheme.getContactFormulationResult().energy.has_value() );
+
+  // Enabling axisymmetric integration invalidates the cached Cartesian formulation; next update() rebuilds it.
+  tribol::setAxisymmetricIntegration(
+      coupling_scheme_id, { .enabled = true, .radial_component = radial_component_x, .angular_measure = per_radian } );
+  EXPECT_FALSE( scheme.hasContactFormulation() );
+  ASSERT_EQ( tribol::update( 1, 0.0, dt ), 0 );
+  const auto per_radian_view = tribol::getMfemContactResidual( coupling_scheme_id );
+  const auto per_radian_residual = per_radian_view.cloneTo( per_radian_view.memorySpace() );
+  const auto per_radian_energy = *scheme.getContactFormulationResult().energy;
+  EXPECT_GT( per_radian_energy, 0.0 );
+
+  // Switching to default full_revolution (2*pi) must scale both energy and residual by 2*pi.
+  tribol::setAxisymmetricIntegration( coupling_scheme_id, { .enabled = true, .radial_component = radial_component_x } );
+  ASSERT_EQ( tribol::update( 2, 0.0, dt ), 0 );
+  EXPECT_NEAR( *scheme.getContactFormulationResult().energy,
+               tribol::AxisymmetricIntegrationOptions::full_revolution * per_radian_energy, 1.0e-10 );
+  const auto difference = tribol::getMfemContactResidual( coupling_scheme_id ) -
+                          tribol::AxisymmetricIntegrationOptions::full_revolution * per_radian_residual;
+  EXPECT_LT( difference.normL2(), 1.0e-9 );
+
+  tribol::setAxisymmetricIntegration( coupling_scheme_id, { .enabled = false } );
+  ASSERT_EQ( tribol::update( 3, 0.0, dt ), 0 );
+  EXPECT_FALSE( scheme.getParameters().axisymmetric_integration.enabled );
+}
+
 // This test ensures every supported enforcement location and quadrature order creates the expected concrete Energy
 // Mortar formulation.
 TEST_P( MfemEnergyMortarFormulationTest, factory_selects_configured_rule_generator )
@@ -753,6 +795,103 @@ TEST( MfemEnergyMortarConfiguration, lm_residuals_use_supplied_multiplier )
   EXPECT_EQ( tribol::getMfemContactPressure( coupling_scheme_id )->max(), 3.0 );
 }
 
+// Axisymmetric nodal Lagrange multiplier Energy Mortar scales weighted gaps by angular_measure * r1 on geometry1,
+// scales residual and df_dp by angular_measure, and satisfies df_dp * multiplier == residual (including the d(r)/dy
+// measure-derivative term).
+TEST( MfemEnergyMortarFormulation, axisymmetric_nodal_lagrange_multiplier_scales_gap_residual_and_df_dp )
+{
+  struct FinalizeAfterTest {
+    ~FinalizeAfterTest() { tribol::finalize(); }
+  };
+  tribol::finalize();
+  constexpr int num_elements_x = 2;
+  constexpr int num_elements_y = 1;
+  constexpr int linear_order = 1;
+  constexpr int spatial_dim = 2;
+  constexpr int bottom_boundary_attr = 1;  // SquareMesh y = 0 boundary (non-mortar geometry1).
+  constexpr int top_boundary_attr = 3;     // SquareMesh y = 1 boundary (mortar geometry2).
+  constexpr int lower_mesh_id = 0;
+  constexpr int upper_mesh_id = 1;
+  constexpr auto radial_component_y = tribol::RadialComponent::Y;  // (z, r) coordinates: y is radius r.
+  constexpr int y_component = 1;
+  constexpr tribol::RealT per_radian = 1.0;
+  constexpr tribol::RealT angular_measure = 3.0;
+  constexpr tribol::RealT radial_shift = 2.0;
+  constexpr tribol::RealT multiplier_value = 2.5;
+  constexpr tribol::IndexT coupling_scheme_id = 0;
+  constexpr int contact_rank_count = 1;
+
+  mfem::ParMesh mesh =
+      shared::ParMeshBuilder( TRIBOL_COMM_WORLD, shared::MeshBuilder::SquareMesh( num_elements_x, num_elements_y ) );
+  mfem::H1_FECollection coordinate_collection( linear_order, spatial_dim );
+  mfem::ParFiniteElementSpace coordinate_space( &mesh, &coordinate_collection, spatial_dim );
+  mfem::ParGridFunction coordinates( &coordinate_space );
+  mesh.GetNodes( coordinates );
+  // Shift the unit square by +2 in y so geometry1 (bottom boundary) lies at constant radius r = 2 and geometry2 (top
+  // boundary) lies at r = 3.
+  for ( int node = 0; node < coordinate_space.GetNDofs(); ++node ) {
+    coordinates[coordinate_space.DofToVDof( node, y_component )] += radial_shift;
+  }
+  [[maybe_unused]] FinalizeAfterTest finalize_after_test;
+  tribol::registerMfemCouplingScheme(
+      coupling_scheme_id, lower_mesh_id, upper_mesh_id, mesh, coordinates, { bottom_boundary_attr },
+      { top_boundary_attr }, tribol::SURFACE_TO_SURFACE, tribol::NO_SLIDING, tribol::ENERGY_MORTAR,
+      tribol::FRICTIONLESS, tribol::LAGRANGE_MULTIPLIER, tribol::BINNING_GRID, tribol::ExecutionMode::Sequential );
+  tribol::setEnforcementLocation( coupling_scheme_id, tribol::EnforcementLocation::Nodal );
+  tribol::updateMfemParallelDecomposition( contact_rank_count, true );
+
+  auto multiplier = tribol::getMfemContactMultiplier( coupling_scheme_id );
+  multiplier.fill( multiplier_value );
+  tribol::RealT dt = 1.0;
+  ASSERT_EQ( tribol::update( 0, 0.0, dt ), 0 );
+  auto& scheme = tribol::CouplingSchemeManager::getInstance().at( coupling_scheme_id );
+  ASSERT_TRUE( scheme.getContactFormulationResult().gap );
+  const auto cartesian_gap = *scheme.getContactFormulationResult().gap;
+
+  // Evaluate per-radian axisymmetric output first; unlike weighted gaps, residual and df_dp include the d(r)/dy
+  // contribution from differentiating the integration measure, so we compare angular_measure scaling against the
+  // per-radian axisymmetric baseline.
+  tribol::setAxisymmetricIntegration(
+      coupling_scheme_id, { .enabled = true, .radial_component = radial_component_y, .angular_measure = per_radian } );
+  ASSERT_EQ( tribol::update( 1, 0.0, dt ), 0 );
+  const auto per_radian_view = tribol::getMfemContactResidual( coupling_scheme_id );
+  const auto per_radian_residual = per_radian_view.cloneTo( per_radian_view.memorySpace() );
+  const auto per_radian_df_dp = tribol::getMfemDfDp( coupling_scheme_id );
+  ASSERT_TRUE( per_radian_df_dp );
+  const shared::ParVector per_radian_df_dp_action = *per_radian_df_dp * multiplier;
+
+  tribol::setAxisymmetricIntegration(
+      coupling_scheme_id,
+      { .enabled = true, .radial_component = radial_component_y, .angular_measure = angular_measure } );
+  ASSERT_EQ( tribol::update( 2, 0.0, dt ), 0 );
+  // Geometry1 sits at constant r = 2, so weighted gaps scale by angular_measure * r = 3.0 * 2.0 = 6.0 over Cartesian.
+  const tribol::RealT expected_gap_scale = angular_measure * radial_shift;
+  const auto& axisym_result = scheme.getContactFormulationResult();
+  ASSERT_TRUE( axisym_result.gap );
+  ASSERT_TRUE( axisym_result.energy.has_value() );
+
+  const auto gap_diff = *axisym_result.gap - expected_gap_scale * cartesian_gap;
+  EXPECT_LT( gap_diff.normL2(), 1.0e-11 );
+
+  const auto axisym_residual = tribol::getMfemContactResidual( coupling_scheme_id );
+  const auto residual_scale_diff = axisym_residual - angular_measure * per_radian_residual;
+  EXPECT_LT( residual_scale_diff.normL2(), 1.0e-11 );
+
+  const auto axisym_df_dp = tribol::getMfemDfDp( coupling_scheme_id );
+  ASSERT_TRUE( axisym_df_dp );
+  const shared::ParVector axisym_df_dp_action = *axisym_df_dp * multiplier;
+
+  // Because residual = df_dp * multiplier for nodal Lagrange multipliers, both must match identically.
+  const auto df_dp_residual_diff = axisym_df_dp_action - axisym_residual;
+  EXPECT_LT( df_dp_residual_diff.normL2(), 1.0e-11 );
+
+  const auto df_dp_scale_diff = axisym_df_dp_action - angular_measure * per_radian_df_dp_action;
+  EXPECT_LT( df_dp_scale_diff.normL2(), 1.0e-11 );
+
+  // Contact energy for nodal LM is the inner product of multiplier and weighted gap.
+  EXPECT_NEAR( *axisym_result.energy, multiplier.dot( *axisym_result.gap ), 1.0e-11 );
+}
+
 // Energy Mortar uses scalar transfer data for nodal assembly but returns gap and pressure through its result.
 TEST_P( MfemEnergyMortarFormulationTest, creates_only_the_required_transfer_fields )
 {
@@ -928,47 +1067,65 @@ TEST_P( MfemEnergyMortarFormulationTest, assembled_residual_and_jacobian_match_d
   mfem::HypreParVector coordinate_true_direction( coordinate_space_.get() );
   coordinate_direction.GetTrueDofs( coordinate_true_direction );
 
-  auto evaluate_at = [&]( tribol::RealT displacement_scale ) {
-    *coordinates_ = base_coordinates;
-    coordinates_->Add( displacement_scale, coordinate_direction );
-    constexpr int contact_rank_count = 1;
-    tribol::updateMfemParallelDecomposition( contact_rank_count, true );
-    return coupling_scheme.getContactFormulation()->computeNodalResiduals( coupling_scheme.getMesh1().getView(),
-                                                                           coupling_scheme.getMesh2().getView(), {} );
-  };
+  const mfem::ParGridFunction original_coordinates( base_coordinates );
+  for ( const bool axisymmetric : { false, true } ) {
+    SCOPED_TRACE( axisymmetric );
+    base_coordinates = original_coordinates;
+    if ( axisymmetric ) {
+      // Keep the contact surfaces away from the axis while perturbing every radial coordinate.
+      for ( int node = 0; node < coordinate_space_->GetNDofs(); ++node ) {
+        base_coordinates[coordinate_space_->DofToVDof( node, 0 )] += 1.0;
+      }
+    }
+    tribol::setAxisymmetricIntegration(
+        coupling_scheme_id,
+        { .enabled = axisymmetric, .radial_component = tribol::RadialComponent::X, .angular_measure = 1.0 } );
+    ASSERT_TRUE( coupling_scheme.init() );
 
-  const auto base_result = evaluate_at( 0.0 );
-  constexpr tribol::RealT step = 1.0e-6;
-  const auto forward_result = evaluate_at( step );
-  const auto backward_result = evaluate_at( -step );
+    auto evaluate_at = [&]( tribol::RealT displacement_scale ) {
+      *coordinates_ = base_coordinates;
+      coordinates_->Add( displacement_scale, coordinate_direction );
+      constexpr int contact_rank_count = 1;
+      tribol::updateMfemParallelDecomposition( contact_rank_count, true );
+      return coupling_scheme.getContactFormulation()->computeNodalResiduals( coupling_scheme.getMesh1().getView(),
+                                                                             coupling_scheme.getMesh2().getView(), {} );
+    };
 
-  const tribol::RealT directional_residual =
-      mfem::InnerProduct( MPI_COMM_WORLD, base_result.residual->copyLocal(), coordinate_true_direction );
-  const tribol::RealT finite_difference_energy = ( *forward_result.energy - *backward_result.energy ) / ( 2.0 * step );
-  EXPECT_NEAR( directional_residual, finite_difference_energy, 1.0e-5 );
+    const auto base_result = evaluate_at( 0.0 );
+    constexpr tribol::RealT step = 1.0e-6;
+    const auto forward_result = evaluate_at( step );
+    const auto backward_result = evaluate_at( -step );
 
-  mfem::Vector jacobian_action( coordinate_space_->GetTrueVSize() );
-  ( *base_result.df_dx * coordinate_true_direction ).evalTo( jacobian_action );
-  auto finite_difference_residual = *forward_result.residual - *backward_result.residual;
-  finite_difference_residual *= 1.0 / ( 2.0 * step );
-  finite_difference_residual.addTo( jacobian_action, -1.0 );
-  const tribol::RealT jacobian_error =
-      std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, jacobian_action, jacobian_action ) );
-  EXPECT_LT( jacobian_error, 2.0e-4 );
+    const tribol::RealT directional_residual =
+        mfem::InnerProduct( parent_mesh_->GetComm(), base_result.residual->copyLocal(), coordinate_true_direction );
+    const tribol::RealT finite_difference_energy =
+        ( *forward_result.energy - *backward_result.energy ) / ( 2.0 * step );
+    EXPECT_NEAR( directional_residual, finite_difference_energy, 1.0e-5 );
 
-  if ( std::get<0>( GetParam() ) == tribol::EnforcementLocation::Nodal ) {
-    ASSERT_TRUE( base_result.pressure );
-    ASSERT_TRUE( base_result.pressure_jacobian );
-    EXPECT_GT( base_result.pressure->dot( *base_result.pressure ), 0.0 );
-    mfem::Vector pressure_change( base_result.pressure->size() );
-    ( *base_result.pressure_jacobian * coordinate_true_direction ).evalTo( pressure_change );
-    auto finite_difference_pressure = *forward_result.pressure - *backward_result.pressure;
-    finite_difference_pressure *= 1.0 / ( 2.0 * step );
-    finite_difference_pressure.addTo( pressure_change, -1.0 );
-    const tribol::RealT pressure_error =
-        std::sqrt( mfem::InnerProduct( MPI_COMM_WORLD, pressure_change, pressure_change ) );
-    EXPECT_LT( pressure_error, 2.0e-4 );
+    mfem::Vector jacobian_action( coordinate_space_->GetTrueVSize() );
+    ( *base_result.df_dx * coordinate_true_direction ).evalTo( jacobian_action );
+    auto finite_difference_residual = *forward_result.residual - *backward_result.residual;
+    finite_difference_residual *= 1.0 / ( 2.0 * step );
+    finite_difference_residual.addTo( jacobian_action, -1.0 );
+    const tribol::RealT jacobian_error =
+        std::sqrt( mfem::InnerProduct( parent_mesh_->GetComm(), jacobian_action, jacobian_action ) );
+    EXPECT_LT( jacobian_error, 2.0e-4 );
+
+    if ( std::get<0>( GetParam() ) == tribol::EnforcementLocation::Nodal ) {
+      ASSERT_TRUE( base_result.pressure );
+      ASSERT_TRUE( base_result.pressure_jacobian );
+      EXPECT_GT( base_result.pressure->dot( *base_result.pressure ), 0.0 );
+      mfem::Vector pressure_change( base_result.pressure->size() );
+      ( *base_result.pressure_jacobian * coordinate_true_direction ).evalTo( pressure_change );
+      auto finite_difference_pressure = *forward_result.pressure - *backward_result.pressure;
+      finite_difference_pressure *= 1.0 / ( 2.0 * step );
+      finite_difference_pressure.addTo( pressure_change, -1.0 );
+      const tribol::RealT pressure_error =
+          std::sqrt( mfem::InnerProduct( parent_mesh_->GetComm(), pressure_change, pressure_change ) );
+      EXPECT_LT( pressure_error, 2.0e-4 );
+    }
   }
+  *coordinates_ = original_coordinates;
 }
 
 /** @brief Host edges used to register an unsupported contact method. */

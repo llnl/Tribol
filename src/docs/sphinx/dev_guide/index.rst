@@ -1,8 +1,7 @@
-.. ##
-.. ## Copyright (c) Lawrence Livermore National Security, LLC.
-.. ##
-.. ## Produced at the Lawrence Livermore National Laboratory
-.. ##
+.. # Copyright (c) Lawrence Livermore National Security, LLC and
+.. # other Tribol Project Developers. See the top-level LICENSE file for details.
+.. #
+.. # SPDX-License-Identifier: (MIT)
 
 ######################
 Tribol Developer Guide
@@ -17,4 +16,4 @@ procedures.
 .. toctree::
    :maxdepth: 2
 
-   git_aliases
+   release

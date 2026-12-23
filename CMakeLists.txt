@@ -181,7 +181,3 @@ add_subdirectory(src)
 if ( TRIBOL_ENABLE_BENCHMARKS )
   add_subdirectory(benchmarks)
 endif()
-
-if ( TRIBOL_ENABLE_DOCS )
-  add_subdirectory(docs)
-endif()

@@ -11,11 +11,11 @@
 #ifdef BUILD_REDECOMP
 
 #include "mfem.hpp"
-#include <span>
 #include <optional>
 #include "shared/math/ParSparseMat.hpp"
 
 #include "shared/common/ExecModel.hpp"
+#include "tribol/common/ArrayTypes.hpp"
 #include "tribol/common/Parameters.hpp"
 #include "tribol/common/ExecModel.hpp"
 
@@ -77,6 +77,8 @@ void registerMfemCouplingScheme( IndexT cs_id, int mesh_id_1, int mesh_id_2, con
  * False calculates residuals without Enzyme, Jacobian buffers, or matrix transfers. Ignored when enabled is false.
  * @note Reports a SLIC error, leaving the selection unchanged, if the method, geometry, penalty, or execution settings
  * are unsupported, or if Jacobian calculation was requested without Enzyme support.
+ * @note Legacy Common Plane does not support axisymmetric integration; disable axisymmetric integration with
+ * setAxisymmetricIntegration() before calling init() or update().
  *
  * Supports 2D MFEM frictionless penalty contact on linear coordinates, higher-order coordinates with LOR subdivision,
  * or quadratic coordinates with pair-local quadrature subdivision enabled via enableQuadratureSubdivision().
@@ -268,10 +270,16 @@ void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v );
  * @brief Copy contact CFL fields on all ranks before updateMfemParallelDecomposition().
  * @param cs_id Registered MFEM Common Plane penalty scheme.
  * @param boundary One host entry per local parent boundary element in MFEM order. Only contact entries are used.
- * See ContactCflElement for units and the relation to the local bulk timestep.
+ * See @ref ContactCflElement for the coefficient definitions, units and CFL formula.
  * LOR children inherit their parent values. Repeat registration and decomposition update when values change.
+ * @param convention Specifies how the trace coefficients were calculated (see @ref ContactCflDataConvention).
+ * Use the same convention on every MPI rank, including ranks with no contact elements. The default is Cartesian.
+ * For axisymmetric contact, call setAxisymmetricIntegration() first and pass matching integration options.
+ * @note If any rank supplies the wrong boundary count or integration options that conflict with its scheme, Tribol
+ * reports a SLIC error and keeps the previous registration. Register new data after changing the integration measure.
  */
-void registerMfemContactCfl( IndexT cs_id, std::span<const ContactCflElement> boundary );
+void registerMfemContactCfl( IndexT cs_id, ArrayViewT<const ContactCflElement> boundary,
+                             ContactCflDataConvention convention = {} );
 
 /**
  * @brief Registers a reference coord field on a MFEM mesh-defined coupling scheme

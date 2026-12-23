@@ -7,7 +7,8 @@
  * @file
  * @brief Check individual timestep criteria, criterion selection, and diagnostics for missing fields.
  *
- * Portable tests check active overlap, local bulk frequencies and the minimum vote on each enabled backend.
+ * Portable tests check active overlap, bulk frequencies, axisymmetric radius and angular scaling, and the minimum
+ * vote on each enabled backend. Failed rules and invalid weights must reject the vote even after valid points.
  */
 
 #include <cmath>
@@ -174,6 +175,192 @@ TEST_P( TimestepCalculatorExecutionTest, combines_frequencies_only_on_active_pai
   } );
   ASSERT_TRUE( result.has_value() );
   EXPECT_NEAR( *result, 2.0 / std::sqrt( 16.0 + 4.0 * 3.0 ), 1.0e-12 );
+}
+
+// Two opposing edges of length 2 have constant radii r1 = 1 and r2 = 1 or 1.2. Common Plane uses the midpoint radius
+// r = (r1 + r2)/2, with zero gap for r2 = 1 and penetration 0.2 for r2 = 1.2. The eight cases cover both coordinate
+// orders, (r, z) and (z, r), and both per-radian and full-revolution normalization.
+// With penalty 4 and meridional coefficients 1/angle and 2/angle, contact frequency squared is 4*angle*r*(3/angle)
+// = 12*r. The larger bulk frequency squared is 16, so the stability factor 2 gives dt = 2/sqrt(16 + 12*r).
+// This checks the shared contact radius, cancellation of angular normalization, and a finite CFL vote at zero gap.
+TEST_P( TimestepCalculatorExecutionTest, axisymmetric_cfl_uses_paired_radius_and_cancels_angular_normalization )
+{
+  using namespace tribol;
+  using Generator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<3>,
+                                                AxisymmetricIntegrationMeasure>;
+  using Integral = PairTractionIntegral<Generator, CommonPlanePenaltyTraction<>, BasisFunction<EDGE, LINEAR_LAGRANGE>>;
+  const auto connectivity1 = copyToExecutionSpace<IndexT>( { 0, 1 } );
+  const auto connectivity2 = copyToExecutionSpace<IndexT>( { 1, 0 } );
+  const auto pairs = copyToExecutionSpace<InterfacePair>( { { 0, 0 } } );
+  TimestepSettings settings;
+  settings.active_criteria = { false, false, true };
+  constexpr RealT penalty = 4.0;
+  constexpr RealT bulk_frequency_squared = 16.0;
+  for ( const auto radial_component : { RadialComponent::X, RadialComponent::Y } ) {
+    for ( const RealT upper_radius : { 1.0, 1.2 } ) {
+      for ( const RealT angle : { 1.0, AxisymmetricIntegrationOptions::full_revolution } ) {
+        SCOPED_TRACE( static_cast<int>( radial_component ) );
+        SCOPED_TRACE( upper_radius );
+        SCOPED_TRACE( angle );
+        const bool radius_is_y = radial_component == RadialComponent::Y;
+        const auto x1 = copyToExecutionSpace<RealT>( radius_is_y ? std::initializer_list<RealT>{ 0.0, 2.0 }
+                                                                 : std::initializer_list<RealT>{ 1.0, 1.0 } );
+        const auto y1 = copyToExecutionSpace<RealT>( radius_is_y ? std::initializer_list<RealT>{ 1.0, 1.0 }
+                                                                 : std::initializer_list<RealT>{ 0.0, -2.0 } );
+        const auto x2 =
+            copyToExecutionSpace<RealT>( radius_is_y ? std::initializer_list<RealT>{ 0.0, 2.0 }
+                                                     : std::initializer_list<RealT>{ upper_radius, upper_radius } );
+        const auto y2 =
+            copyToExecutionSpace<RealT>( radius_is_y ? std::initializer_list<RealT>{ upper_radius, upper_radius }
+                                                     : std::initializer_list<RealT>{ 0.0, -2.0 } );
+        MeshData mesh1( 0, 1, 2, connectivity1.data(), EDGE, LINEAR_LAGRANGE, x1.data(), y1.data(), nullptr,
+                        memorySpace() );
+        MeshData mesh2( 1, 1, 2, connectivity2.data(), EDGE, LINEAR_LAGRANGE, x2.data(), y2.data(), nullptr,
+                        memorySpace() );
+        // Axisymmetric mass scales with angle, so the supplied meridional coefficients scale as 1/angle.
+        const auto cfl1 = copyToExecutionSpace<ContactCflElement>( { { 1.0 / angle, 1.0 } } );
+        const auto cfl2 = copyToExecutionSpace<ContactCflElement>( { { 2.0 / angle, bulk_frequency_squared } } );
+        const ContactCflDataConvention data_convention{ ContactCflTraceMeasure::MeridionalSurface,
+                                                        { true, radial_component, angle } };
+        mesh1.setContactCfl( cfl1.view(), data_convention );
+        mesh2.setContactCfl( cfl2.view(), data_convention );
+        const Integral integral(
+            Generator{ CommonPlaneEdgeMapping{}, AxisymmetricIntegrationMeasure{ radial_component, angle } },
+            { penalty } );
+        const auto vote = dispatchExecutionMode( GetParam(), [&]<ExecutionMode Exec>() {
+          return TimestepCalculator( settings ).compute<Exec>( pairs, mesh1.getView(), mesh2.getView(), integral );
+        } );
+        ASSERT_TRUE( vote.has_value() );
+        // Both sides use the radius at the midpoint of the paired surface points in the contact-frequency term.
+        const RealT paired_radius = 0.5 * ( 1.0 + upper_radius );
+        EXPECT_NEAR( *vote, 2.0 / std::sqrt( bulk_frequency_squared + penalty * paired_radius * 3.0 ), 1.0e-12 );
+      }
+    }
+  }
+}
+
+// Opposing edges span r in [1, 3] at axial coordinates 0 and 0.1, giving uniform penetration 0.1. A three-point Gauss
+// rule places its largest radius, 2 + sqrt(3/5), at the last point. With penalty 4, coefficients C1 = C2 = 1, and no
+// bulk contribution, dt = 2/sqrt(8*r_max). Accepting the first point's vote would miss the limiting radius.
+// The test also rejects untagged Cartesian data and data whose radial direction differs from the integration measure.
+TEST_P( TimestepCalculatorExecutionTest, axisymmetric_cfl_checks_every_point_and_rejects_stale_cartesian_data )
+{
+  using namespace tribol;
+  using Generator = PairQuadratureRuleGenerator<CommonPlaneEdgeMapping, EdgeQuadratureRuleGenerator<3>,
+                                                AxisymmetricIntegrationMeasure>;
+  const auto connectivity1 = copyToExecutionSpace<IndexT>( { 0, 1 } );
+  const auto connectivity2 = copyToExecutionSpace<IndexT>( { 1, 0 } );
+  const auto x = copyToExecutionSpace<RealT>( { 1.0, 3.0 } );
+  const auto y1 = copyToExecutionSpace<RealT>( { 0.0, 0.0 } );
+  const auto y2 = copyToExecutionSpace<RealT>( { 0.1, 0.1 } );
+  MeshData mesh1( 0, 1, 2, connectivity1.data(), EDGE, LINEAR_LAGRANGE, x.data(), y1.data(), nullptr, memorySpace() );
+  MeshData mesh2( 1, 1, 2, connectivity2.data(), EDGE, LINEAR_LAGRANGE, x.data(), y2.data(), nullptr, memorySpace() );
+  const auto cfl = copyToExecutionSpace<ContactCflElement>( { { 1.0, 0.0 } } );
+  const auto pairs = copyToExecutionSpace<InterfacePair>( { { 0, 0 } } );
+  const PairTractionIntegral<Generator, CommonPlanePenaltyTraction<>, BasisFunction<EDGE, LINEAR_LAGRANGE>> integral(
+      Generator{ CommonPlaneEdgeMapping{}, AxisymmetricIntegrationMeasure{ RadialComponent::X, 1.0 } }, { 4.0 } );
+  TimestepSettings settings;
+  settings.active_criteria = { false, false, true };
+  const auto compute_vote = [&]() {
+    return dispatchExecutionMode( GetParam(), [&]<ExecutionMode Exec>() {
+      return TimestepCalculator( settings ).compute<Exec>( pairs, mesh1.getView(), mesh2.getView(), integral );
+    } );
+  };
+  // Default registration describes Cartesian integration and cannot be used with this axisymmetric rule.
+  mesh1.setContactCfl( cfl.view() );
+  mesh2.setContactCfl( cfl.view() );
+  EXPECT_SLIC_ERROR( EXPECT_FALSE( compute_vote().has_value() ) );
+  // Matching the x-radius convention enables the vote; every quadrature point must be checked.
+  ContactCflDataConvention data_convention{ ContactCflTraceMeasure::MeridionalSurface,
+                                            { true, RadialComponent::X, 1.0 } };
+  mesh1.setContactCfl( cfl.view(), data_convention );
+  mesh2.setContactCfl( cfl.view(), data_convention );
+  const auto vote = compute_vote();
+  ASSERT_TRUE( vote.has_value() );
+  const RealT largest_gauss_radius = 2.0 + std::sqrt( 3.0 / 5.0 );
+  EXPECT_NEAR( *vote, 2.0 / std::sqrt( 8.0 * largest_gauss_radius ), 1.0e-12 );
+  // Changing only the registered radius direction makes the data incompatible with the unchanged x-radius rule.
+  data_convention.integration_measure.radial_component = RadialComponent::Y;
+  mesh1.setContactCfl( cfl.view(), data_convention );
+  mesh2.setContactCfl( cfl.view(), data_convention );
+  EXPECT_SLIC_ERROR( EXPECT_FALSE( compute_vote().has_value() ) );
+}
+
+/**
+ * @brief Modify a generated pair rule to isolate CFL error handling from contact geometry.
+ *
+ * Replacing only the last weight leaves earlier points valid, exposing a calculator that accepts an early vote
+ * before checking the whole rule. The other modes simulate failed generation or a successful rule with zero measure.
+ */
+struct CflRuleWithInvalidWeight
+    : tribol::PairQuadratureRuleGenerator<tribol::CommonPlaneEdgeMapping, tribol::EdgeQuadratureRuleGenerator<3>> {
+  tribol::RealT last_weight = 0.0;  ///< Value replacing the last physical quadrature weight.
+  bool invalid_geometry = false;    ///< Report failed geometry instead of a completed rule.
+  bool zero_measure = false;        ///< Zero every physical weight without failing generation.
+
+  /** @brief Return a rule modified for the failure scenario.
+   * @param geometry1 First current edge. @param geometry2 Second current edge. @return Modified quadrature rule. */
+  TRIBOL_HOST_DEVICE Rule generate( const Geometry1& geometry1, const Geometry2& geometry2 ) const
+  {
+    auto rule = PairQuadratureRuleGenerator::generate( geometry1, geometry2 );
+    if ( invalid_geometry ) {
+      rule.metadata = { tribol::QuadratureStatus::InvalidGeometry, 0 };
+    } else if ( zero_measure ) {
+      for ( tribol::IndexT q = 0; q < rule.metadata.num_required_points; ++q ) {
+        rule.weights[q] = 0.0;
+      }
+    } else {
+      rule.weights[rule.metadata.num_required_points - 1] = last_weight;
+    }
+    return rule;
+  }
+};
+
+// Opposing horizontal edges span x in [0, 2] at y = 1 and 1.1, giving uniform penetration 0.1 and a valid three-point
+// Cartesian rule. Penalty 4, coefficients C1 = C2 = 1, and no bulk contribution would give dt = 2/sqrt(8).
+// Corrupting the last weight must reject the entire estimate even though earlier positive-weight points can vote.
+// Failed generation also rejects the estimate; successful generation with all weights zero instead gives infinity.
+TEST_P( TimestepCalculatorExecutionTest, rejects_failed_rules_and_invalid_later_weights_but_accepts_zero_measure )
+{
+  using namespace tribol;
+  const auto connectivity1 = copyToExecutionSpace<IndexT>( { 0, 1 } );
+  const auto connectivity2 = copyToExecutionSpace<IndexT>( { 1, 0 } );
+  const auto x = copyToExecutionSpace<RealT>( { 0.0, 2.0 } );
+  const auto y1 = copyToExecutionSpace<RealT>( { 1.0, 1.0 } );
+  const auto y2 = copyToExecutionSpace<RealT>( { 1.1, 1.1 } );
+  MeshData mesh1( 0, 1, 2, connectivity1.data(), EDGE, LINEAR_LAGRANGE, x.data(), y1.data(), nullptr, memorySpace() );
+  MeshData mesh2( 1, 1, 2, connectivity2.data(), EDGE, LINEAR_LAGRANGE, x.data(), y2.data(), nullptr, memorySpace() );
+  const auto cfl = copyToExecutionSpace<ContactCflElement>( { { 1.0, 0.0 } } );
+  mesh1.setContactCfl( cfl.view() );
+  mesh2.setContactCfl( cfl.view() );
+  const auto pairs = copyToExecutionSpace<InterfacePair>( { { 0, 0 } } );
+  TimestepSettings settings;
+  settings.active_criteria = { false, false, true };
+  const auto compute_vote = [&]( CflRuleWithInvalidWeight generator ) {
+    const PairTractionIntegral<CflRuleWithInvalidWeight, CommonPlanePenaltyTraction<>,
+                               BasisFunction<EDGE, LINEAR_LAGRANGE>>
+        integral( generator, { 4.0 } );
+    return dispatchExecutionMode( GetParam(), [&]<ExecutionMode Exec>() {
+      return TimestepCalculator( settings ).compute<Exec>( pairs, mesh1.getView(), mesh2.getView(), integral );
+    } );
+  };
+  for ( const RealT invalid :
+        { -1.0, std::numeric_limits<RealT>::infinity(), std::numeric_limits<RealT>::quiet_NaN() } ) {
+    // Each invalid value occurs after valid points, so the calculator must inspect the complete rule before voting.
+    CflRuleWithInvalidWeight generator;
+    generator.last_weight = invalid;
+    EXPECT_SLIC_ERROR( EXPECT_FALSE( compute_vote( generator ).has_value() ) );
+  }
+  CflRuleWithInvalidWeight generator;
+  // A failed rule has no usable estimate, regardless of the otherwise valid geometry and CFL data.
+  generator.invalid_geometry = true;
+  EXPECT_SLIC_ERROR( EXPECT_FALSE( compute_vote( generator ).has_value() ) );
+  generator.invalid_geometry = false;
+  // A successful zero-measure rule imposes no contact limit and must return an available infinite vote.
+  generator.zero_measure = true;
+  const auto vote = compute_vote( generator );
+  ASSERT_TRUE( vote.has_value() );
+  EXPECT_TRUE( std::isinf( *vote ) );
 }
 
 INSTANTIATE_TEST_SUITE_P( execution_modes, TimestepCalculatorExecutionTest, tribol::detail::enabledExecutionModes() );

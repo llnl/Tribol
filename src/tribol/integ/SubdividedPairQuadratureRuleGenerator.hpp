@@ -3,7 +3,10 @@
 //
 // SPDX-License-Identifier: (MIT)
 
-/** @file @brief Compose surface-element subdivision with a linear subelement-pair quadrature generator. */
+/**
+ * @file
+ * @brief Compose surface-element subdivision with a linear subelement-pair quadrature generator.
+ */
 #ifndef SRC_TRIBOL_INTEG_SUBDIVIDEDPAIRQUADRATURERULEGENERATOR_HPP_
 #define SRC_TRIBOL_INTEG_SUBDIVIDEDPAIRQUADRATURERULEGENERATOR_HPP_
 
@@ -108,6 +111,8 @@ template <typename ElementGeometry, PairRuleGenerator SubelementPairRuleGenerato
             requires { typename std::integral_constant<int, SubelementPairRuleGenerator::max_num_points>; } )
 class SubdividedPairQuadratureRuleGenerator {
  public:
+  using IntegrationMeasure =
+      typename SubelementPairRuleGenerator::IntegrationMeasure;    ///< Coordinate-system integration measure.
   using Geometry1 = ElementGeometry;                               ///< First surface-element geometry.
   using Geometry2 = ElementGeometry;                               ///< Second surface-element geometry.
   static constexpr int max_num_subdivisions = MaxNumSubdivisions;  ///< Fixed upper bound on uniform subelements.
@@ -136,6 +141,12 @@ class SubdividedPairQuadratureRuleGenerator {
   {
   }
 
+  /** @brief Return the integration measure shared with the subelement pair generator. */
+  TRIBOL_HOST_DEVICE TRIBOL_ENZYME_INLINE const IntegrationMeasure& integrationMeasure() const
+  {
+    return subelement_pair_generator_.integrationMeasure();
+  }
+
   /**
    * @brief Generate all subelement-pair rules and express their coordinates in both surface elements.
    * @param geometry1 First current surface-element geometry.
@@ -151,6 +162,14 @@ class SubdividedPairQuadratureRuleGenerator {
       return output;
     }
 
+    // Validate the entire curved element, since valid subelement vertices can miss an interior negative radius.
+    const auto geom1_check = subelement_pair_generator_.integrationMeasure().checkGeometry( geometry1 );
+    const auto geom2_check = subelement_pair_generator_.integrationMeasure().checkGeometry( geometry2 );
+    if ( !geom1_check.valid || !geom2_check.valid ) {
+      output.metadata = { QuadratureStatus::InvalidGeometry, 0 };
+      return output;
+    }
+    QuadratureWarning warning = detail::maxQuadratureWarning( geom1_check.warning, geom2_check.warning );
     IndexT output_point = 0;
     for ( int subelement1 = 0; subelement1 < num_subdivisions_; ++subelement1 ) {
       const auto subelement_geometry1 = makeSubelementGeometry( geometry1, subelement1 );
@@ -169,6 +188,7 @@ class SubdividedPairQuadratureRuleGenerator {
           output.metadata = { subelement_rule.metadata.status, subelement_rule.metadata.num_required_points };
           return output;
         }
+        warning = detail::maxQuadratureWarning( warning, subelement_rule.metadata.warning );
         if ( output_point + subelement_rule.metadata.num_required_points > max_num_points ) {
           output.metadata = { QuadratureStatus::InsufficientCapacity,
                               output_point + subelement_rule.metadata.num_required_points };
@@ -191,6 +211,7 @@ class SubdividedPairQuadratureRuleGenerator {
           output.geom1_parametric_coords( output_point, 0 ) = element_coords.geom1_parametric_coord;
           output.geom2_parametric_coords( output_point, 0 ) = element_coords.geom2_parametric_coord;
           output.weights[output_point] = subelement_rule.weights[point];
+          output.measure_factors[output_point] = subelement_rule.measure_factors[point];
           for ( IndexT component = 0; component < LinearEdgeGeometry::spatial_dim; ++component ) {
             output.integration_surface_normals( output_point, component ) = normal[component];
           }
@@ -198,7 +219,7 @@ class SubdividedPairQuadratureRuleGenerator {
         }
       }
     }
-    output.metadata.num_required_points = output_point;
+    output.metadata = { QuadratureStatus::Success, output_point, warning };
     return output;
   }
 

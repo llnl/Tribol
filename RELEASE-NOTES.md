@@ -8,14 +8,20 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
 ## [Unreleased] - Release date YYYY-MM-DD
 
 ### Added
+- Added optional axisymmetric integration to MFEM formulation-based Common Plane and both Energy Mortar variants through
+  `setAxisymmetricIntegration()` and `AxisymmetricIntegrationOptions`. Radius direction and angular normalization are
+  configurable; native quadratic and LOR Common Plane retain their existing integration paths. Common Plane penetration
+  voting is supported. Axisymmetric Common Plane CFL accepts explicitly tagged physical or meridional trace data;
+  meridional data uses the same quadrature-point radial factor as force integration.
 - Added element penalty to 2D MFEM Common Plane formulations. It uses thickness from registered reference coordinates
   and holds that thickness fixed when calculating the coordinate Jacobian. Quadratic contact keeps separate modulus
   samples for the boundary submesh and LOR mesh so subdivision can be toggled after registration.
 - Added a local contact CFL estimate for undamped frictionless Common Plane penalty contact.
-  Use `registerContactCfl()` or `registerMfemContactCfl()` to supply a trace coefficient and optional local bulk
-  frequency squared per surface element. Both legacy and composed formulations combine frequencies on active pairs.
-  Select criteria through `setTimestepCriteria()`. Direct formulation callers can request a vote through
-  `ContactFormulationInputs::compute_time_step` and `dt` and read `ContactFormulationResult::time_step`.
+  Both `registerContactCfl()` and `registerMfemContactCfl()` accept `ArrayViewT<const ContactCflElement>` to supply a
+  trace coefficient and optional local bulk frequency squared per surface element. Both legacy and composed
+  formulations combine frequencies on active pairs. Select criteria through `setTimestepCriteria()`. Direct
+  formulation callers can request a vote through `ContactFormulationInputs::compute_time_step` and `dt` and read
+  `ContactFormulationResult::time_step`.
 - Added opt-in quadratic Lagrange edge support to composed 2D MFEM frictionless penalty Common Plane contact through
   `enableQuadratureSubdivision()`. The API accepts one to four uniform subelements per edge and defaults to two. While
   enabled, Common Plane bypasses LOR field transfer, assembles residuals and Enzyme coordinate Jacobians directly on the
@@ -24,6 +30,7 @@ Changelog](http://keepachangelog.com/en/1.0.0/).
 - Added `SubdividedPairQuadratureRuleGenerator`, which uniformly subdivides parent-edge parametric domains, applies a
   configurable linear pair rule to each subelement pair, and maps accepted quadrature points back to the parent
   elements.
+- Added Tribol documentation readthedocs page
 
 ### Fixed
 - Fixed `getMfemBlockJacobian()` to copy assembled blocks into the caller's active HYPRE memory space, fixed memory

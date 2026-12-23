@@ -638,7 +638,8 @@ void registerMfemVelocity( IndexT cs_id, const mfem::ParGridFunction& v )
   cs->getMfemMeshData()->SetParentVelocity( v );
 }
 
-void registerMfemContactCfl( IndexT cs_id, std::span<const ContactCflElement> boundary )
+void registerMfemContactCfl( IndexT cs_id, ArrayViewT<const ContactCflElement> boundary,
+                             ContactCflDataConvention convention )
 {
   auto cs = CouplingSchemeManager::getInstance().findData( cs_id );
   if ( !cs || !cs->hasMfemData() || cs->getContactMethod() != COMMON_PLANE || cs->getEnforcementMethod() != PENALTY ) {
@@ -647,13 +648,14 @@ void registerMfemContactCfl( IndexT cs_id, std::span<const ContactCflElement> bo
   }
   auto& data = *cs->getMfemMeshData();
   const auto& mesh = *data.GetParentCoords().ParFESpace()->GetParMesh();
-  int invalid = std::ssize( boundary ) != mesh.GetNBE();
+  int invalid = boundary.size() != mesh.GetNBE() || !convention.isValid() ||
+                !convention.matches( cs->getParameters().axisymmetric_integration );
   MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, mesh.GetComm() );
   if ( invalid ) {
-    SLIC_ERROR( "Provide one CFL entry per local parent boundary element." );
+    SLIC_ERROR( "Provide one CFL entry per local parent boundary element with compatible integration settings." );
     return;
   }
-  data.SetContactCfl( { boundary.begin(), boundary.end() } );
+  data.SetContactCfl( { boundary.begin(), boundary.end() }, convention );
   // Discard old views until the new entries have been transferred to both contact meshes.
   registerContactCfl( data.GetMesh1ID(), {} );
   registerContactCfl( data.GetMesh2ID(), {} );
@@ -934,8 +936,8 @@ void updateMfemParallelDecomposition( int n_ranks, bool force_new_redecomp )
       }
       if ( mfem_data->HasContactCfl() ) {
         const auto fields = mfem_data->UpdateContactCfl( new_redecomp );
-        registerContactCfl( mesh_ids[0], fields.first );
-        registerContactCfl( mesh_ids[1], fields.second );
+        registerContactCfl( mesh_ids[0], fields.first, mfem_data->GetContactCflConvention() );
+        registerContactCfl( mesh_ids[1], fields.second, mfem_data->GetContactCflConvention() );
       }
       if ( mfem_data->HasElemThickness() ) {
         registerRealElementField( mesh_ids[0], ELEMENT_THICKNESS, mfem_data->GetRedecompElemThickness1() );

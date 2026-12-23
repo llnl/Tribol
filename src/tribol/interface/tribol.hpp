@@ -167,6 +167,59 @@ void setEnforcementLocation( IndexT cs_id, EnforcementLocation location );
 void setQuadratureOrder( IndexT cs_id, int order );
 
 /**
+ * @brief Configure an optional surface-of-revolution integration measure for contact in a meridional plane.
+ *
+ * Changes the integration measure from Cartesian `ds` to `angular_measure * r * ds`, where `r` is the current
+ * coordinate in `options.radial_component` (`RadialComponent::X` for `(r, z)` or `RadialComponent::Y` for `(z, r)`)
+ * with the symmetry axis at zero. The default `angular_measure` is `2*pi` (full revolution); use `1.0` for per-radian
+ * quantities or another positive finite angle for a sector. The caller's bulk mass, forces, and energies must use the
+ * same angular normalization.
+ *
+ * Supported for 2D MFEM ContactFormulation-based COMMON_PLANE (linear, LOR, and native quadratic subdivision, with
+ * constant or element penalty) and both nodal and quadrature-point ENERGY_MORTAR. Legacy Common Plane and other
+ * contact methods do not support this option.
+ *
+ * Example for an MFEM Common Plane scheme in `(z, r)` coordinates with per-radian normalization:
+ * @code{.cpp}
+ * tribol::setMfemUseCommonPlaneFormulation(cs_id, true, false);  // Residual only.
+ * tribol::setAxisymmetricIntegration(
+ *     cs_id, {.enabled = true, .radial_component = tribol::RadialComponent::Y, .angular_measure = 1.0});
+ * tribol::updateMfemParallelDecomposition();
+ * tribol::update(cycle, time, dt);
+ * auto residual = tribol::getMfemContactResidual(cs_id);
+ * @endcode
+ *
+ * @param cs_id Registered coupling scheme ID.
+ * @param options Struct selecting whether axisymmetric integration is enabled, the radial coordinate component
+ * (`RadialComponent::X` or `RadialComponent::Y`), and the positive finite angular extent in radians.
+ * @note Search, gaps, normals, penalty stiffnesses, element thicknesses, and DOFs remain meridional. Common Plane
+ * evaluates the current radius at the midpoint of the two paired physical points on geometry1 and geometry2 (using the
+ * linear subelement chord midpoint for native quadratic subdivision); Energy Mortar evaluates the current radius on
+ * geometry1, whose edge supplies its integration measure. These radii can differ at finite penetration.
+ * @note Radius is calculated inside pair evaluation, so coordinate derivatives include changes in radius. Nodal
+ * weighted gap and tributary area use the same measure, preserving normalized gap and contact pressure units. Choose a
+ * quadrature order sufficient for the extra radius factor.
+ * @note Edges may touch the symmetry axis. A quadrature point on the axis has zero integration weight and casts no
+ * CFL vote. Finite negative radii (including interior minima of quadratic edges) emit a SLIC warning without clamping
+ * or reflection. Nonfinite radii produce QuadratureStatus::InvalidGeometry. With contact CFL enabled, failed rule
+ * generation or any negative or nonfinite physical weight makes update() fail, even at an inactive point.
+ * @note Changing the settings invalidates the formulation and cached results. Call update() to rebuild them.
+ * Use identical options on every MPI rank. Invalid radial_component or angular_measure values report a SLIC error
+ * without changing the scheme. init() and update() check method and mesh compatibility.
+ * @note For Common Plane CFL, call registerMfemContactCfl() after configuring axisymmetric integration.
+ * If the measure changes, register compatible CFL data again and call updateMfemParallelDecomposition().
+ * See @ref ContactCflElement for the CFL formula and @ref ContactCflDataConvention for the supported measures.
+ * The CFL estimate holds normals, overlap and radial weights fixed.
+ * Energy Mortar does not compute timestep votes. To request only penetration criteria, supply velocities and
+ * element thicknesses and use
+ * @code{.cpp}
+ * tribol::setTimestepCriteria(cs_id, {.current_gap = true, .velocity_projection = true, .contact_cfl = false});
+ * tribol::enableTimestepVote(cs_id, true);
+ * @endcode
+ */
+void setAxisymmetricIntegration( IndexT cs_id, AxisymmetricIntegrationOptions options );
+
+/**
  * @brief Enable or disable uniform surface-element quadrature subdivision and set the number of subdivisions.
  * @param cs_id Registered coupling scheme ID.
  * @param enabled True to use pair-local quadrature subdivision directly on quadratic elements (disabling LOR); false to
@@ -187,6 +240,7 @@ void enableQuadratureSubdivision( IndexT cs_id, bool enabled,
  * @param criteria Struct of boolean flags selecting active criteria.
  * @note All three criteria are selected by default. To request only contact CFL, set current_gap and
  * velocity_projection to false and call enableTimestepVote() with true.
+ * @note Axisymmetric CFL requires registered data with compatible integration conventions before update().
  * @note Use the same criteria on every MPI rank in the coupling scheme.
  */
 void setTimestepCriteria( IndexT cs_id, TimestepCriteria criteria );
@@ -379,8 +433,12 @@ void registerNodalVelocities( IndexT mesh_id, const RealT* vx, const RealT* vy, 
  * @param mesh_id Registered native contact mesh.
  * @param field One entry per surface element in connectivity order. Keep the array accessible to the execution
  * backend until replaced or the mesh is registered again. An empty view clears the field.
+ * @param convention Use the same convention on both meshes and all MPI ranks. The default describes Cartesian
+ * physical-surface data. Legacy Common Plane requires Cartesian data. For axisymmetric MFEM contact, use
+ * registerMfemContactCfl() after setAxisymmetricIntegration().
  */
-void registerContactCfl( IndexT mesh_id, ArrayViewT<const ContactCflElement> field );
+void registerContactCfl( IndexT mesh_id, ArrayViewT<const ContactCflElement> field,
+                         ContactCflDataConvention convention = {} );
 
 /*!
  * \brief Registers nodal reference coords on the contact surface. Reference coordinates refer to the original mesh

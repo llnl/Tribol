@@ -1031,9 +1031,9 @@ TRIBOL_HOST_DEVICE inline FaceGeomException CheckPolySegs( const RealT* x, const
  */
 enum class OverlapVertexType
 {
-  A,        ///! vertex in polygon A
-  B,        ///! vertex in polygon B
-  EdgeEdge  ///! vertex at intersection of edges of polygons A and B
+  A,        ///< vertex in polygon A
+  B,        ///< vertex in polygon B
+  EdgeEdge  ///< vertex at intersection of edges of polygons A and B
 };
 
 /*!

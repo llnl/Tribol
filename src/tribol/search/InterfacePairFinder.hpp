@@ -161,6 +161,10 @@ TRIBOL_HOST_DEVICE inline bool geomFilter( const CouplingScheme::Viewer& cs_view
  */
 class InterfacePairFinder {
  public:
+  /**
+   * @brief Construct a pair finder for one coupling scheme.
+   * @param cs Coupling scheme to search.
+   */
   InterfacePairFinder( CouplingScheme* cs );
 
   ~InterfacePairFinder();

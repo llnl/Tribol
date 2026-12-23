@@ -25,7 +25,7 @@ namespace tribol {
  * \brief Struct to hold method specific nodal fields
  */
 struct MeshNodalData {
-  int m_num_nodes;
+  int m_num_nodes;  ///< Number of mesh nodes.
 
   /////////////////////////
   // MORTAR NODAL FIELDS //
@@ -47,7 +47,7 @@ struct MeshNodalData {
  * \brief Struct to hold method specific element data
  */
 struct MeshElemData {
-  int m_num_cells;
+  int m_num_cells;  ///< Number of mesh cells.
 
   //////////////////////////////////////
   // PENALTY ENFORCEMENT ELEMENT DATA //
@@ -60,20 +60,22 @@ struct MeshElemData {
   RealT m_rate_penalty_stiffness{ 0. };  ///< single scalar rate penalty stiffness for each mesh
   RealT m_rate_percent_stiffness{ 0. };  ///< rate penalty is percentage of gap penalty
 
-  RealT m_viscous_damping_coeff{ 0. };
+  RealT m_viscous_damping_coeff{ 0. };  ///< Viscous damping coefficient.
 
   bool m_is_kinematic_constant_penalty_set{ false };  ///< True if single kinematic constant penalty is set
   bool m_is_kinematic_element_penalty_set{ false };   ///< True if the element-wise kinematic penalty is set
   bool m_is_rate_constant_penalty_set{ false };       ///< True if the constant rate penalty is set
   bool m_is_rate_percent_penalty_set{ false };        ///< True if the rate percent penalty is set
-  bool m_is_viscous_damping_coeff_set{ false };
+  bool m_is_viscous_damping_coeff_set{ false };       ///< True if the viscous damping coefficient is set.
 
   bool m_is_element_thickness_set{ false };  ///< True if element thickness is set
 
   /*!
    * \brief Checks if the kinematic penalty data is valid
    *
-   * \param [in] pen_enfrc penalty enforcement option struct
+   * \param [in] pen_options penalty enforcement option struct
+   * \param [in] exec_mode execution mode used for penalty data checks
+   * \param [in] alloc_id allocator id used for execution-accessible penalty data
    *
    * \return true if the kinematic penalty option has valid data
    */
@@ -82,7 +84,7 @@ struct MeshElemData {
   /*!
    * \brief Checks if the rate penalty data is valid
    *
-   * \param [in] pen_enfrc to penalty enforcement option struct
+   * \param [in] pen_options penalty enforcement option struct
    *
    * \return true if the rate penalty option has valid data
    */
@@ -272,6 +274,8 @@ class MeshData {
 
     /** @brief Trace and local bulk data indexed by surface element, empty if unregistered. */
     TRIBOL_HOST_DEVICE ArrayViewT<const ContactCflElement> contactCfl() const { return m_contact_cfl; }
+    /** @brief Return the integration convention of the registered CFL entries. */
+    TRIBOL_HOST_DEVICE const ContactCflDataConvention& contactCflConvention() const { return m_contact_cfl_convention; }
 
     /**
      * @brief Is the nodal response vector populated?
@@ -385,8 +389,8 @@ class MeshData {
      * @pre face_id identifies an existing face, and the requested extents match the mesh's nodal layout.
      */
     template <typename Coords>
-      requires( Coords::rank() == 2 )
     TRIBOL_HOST_DEVICE auto getFaceCoords( IndexT face_id ) const
+      requires( Coords::rank() == 2 )
     {
       assert( face_id >= 0 && face_id < numberOfElements() );
       assert( Coords::template extent<0>() == numberOfNodesPerElement() );
@@ -401,7 +405,7 @@ class MeshData {
      * \brief returns pointer to array of stacked nodal velocities for given face
      *
      * \param [in] face_id integer id of face
-     * \param [in/out] nodalVel pointer to an array of stacked (x,y,z) nodal velocities
+     * \param [in,out] vels pointer to an array of stacked (x,y,z) nodal velocities
      *
      */
     TRIBOL_HOST_DEVICE inline void getFaceVelocities( IndexT face_id, RealT* vels ) const;
@@ -411,7 +415,7 @@ class MeshData {
      * \brief returns pointer to array of stacked normal components
      *
      * \param [in] face_id integer id of face
-     * \param [in/out] nrml pointer to array of stacked components of the face normal vector
+     * \param [in,out] nrml pointer to array of stacked components of the face normal vector
      *
      */
     TRIBOL_HOST_DEVICE inline void getFaceNormal( IndexT face_id, RealT* nrml ) const;
@@ -421,7 +425,7 @@ class MeshData {
      * \brief returns pointer to array of stacked face centroid components
      *
      * \param [in] face_id integer id of face
-     * \param [in/out] cx pointer to array of stacked components of the face centroid components
+     * \param [in,out] cx pointer to array of stacked components of the face centroid components
      *
      */
     TRIBOL_HOST_DEVICE inline void getFaceCentroid( IndexT face_id, RealT* cx ) const;
@@ -458,6 +462,7 @@ class MeshData {
     const MultiViewArrayView<const RealT> m_vel;
 
     const ArrayViewT<const ContactCflElement> m_contact_cfl;  ///< Current surface CFL entries.
+    const ContactCflDataConvention m_contact_cfl_convention;  ///< Measure convention of the current CFL entries.
 
     /// Array of views of nodal response data
     const MultiViewArrayView<RealT> m_response;
@@ -672,8 +677,13 @@ class MeshData {
    */
   bool hasVelocity() const { return !m_vel.empty(); }
 
-  /** @brief Reference the host's surface CFL data. @param field One entry per surface element. */
-  void setContactCfl( ArrayViewT<const ContactCflElement> field ) { m_contact_cfl = field; }
+  /** @brief Reference the host's surface CFL data.
+   * @param field One entry per surface element. @param convention Integration convention of the entries. */
+  void setContactCfl( ArrayViewT<const ContactCflElement> field, ContactCflDataConvention convention = {} )
+  {
+    m_contact_cfl = field;
+    m_contact_cfl_convention = convention;
+  }
 
   /**
    * @brief Set the pointers to the nodal response data
@@ -739,12 +749,13 @@ class MeshData {
   MeshElemData m_element_data;   ///< method/enforcement specific element data
 
   // Nodal field data
-  MultiArrayView<const RealT> m_position;             ///< Coordinates of nodes in mesh
-  MultiArrayView<const RealT> m_ref_position;         ///< Reference coordinates of nodes in mesh
-  MultiArrayView<const RealT> m_disp;                 ///< Nodal displacements
-  MultiArrayView<const RealT> m_vel;                  ///< Nodal velocity
-  ArrayViewT<const ContactCflElement> m_contact_cfl;  ///< Host or MFEM storage in connectivity order.
-  MultiArrayView<RealT> m_response;                   ///< Nodal responses (forces)
+  MultiArrayView<const RealT> m_position;               ///< Coordinates of nodes in mesh
+  MultiArrayView<const RealT> m_ref_position;           ///< Reference coordinates of nodes in mesh
+  MultiArrayView<const RealT> m_disp;                   ///< Nodal displacements
+  MultiArrayView<const RealT> m_vel;                    ///< Nodal velocity
+  ArrayViewT<const ContactCflElement> m_contact_cfl;    ///< Host or MFEM storage in connectivity order.
+  ContactCflDataConvention m_contact_cfl_convention{};  ///< Integration convention of the host CFL data.
+  MultiArrayView<RealT> m_response;                     ///< Nodal responses (forces)
 
   ArrayT<RealT, 2> m_node_n;  ///< Outward unit node normals
 
@@ -767,13 +778,16 @@ class MeshData {
    * \brief Checks for valid penalty enforcement data
    *
    * \param [in] p_enfrc_options penalty enforcement options guiding check
+   * \param [in] exec_mode execution mode used for penalty data checks
    */
   int checkPenaltyData( PenaltyEnforcementOptions& p_enfrc_options, ExecutionMode exec_mode );
 
   /*!
    * \brief Computes the face normals and centroids for all faces in the mesh
    *
+   * \tparam ElemNormalMethod callable type used to compute element normals
    * \param [in] exec_mode defines where loops should be executed
+   * \param [in] elem_normal callable used to compute one element normal
    * \return true if face calculations do not encounter errors or warnings
    *
    * This routine accounts for warped faces by computing an average normal.

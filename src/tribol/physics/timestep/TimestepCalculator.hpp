@@ -106,10 +106,12 @@ class TimestepCalculator {
                   has_elements && isMissingElementThickness( mesh1, mesh2 ),
                   cfl && ( mesh1.contactCfl().size() != mesh1.numberOfElements() ||
                            mesh2.contactCfl().size() != mesh2.numberOfElements() ),
-                  cfl && !( factor > 0.0 && std::isfinite( factor ) ) };
+                  cfl && !( factor > 0.0 && std::isfinite( factor ) ),
+                  cfl && ( !mesh1.contactCflConvention().isValid() || !mesh2.contactCflConvention().isValid() ||
+                           !( mesh1.contactCflConvention() == mesh2.contactCflConvention() ) ) };
 #ifdef TRIBOL_USE_MPI
     if ( settings_.use_mpi ) {
-      MPI_Allreduce( MPI_IN_PLACE, errors, 4, MPI_INT, MPI_MAX, settings_.communicator );
+      MPI_Allreduce( MPI_IN_PLACE, errors, 5, MPI_INT, MPI_MAX, settings_.communicator );
     }
 #endif
     if ( errors[0] || errors[1] ) {
@@ -120,6 +122,10 @@ class TimestepCalculator {
       SLIC_ERROR(
           "contact_cfl requires a positive finite stability factor and one entry per surface element. "
           "Use registerContactCfl() or registerMfemContactCfl(), or disable contact_cfl via setTimestepCriteria()." );
+      return false;
+    }
+    if ( errors[4] ) {
+      SLIC_ERROR( "Contact CFL data must use compatible integration conventions on both meshes." );
       return false;
     }
     return true;
@@ -143,7 +149,9 @@ class TimestepCalculator {
     }
     if ( !( dt > 0.0 && std::isfinite( dt ) ) ) {
       SLIC_ERROR(
-          "Invalid contact timestep. Check active trace coefficients, bulk frequencies and penalty stiffness." );
+          "Invalid contact timestep. Check that the CFL convention matches the integration settings, quadrature "
+          "succeeded with finite nonnegative weights, and the trace coefficients, bulk frequencies and penalty "
+          "stiffness are valid." );
       return std::nullopt;
     }
     return dt;
@@ -219,6 +227,34 @@ class TimestepCalculator {
 
       const auto& integral = make_pair_integral( pair_index );
       const auto rule = integral.ruleGenerator().generate( geometry1, geometry2 );
+      if ( criteria.contact_cfl ) {
+        const auto& data_convention = mesh1.contactCflConvention();
+        const auto& measure = integral.ruleGenerator().integrationMeasure();
+        bool compatible;
+        if constexpr ( requires {
+                         measure.radialComponent();
+                         measure.angularMeasure();
+                       } ) {
+          compatible = data_convention.integration_measure.enabled &&
+                       data_convention.integration_measure.radial_component == measure.radialComponent() &&
+                       data_convention.integration_measure.angular_measure == measure.angularMeasure();
+        } else {
+          compatible = !data_convention.integration_measure.enabled;
+        }
+        if ( !compatible || rule.metadata.status != QuadratureStatus::Success ) {
+          min_dt.min( 0.0 );
+          return;
+        }
+        // A negative or nonfinite weight invalidates the whole CFL estimate, even at an inactive point.
+        for ( IndexT q = 0; q < rule.metadata.num_required_points; ++q ) {
+          if ( !( rule.weights[q] >= 0.0 && std::isfinite( rule.weights[q] ) ) ||
+               ( data_convention.trace_measure == ContactCflTraceMeasure::MeridionalSurface &&
+                 !( rule.measure_factors[q] >= 0.0 && std::isfinite( rule.measure_factors[q] ) ) ) ) {
+            min_dt.min( 0.0 );
+            return;
+          }
+        }
+      }
       if ( rule.metadata.status != QuadratureStatus::Success || rule.metadata.num_required_points == 0 ) {
         return;
       }
@@ -276,13 +312,15 @@ class TimestepCalculator {
         }
 
         if ( criteria.contact_cfl && point_contact.penalty_active && rule.weights[point_index] > 0.0 ) {
+          // Meridional trace data is measured against axisymmetric mass; convert its contact contribution using the
+          // same radial factor as force integration. Physical-surface trace data already includes that measure.
+          const RealT measure_factor =
+              mesh1.contactCflConvention().trace_measure == ContactCflTraceMeasure::MeridionalSurface
+                  ? rule.measure_factors[point_index]
+                  : 1.0;
           min_dt.min( ContactCflTimestepCriterion::evaluate( mesh1.contactCfl()[element1], mesh2.contactCfl()[element2],
-                                                             point_contact.penalty_stiffness, calculator.settings() ) );
-          // Common Plane uses one stiffness and one set of CFL data per pair. Only penetration votes
-          // depend on the gap and interpolated velocity at the remaining quadrature points.
-          if ( !criteria.requiresVelocity() ) {
-            break;
-          }
+                                                             point_contact.penalty_stiffness * measure_factor,
+                                                             calculator.settings() ) );
         }
       }
     } );
