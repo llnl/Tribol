@@ -822,9 +822,9 @@ TEST_P( MfemCommonPlaneTest, jacobian_getters_preserve_cached_result )
   const auto jacobian = getMfemDfDx( coupling_scheme_id );
   ASSERT_TRUE( jacobian );
   auto owned = jacobian->copyToMfem();
-  mfem::Vector displacement_direction( jacobian->width() );
-  mfem::Vector first_jacobian_action( jacobian->height() );
-  mfem::Vector second_jacobian_action( jacobian->height() );
+  mfem::Vector displacement_direction( jacobian->localWidth() );
+  mfem::Vector first_jacobian_action( jacobian->localHeight() );
+  mfem::Vector second_jacobian_action( jacobian->localHeight() );
   for ( int dof = 0; dof < displacement_direction.Size(); ++dof ) {
     displacement_direction[dof] = 1.0 + 0.1 * dof;
   }
@@ -847,8 +847,8 @@ TEST_P( MfemCommonPlaneTest, accepts_average_penalty_stiffness )
   const auto series_penalty_residual = getMfemContactResidual( coupling_scheme_id );
   const auto series_penalty_jacobian = getMfemDfDx( coupling_scheme_id );
   ASSERT_TRUE( series_penalty_jacobian );
-  mfem::Vector displacement_direction( series_penalty_jacobian->width() );
-  mfem::Vector series_penalty_jacobian_action( series_penalty_jacobian->height() );
+  mfem::Vector displacement_direction( series_penalty_jacobian->localWidth() );
+  mfem::Vector series_penalty_jacobian_action( series_penalty_jacobian->localHeight() );
   for ( int dof = 0; dof < displacement_direction.Size(); ++dof ) {
     displacement_direction[dof] = 1.0 + 0.1 * dof;
   }
@@ -886,7 +886,7 @@ TEST_P( MfemCommonPlaneTest, accepts_average_penalty_stiffness )
     constexpr RealT stiffness_ratio = 4.0 / 1.5;
     *average_penalty_result.residual -= stiffness_ratio * series_penalty_residual;
     EXPECT_LT( average_penalty_result.residual->normL2(), residual_tolerance );
-    mfem::Vector average_penalty_jacobian_action( average_penalty_result.df_dx->height() );
+    mfem::Vector average_penalty_jacobian_action( average_penalty_result.df_dx->localHeight() );
     ( *average_penalty_result.df_dx * shared::localEntries( displacement_direction ) )
         .evalTo( average_penalty_jacobian_action );
     average_penalty_jacobian_action.Add( -stiffness_ratio, series_penalty_jacobian_action );
@@ -926,8 +926,8 @@ TEST_P( MfemCommonPlaneTest, returns_owned_outputs_without_retaining_results )
   auto retained_residual_difference = *retained_result.residual;
   retained_residual_difference -= retained_residual_copy;
   EXPECT_EQ( retained_residual_difference.normL2(), 0.0 );
-  mfem::Vector displacement_direction( retained_result.df_dx->width() );
-  mfem::Vector retained_jacobian_action( retained_result.df_dx->height() );
+  mfem::Vector displacement_direction( retained_result.df_dx->localWidth() );
+  mfem::Vector retained_jacobian_action( retained_result.df_dx->localHeight() );
   displacement_direction = 1.0;
   ( *retained_result.df_dx * shared::localEntries( displacement_direction ) ).evalTo( retained_jacobian_action );
   EXPECT_TRUE( std::isfinite( parallelL2Norm( retained_jacobian_action ) ) );

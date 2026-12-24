@@ -175,13 +175,13 @@ TEST_P( ParSparseMatMemorySpaceTest, Construction )
   auto m1 =
       shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, size, row_starts_array, 1.0 ).intoMfem();
   shared::ParSparseMat psm1( std::move( m1 ) );
-  EXPECT_EQ( psm1.height(), local_size );
+  EXPECT_EQ( psm1.localHeight(), local_size );
 
   // 2. From another owned MFEM matrix
   auto m2 =
       shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, size, row_starts_array, 2.0 ).intoMfem();
   shared::ParSparseMat psm2( std::move( m2 ) );
-  EXPECT_EQ( psm2.height(), local_size );
+  EXPECT_EQ( psm2.localHeight(), local_size );
 
   // 3. From SparseMatrix rvalue
   mfem::SparseMatrix diag( local_size );
@@ -194,7 +194,7 @@ TEST_P( ParSparseMatMemorySpaceTest, Construction )
       shared::ParSparseMat::fromLocalBlock( memory_space, MPI_COMM_WORLD, size, size, row_starts_array.GetData(),
                                             row_starts_array.GetData(), std::move( diag ) )
           .value();
-  EXPECT_EQ( psm3.height(), local_size );
+  EXPECT_EQ( psm3.localHeight(), local_size );
 
   // basic, non-exhaustive check to make sure matrix multiplication is working
   auto x = psm3.domainVector();
@@ -367,7 +367,7 @@ TEST_P( ParSparseMatMemorySpaceTest, View )
   // Construct View
   shared::ParSparseMatView view( A );
 
-  EXPECT_EQ( view.height(), A.height() );
+  EXPECT_EQ( view.localHeight(), A.localHeight() );
   EXPECT_EQ( view.memorySpace(), memory_space );
 
   // Operate on View
@@ -680,7 +680,7 @@ TEST_P( ParSparseMatMemorySpaceTest, Elimination )
   MPI_Comm_size( MPI_COMM_WORLD, &num_procs );
 
   // Eliminate last local col
-  auto last_local_col = A.width() - 1;
+  auto last_local_col = A.localWidth() - 1;
   mfem::Array<int> cols_to_elim( { last_local_col } );
 
   Ae = A.eliminateCols( cols_to_elim );
@@ -1103,8 +1103,8 @@ TEST_P( ParSparseMatMemorySpaceTest, Accessors )
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, size );
   shared::ParSparseMat A = shared::ParSparseMat::diagonalMatrix( memory_space, MPI_COMM_WORLD, size, row_starts, 1.0 );
 
-  EXPECT_EQ( A.height(), local_size );
-  EXPECT_EQ( A.width(), local_size );
+  EXPECT_EQ( A.localHeight(), local_size );
+  EXPECT_EQ( A.localWidth(), local_size );
 }
 
 // Test Construction from Vector

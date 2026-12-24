@@ -235,7 +235,7 @@ std::unique_ptr<mfem::BlockOperator> BuildMfemBlockJacobian( const CouplingSchem
 
     auto block_mat = jac_data->GetMfemJacobian( row_final_fes, col_final_fes, contributions );
 
-    if ( block_mat.nonzeros() > 0 || ( r_blk == 1 && c_blk == 1 ) ) {
+    if ( block_mat.globalNonzeros() > 0 || ( r_blk == 1 && c_blk == 1 ) ) {
       block_J->SetBlock( r_blk, c_blk, std::move( block_mat ).intoMfem().release() );
     }
   }

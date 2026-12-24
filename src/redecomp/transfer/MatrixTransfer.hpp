@@ -24,13 +24,10 @@ class RedecompMesh;
 /**
  * @brief Transfers element matrices from RedecompMesh to mfem::ParMesh
  *
- * This class transfers element-level dense matrices on a RedecompMesh to a host
- * shared::ParSparseMat on the local DOFs (ldofs) of parent
- * mfem::ParFiniteElementSpaces. Callers that need true-DOF assembly or a
- * different memory space apply the parent spaces' Dof_TrueDof_Matrix()
- * operators or cloneTo() on the returned matrix. Both square and rectangular
- * matrices are supported, necessitating test and trial finite element spaces in
- * the constructor.
+ * This class transfers element-level dense matrices on a RedecompMesh to a host shared::ParSparseMat on the local DOFs
+ * (ldofs) of parent mfem::ParFiniteElementSpaces. Callers that need true-DOF assembly or a different memory space apply
+ * the parent spaces' Dof_TrueDof_Matrix() operators or cloneTo() on the returned matrix. Both square and rectangular
+ * matrices are supported, necessitating test and trial finite element spaces in the constructor.
  */
 class MatrixTransfer {
  public:
@@ -77,10 +74,10 @@ class MatrixTransfer {
   /**
    * @brief Precomputed send/receive metadata for redecomp->parent element-matrix transfer
    *
-   * MatrixTransfer communicates element Jacobian contributions from the ranks that own the redecomp elements
-   * to the ranks that own the corresponding parent mfem::ParMesh elements. CommunicationData stores the per-rank
-   * packing plan (what to send) and the unpacking metadata (how to interpret received buffers) so the transfer
-   * kernels can focus on inserting values into the parent mfem::ParMesh sparse matrix.
+   * MatrixTransfer communicates element Jacobian contributions from the ranks that own the redecomp elements to the
+   * ranks that own the corresponding parent mfem::ParMesh elements. CommunicationData stores the per-rank packing plan
+   * (what to send) and the unpacking metadata (how to interpret received buffers) so the transfer kernels can focus on
+   * inserting values into the parent mfem::ParMesh sparse matrix.
    *
    * All arrays are indexed by MPI rank unless otherwise noted.
    */
@@ -197,8 +194,7 @@ class MatrixTransfer {
                                           const axom::Array<int>& test_elem_idx ) const;
 
   /**
-   * @brief List of trial element global vdofs corresponding to the element matrix
-   *        entries received from redecomp ranks
+   * @brief List of trial element global vdofs corresponding to the element matrix entries received from redecomp ranks
    *
    * @param trial_redecomp Redecomp mesh of the trial space
    * @param test_elem_idx List of element IDs on the redecomp test space

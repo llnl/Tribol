@@ -118,8 +118,9 @@ inline int getResourceAllocatorID( MemorySpace mem_space )
 }
 
 namespace detail {
-/// @param message Diagnostic for an invalid or unsupported execution mode.
-inline bool invalidExecutionMode( const char* message )
+/// Keep SLIC's macro expansion outside constexpr functions so concrete modes still evaluate at compile time.
+/// @param message Diagnostic reported when a runtime call hits an invalid or unsupported branch.
+inline bool reportSlicError( const char* message )
 {
   SLIC_ERROR_ROOT( message );
   return false;
@@ -141,11 +142,11 @@ constexpr bool isOnDevice( ExecutionMode exec )
       return false;
 #endif
     case ExecutionMode::Dynamic:
-      return detail::invalidExecutionMode( "Dynamic execution mode does not define a memory space location." );
+      return detail::reportSlicError( "Dynamic execution mode does not define a memory space location." );
     case ExecutionMode::Sequential:
       return false;
     default:
-      return detail::invalidExecutionMode( "Unknown execution mode." );
+      return detail::reportSlicError( "Unknown execution mode." );
   }
 }
 
@@ -185,7 +186,7 @@ constexpr MemorySpace memorySpaceForExecution( ExecutionMode execution_mode )
 #ifdef TRIBOL_USE_UMPIRE
     return MemorySpace::Device;
 #else
-    detail::invalidExecutionMode( "Device execution requires device memory support." );
+    detail::reportSlicError( "Device execution requires device memory support." );
 #endif
   }
   return MemorySpace::Host;

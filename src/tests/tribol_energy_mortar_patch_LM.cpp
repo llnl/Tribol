@@ -295,7 +295,7 @@ class MfemMortarEnergyLagrangePatchTest : public testing::TestWithParam<std::tup
         // ---- Assemble block Jacobian ----
         // (0,0) block: K + H
         // NOTE: H may be null on the first Newton iteration when lambda = 0
-        shared::ParSparseMat J_uu = ( H && H->height() > 0 ) ? ( K_elastic + *H ) : ( K_elastic * 1.0 );
+        shared::ParSparseMat J_uu = ( H && H->localHeight() > 0 ) ? ( K_elastic + *H ) : ( K_elastic * 1.0 );
 
         // G^T for the (0,1) block
         auto G_T = G_transpose->cloneTo( algebra_memory_space );

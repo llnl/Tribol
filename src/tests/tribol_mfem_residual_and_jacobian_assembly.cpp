@@ -524,7 +524,7 @@ TEST_P( MfemMatrixAssemblyTest, assembles_rectangular_matrices_in_both_orientati
     EXPECT_SLIC_ERROR( MfemMatrixAssembler( scalar_space, coordinate_space, invalid_blocks, 0, allocator_id ) );
     EXPECT_SLIC_ERROR( MfemMatrixAssembler( scalar_space, coordinate_space, forward_blocks, -1, allocator_id ) );
     const auto zero = empty_forward_assembler.assemble();
-    mfem::Vector coordinate_direction( coordinate_space_->GetTrueVSize() ), scalar_action( zero.height() );
+    mfem::Vector coordinate_direction( coordinate_space_->GetTrueVSize() ), scalar_action( zero.localHeight() );
     coordinate_direction = 1.0;
     ( zero * shared::localEntries( coordinate_direction ) ).evalTo( scalar_action );
     EXPECT_EQ( norm( scalar_action ), 0.0 );
@@ -541,11 +541,11 @@ TEST_P( MfemMatrixAssemblyTest, assembles_rectangular_matrices_in_both_orientati
     const auto expected_reverse = expected_forward.transpose();
     const auto actual_forward = forward_assembler.assemble();
     const auto actual_reverse = reverse_assembler.assemble();
-    EXPECT_EQ( actual_forward.height(), dual_data.GetSubmeshFESpace().GetTrueVSize() );
-    EXPECT_EQ( actual_forward.width(), coordinate_space_->GetTrueVSize() );
-    EXPECT_EQ( actual_reverse.height(), coordinate_space_->GetTrueVSize() );
-    EXPECT_EQ( actual_reverse.width(), dual_data.GetSubmeshFESpace().GetTrueVSize() );
-    mfem::Vector expected_scalar( actual_forward.height() );
+    EXPECT_EQ( actual_forward.localHeight(), dual_data.GetSubmeshFESpace().GetTrueVSize() );
+    EXPECT_EQ( actual_forward.localWidth(), coordinate_space_->GetTrueVSize() );
+    EXPECT_EQ( actual_reverse.localHeight(), coordinate_space_->GetTrueVSize() );
+    EXPECT_EQ( actual_reverse.localWidth(), dual_data.GetSubmeshFESpace().GetTrueVSize() );
+    mfem::Vector expected_scalar( actual_forward.localHeight() );
     for ( int dof = 0; dof < coordinate_direction.Size(); ++dof ) {
       coordinate_direction[dof] = 1.0 + 0.1 * dof;
     }
@@ -553,8 +553,9 @@ TEST_P( MfemMatrixAssemblyTest, assembles_rectangular_matrices_in_both_orientati
     ( actual_forward * shared::localEntries( coordinate_direction ) ).evalTo( scalar_action );
     scalar_action -= expected_scalar;
     EXPECT_LT( norm( scalar_action ), assembly_tolerance );
-    mfem::Vector scalar_direction( actual_reverse.width() ), actual_coordinate_action( actual_reverse.height() ),
-        expected_coordinate_action( actual_reverse.height() );
+    mfem::Vector scalar_direction( actual_reverse.localWidth() ),
+        actual_coordinate_action( actual_reverse.localHeight() ),
+        expected_coordinate_action( actual_reverse.localHeight() );
     for ( int dof = 0; dof < scalar_direction.Size(); ++dof ) {
       scalar_direction[dof] = 1.0 + 0.2 * dof;
     }

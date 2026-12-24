@@ -122,49 +122,50 @@ struct HostCSRView {
 /**
  * @brief Immutable, non-owning parallel sparse-matrix access using its detected memory space.
  *
- * Creating a view never moves matrix data. Algebra validates both operands and never migrates either one implicitly.
+ * Creating a view never moves matrix data. Matrix and matrix-vector operations (addition, subtraction, multiplication,
+ * and diagonal scaling) check that operands share the same memory space and never migrate data implicitly.
  */
 class ConstParSparseMatView {
  public:
   /**
-   * @brief Wrap an immutable MFEM parallel matrix using its current residency.
+   * @brief Wrap an immutable MFEM parallel matrix using its current memory space.
    * @param matrix Matrix to reference without moving its data.
    */
   explicit ConstParSparseMatView( const mfem::HypreParMatrix& matrix );
 
   ConstParSparseMatView( const mfem::HypreParMatrix&& ) = delete;
 
-  /** @return A vector with the domain partition of this matrix. */
+  /** @return A vector with this matrix's column partition (matching the input `x` of `A * x`) in `memorySpace()`. */
   ParVector domainVector() const { return ParVector( memory_space_, *mat_, 0 ); }
-  /** @return A vector with the range partition of this matrix. */
+  /** @return A vector with this matrix's row partition (matching the output `y` of `y = A * x`) in `memorySpace()`. */
   ParVector rangeVector() const { return ParVector( memory_space_, *mat_, 1 ); }
 
   /** @return Number of locally owned matrix rows. */
-  int height() const { return mat_->Height(); }
+  int localHeight() const { return mat_->Height(); }
   /** @return Number of locally stored matrix columns. */
-  int width() const { return mat_->Width(); }
+  int localWidth() const { return mat_->Width(); }
   /** @return Global number of nonzero entries. */
-  HYPRE_BigInt nonzeros() const { return mat_->NNZ(); }
+  HYPRE_BigInt globalNonzeros() const { return mat_->NNZ(); }
 
-  /** @return Concrete memory space of the wrapped matrix. */
+  /** @return Memory space of the wrapped matrix (`Host`, `Device`, or `Unified`; never `Dynamic`). */
   MemorySpace memorySpace() const { return memory_space_; }
 
   /**
    * @param lhs First matrix.
    * @param rhs Second matrix in the same memory space.
-   * @return Sum of lhs and rhs.
+   * @return Sum `lhs + rhs`.
    */
   friend ParSparseMat operator+( const ConstParSparseMatView& lhs, const ConstParSparseMatView& rhs );
   /**
    * @param lhs First matrix.
    * @param rhs Second matrix in the same memory space.
-   * @return Difference of lhs and rhs.
+   * @return Difference `lhs - rhs`.
    */
   friend ParSparseMat operator-( const ConstParSparseMatView& lhs, const ConstParSparseMatView& rhs );
   /**
-   * @brief Scale every matrix entry.
+   * @brief Return a scaled copy of this matrix without modifying the original.
    * @param scalar Scale factor.
-   * @return Owned matrix in this view's memory space.
+   * @return Newly allocated copy of this matrix scaled by @p scalar in this view's memory space.
    */
   ParSparseMat operator*( RealT scalar ) const;
   /**
@@ -173,20 +174,31 @@ class ConstParSparseMatView {
    * @return Matrix product lhs * rhs.
    */
   friend ParSparseMat operator*( const ConstParSparseMatView& lhs, const ConstParSparseMatView& rhs );
-  /** @return Owned transpose in this view's memory space. */
+  /**
+   * @param matrix Input matrix.
+   * @return Vector of row sums across both diagonal and off-rank columns.
+   */
+  friend ParVector rowSums( ConstParSparseMatView matrix );
+  /**
+   * @param matrix Input matrix with the same number of rows and columns on every MPI rank.
+   * @return Vector of diagonal entries (zero where a diagonal entry is absent).
+   */
+  friend ParVector diagonal( ConstParSparseMatView matrix );
+  /** @return Newly allocated transposed copy in this view's memory space, without modifying the original. */
   ParSparseMat transpose() const;
   /**
-   * @brief Deep-copy this matrix to another memory space.
+   * @brief Deep-copy this matrix into the requested memory space without modifying the original.
    *
-   * The result has independent ownership even when the destination matches this matrix, so matching memory spaces
-   * still require a data copy. Device destinations are cloned directly into HYPRE device memory. Host destinations
-   * normalize array ownership after cloning.
-   * @param memory_space Destination memory space.
-   * @return Independently owned matrix using memory_space.
+   * Always allocates an independent copy, even when @p memory_space matches `memorySpace()`.
+   * @param memory_space Destination memory space (`Host`, `Device`, or `Unified`).
+   * @return Independently owned copy in @p memory_space.
    */
   ParSparseMat cloneTo( MemorySpace memory_space ) const;
 
-  /** @return An independent MFEM matrix in the caller's active HYPRE memory space. */
+  /**
+   * @return An independent `mfem::HypreParMatrix` copy in the caller's active HYPRE memory space, owned by a
+   * `std::unique_ptr` with a custom deleter that ensures the HYPRE data is deleted under its matching memory space.
+   */
   HypreMatrixHandle copyToMfem() const;
 
   /**
@@ -200,8 +212,6 @@ class ConstParSparseMatView {
   friend struct MatrixProduct;
   friend struct MatrixAction;
 
-  friend ParVector rowSums( ConstParSparseMatView );
-  friend ParVector diagonal( ConstParSparseMatView );
   /// Sum each local CSR row, optionally including only entries on the global diagonal.
   /// @param diagonal_only If true, sum only entries on the diagonal.
   ParVector reduceRows( bool diagonal_only ) const;
@@ -240,10 +250,16 @@ class ConstParSparseMatView {
    * @param vector Vector in a matrix-vector operation.
    */
   void validateMatchingMemorySpace( const ConstParVectorView& vector ) const;
-  /// Distribution of the output entries of A*x.
-  detail::HyprePartition rows() const { return { mat_->GetComm(), mat_->GetGlobalNumRows(), mat_->GetRowStarts() }; }
-  /// Distribution of the input entries of A*x.
-  detail::HyprePartition columns() const { return { mat_->GetComm(), mat_->GetGlobalNumCols(), mat_->GetColStarts() }; }
+  /// Row partition of this matrix (matching `y` in `y = A * x`).
+  detail::HyprePartition rowPartition() const
+  {
+    return { mat_->GetComm(), mat_->GetGlobalNumRows(), mat_->GetRowStarts() };
+  }
+  /// Column partition of this matrix (matching `x` in `y = A * x`).
+  detail::HyprePartition columnPartition() const
+  {
+    return { mat_->GetComm(), mat_->GetGlobalNumCols(), mat_->GetColStarts() };
+  }
 
   /**
    * @brief Form a weighted sum in the common operand memory space.
@@ -271,13 +287,6 @@ class ConstParSparseMatView {
    * Normal algebra implementations should call createOwnedHypreParMatrix(), which invokes this function automatically
    * for host-resident matrix results.
    *
-   * @par Example
-   * @code
-   * return ParSparseMat( MemorySpace::Host, createOwnedHypreParMatrix( MemorySpace::Host, [&]() {
-   *                        return mfem::ParMult( lhs.mat_, rhs.mat_, true );
-   *                      } ) );
-   * @endcode
-   *
    * @warning Use only for newly allocated, host-resident algebra results. Do not use it to take ownership of borrowed
    * input matrices or device-resident data.
    *
@@ -304,6 +313,13 @@ class ConstParSparseMatView {
    * @brief Create a self-contained MFEM matrix under one HYPRE memory space.
    *
    * Copies borrowed partition arrays and normalizes host array ownership before returning the matrix to its caller.
+   *
+   * @par Example
+   * @code
+   * return ParSparseMat( MemorySpace::Host, createOwnedHypreParMatrix( MemorySpace::Host, [&]() {
+   *                        return mfem::ParMult( lhs.mat_, rhs.mat_, true );
+   *                      } ) );
+   * @endcode
    *
    * @tparam Function Callable type.
    * @param memory_space Storage location for construction.
@@ -403,12 +419,12 @@ class ParSparseMatView {
   {
     return ConstParSparseMatView::memorySpaceOf( object );
   }
-  /** @copydoc ConstParSparseMatView::height */
-  int height() const { return asConst().height(); }
-  /** @copydoc ConstParSparseMatView::width */
-  int width() const { return asConst().width(); }
-  /** @copydoc ConstParSparseMatView::nonzeros */
-  HYPRE_BigInt nonzeros() const { return asConst().nonzeros(); }
+  /** @copydoc ConstParSparseMatView::localHeight */
+  int localHeight() const { return asConst().localHeight(); }
+  /** @copydoc ConstParSparseMatView::localWidth */
+  int localWidth() const { return asConst().localWidth(); }
+  /** @copydoc ConstParSparseMatView::globalNonzeros */
+  HYPRE_BigInt globalNonzeros() const { return asConst().globalNonzeros(); }
   /** @copydoc ConstParSparseMatView::domainVector */
   ParVector domainVector() const { return asConst().domainVector(); }
   /** @copydoc ConstParSparseMatView::rangeVector */
@@ -611,12 +627,12 @@ class ParSparseMat {
   {
     return ConstParSparseMatView::memorySpaceOf( object );
   }
-  /** @copydoc ConstParSparseMatView::height */
-  int height() const { return view().height(); }
-  /** @copydoc ConstParSparseMatView::width */
-  int width() const { return view().width(); }
-  /** @copydoc ConstParSparseMatView::nonzeros */
-  HYPRE_BigInt nonzeros() const { return view().nonzeros(); }
+  /** @copydoc ConstParSparseMatView::localHeight */
+  int localHeight() const { return view().localHeight(); }
+  /** @copydoc ConstParSparseMatView::localWidth */
+  int localWidth() const { return view().localWidth(); }
+  /** @copydoc ConstParSparseMatView::globalNonzeros */
+  HYPRE_BigInt globalNonzeros() const { return view().globalNonzeros(); }
   /** @copydoc ConstParSparseMatView::domainVector */
   ParVector domainVector() const { return view().domainVector(); }
   /** @copydoc ConstParSparseMatView::rangeVector */

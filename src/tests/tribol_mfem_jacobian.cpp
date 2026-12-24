@@ -674,8 +674,8 @@ TEST_F( MfemJacobianTest, lor_or_submesh_jacobian_and_solver_composition_smoke )
       MPI_Allreduce( &local_pairs, &global_pairs, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
 
       if ( global_pairs > 0 ) {
-        EXPECT_GT( surface_jacobian.nonzeros(), 0 );
-        EXPECT_GT( ParJ.nonzeros(), 0 );
+        EXPECT_GT( surface_jacobian.globalNonzeros(), 0 );
+        EXPECT_GT( ParJ.globalNonzeros(), 0 );
       } else {
         int n_ranks;
         MPI_Comm_size( MPI_COMM_WORLD, &n_ranks );
@@ -703,14 +703,14 @@ TEST_F( MfemJacobianTest, jacobian_primary_dual_assembles_in_ho_and_lor )
 
       auto mat = AssembleSolverBlockJacobian( ctx, contributions, SolverBlock::Primary, SolverBlock::Dual );
 
-      EXPECT_EQ( mat.height(), ctx.mesh_data->GetParentCoords().ParFESpace()->GetTrueVSize() );
-      EXPECT_EQ( mat.width(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
+      EXPECT_EQ( mat.localHeight(), ctx.mesh_data->GetParentCoords().ParFESpace()->GetTrueVSize() );
+      EXPECT_EQ( mat.localWidth(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
 
       int local_pairs = contributions[0].row_elem_ids.size();
       int global_pairs = 0;
       MPI_Allreduce( &local_pairs, &global_pairs, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
       if ( global_pairs > 0 ) {
-        EXPECT_GT( mat.nonzeros(), 0 );
+        EXPECT_GT( mat.globalNonzeros(), 0 );
       }
     } );
   }
@@ -732,14 +732,14 @@ TEST_F( MfemJacobianTest, jacobian_dual_primary_assembles_in_ho_and_lor )
 
       auto mat = AssembleSolverBlockJacobian( ctx, contributions, SolverBlock::Dual, SolverBlock::Primary );
 
-      EXPECT_EQ( mat.height(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
-      EXPECT_EQ( mat.width(), ctx.mesh_data->GetParentCoords().ParFESpace()->GetTrueVSize() );
+      EXPECT_EQ( mat.localHeight(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
+      EXPECT_EQ( mat.localWidth(), ctx.mesh_data->GetParentCoords().ParFESpace()->GetTrueVSize() );
 
       int local_pairs = contributions[0].row_elem_ids.size();
       int global_pairs = 0;
       MPI_Allreduce( &local_pairs, &global_pairs, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
       if ( global_pairs > 0 ) {
-        EXPECT_GT( mat.nonzeros(), 0 );
+        EXPECT_GT( mat.globalNonzeros(), 0 );
       }
     } );
   }
@@ -763,8 +763,8 @@ TEST_F( MfemJacobianTest, jacobian_dual_dual_inactive_dofs_form_identity )
 
     auto mat = AssembleSolverBlockJacobian( ctx, contributions, SolverBlock::Dual, SolverBlock::Dual );
 
-    EXPECT_EQ( mat.height(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
-    EXPECT_EQ( mat.width(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
+    EXPECT_EQ( mat.localHeight(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
+    EXPECT_EQ( mat.localWidth(), ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() );
 
     auto expected_inactive = BuildInactiveDualTdofs( *ctx.mesh_data, *ctx.submesh_data );
     std::vector<int> is_inactive( static_cast<size_t>( ctx.submesh_data->GetSubmeshFESpace().GetTrueVSize() ), 0 );
@@ -772,7 +772,7 @@ TEST_F( MfemJacobianTest, jacobian_dual_dual_inactive_dofs_form_identity )
       is_inactive[static_cast<size_t>( tdof )] = 1;
     }
 
-    for ( int i = 0; i < mat.height(); ++i ) {
+    for ( int i = 0; i < mat.localHeight(); ++i ) {
       const tribol::RealT expected = is_inactive[static_cast<size_t>( i )] ? 1.0 : 0.0;
       EXPECT_DOUBLE_EQ( LocalDiagonalEntry( mat, i ), expected );
     }
@@ -809,7 +809,7 @@ TEST_F( MfemJacobianTest, jacobian_primary_primary_aggregates_mortar_and_nonmort
       int global_pairs = 0;
       MPI_Allreduce( &local_pairs, &global_pairs, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
       if ( global_pairs > 0 ) {
-        EXPECT_GT( combined.nonzeros(), 0 );
+        EXPECT_GT( combined.globalNonzeros(), 0 );
       }
 
       auto diff = combined - expected;
@@ -874,14 +874,14 @@ TEST_F( MfemJacobianTest, mfem_block_jacobian_preserves_block_values_and_layout 
     ASSERT_NE( block_10, nullptr );
     ASSERT_NE( block_11, nullptr );
 
-    EXPECT_EQ( block_00->Height(), expected_00.height() );
-    EXPECT_EQ( block_00->Width(), expected_00.width() );
-    EXPECT_EQ( block_01->Height(), expected_01.height() );
-    EXPECT_EQ( block_01->Width(), expected_01.width() );
-    EXPECT_EQ( block_10->Height(), expected_10.height() );
-    EXPECT_EQ( block_10->Width(), expected_10.width() );
-    EXPECT_EQ( block_11->Height(), expected_11.height() );
-    EXPECT_EQ( block_11->Width(), expected_11.width() );
+    EXPECT_EQ( block_00->Height(), expected_00.localHeight() );
+    EXPECT_EQ( block_00->Width(), expected_00.localWidth() );
+    EXPECT_EQ( block_01->Height(), expected_01.localHeight() );
+    EXPECT_EQ( block_01->Width(), expected_01.localWidth() );
+    EXPECT_EQ( block_10->Height(), expected_10.localHeight() );
+    EXPECT_EQ( block_10->Width(), expected_10.localWidth() );
+    EXPECT_EQ( block_11->Height(), expected_11.localHeight() );
+    EXPECT_EQ( block_11->Width(), expected_11.localWidth() );
 
     ExpectParMatricesNear( *block_00, expected_00 );
     ExpectParMatricesNear( *block_01, expected_01 );
@@ -1083,7 +1083,7 @@ TEST_F( MfemJacobianTest, mfem_penalty_jacobian_retrieval )
   if ( n_ranks == 1 ) {
     EXPECT_TRUE( DfDx );
     if ( DfDx ) {
-      EXPECT_GT( DfDx->nonzeros(), 0 );
+      EXPECT_GT( DfDx->globalNonzeros(), 0 );
     }
   }
 

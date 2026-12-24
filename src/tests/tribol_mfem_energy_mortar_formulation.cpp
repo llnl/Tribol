@@ -292,7 +292,7 @@ TEST_P( MfemEnergyMortarFormulationTest, zero_gap_keeps_compressive_derivative )
   ASSERT_TRUE( zero_gap_result.df_dx );
   EXPECT_NEAR( *zero_gap_result.energy, 0.0, 1.0e-12 );
   EXPECT_NEAR( zero_gap_result.residual->dot( *zero_gap_result.residual ), 0.0, 1.0e-12 );
-  mfem::Vector direction( zero_gap_result.df_dx->width() ), action( zero_gap_result.df_dx->height() );
+  mfem::Vector direction( zero_gap_result.df_dx->localWidth() ), action( zero_gap_result.df_dx->localHeight() );
   for ( int dof = 0; dof < direction.Size(); ++dof ) {
     direction[dof] = dof + 1.0;
   }
@@ -394,8 +394,8 @@ TEST_P( MfemEnergyMortarFormulationTest, returns_owned_outputs_for_each_calculat
   auto retained_residual_difference = *retained_residual_result.residual;
   retained_residual_difference -= retained_residual_copy;
   EXPECT_EQ( retained_residual_difference.localNormL2(), 0.0 );
-  mfem::Vector direction( retained_residual_result.df_dx->width() );
-  mfem::Vector action( retained_residual_result.df_dx->height() );
+  mfem::Vector direction( retained_residual_result.df_dx->localWidth() );
+  mfem::Vector action( retained_residual_result.df_dx->localHeight() );
   direction = 1.0;
   ( *retained_residual_result.df_dx * shared::localEntries( direction ) ).evalTo( action );
   EXPECT_TRUE( std::isfinite( action.Norml2() ) );
@@ -429,8 +429,8 @@ TEST_P( MfemEnergyMortarFormulationTest, result_views_reference_assembled_output
   if ( nodal ) {
     EXPECT_TRUE( gap->references( *cached.gap ) );
     EXPECT_TRUE( pressure->references( *cached.pressure ) );
-    EXPECT_EQ( pressure_jacobian->height(), pressure->size() );
-    EXPECT_EQ( pressure_jacobian->width(), coordinate_space_->GetTrueVSize() );
+    EXPECT_EQ( pressure_jacobian->localHeight(), pressure->size() );
+    EXPECT_EQ( pressure_jacobian->localWidth(), coordinate_space_->GetTrueVSize() );
   }
 
   const auto retained = residual.cloneTo( shared::MemorySpace::Host );
@@ -456,8 +456,8 @@ TEST_P( MfemEnergyMortarFormulationTest, accepts_series_penalty_stiffness )
   ASSERT_TRUE( coupling_scheme.init() );
   const auto series_penalty_result = coupling_scheme.getContactFormulation()->computeNodalResiduals(
       coupling_scheme.getMesh1().getView(), coupling_scheme.getMesh2().getView(), {} );
-  mfem::Vector direction( series_penalty_result.df_dx->width() );
-  mfem::Vector series_penalty_jacobian_action( series_penalty_result.df_dx->height() );
+  mfem::Vector direction( series_penalty_result.df_dx->localWidth() );
+  mfem::Vector series_penalty_jacobian_action( series_penalty_result.df_dx->localHeight() );
   for ( int dof = 0; dof < direction.Size(); ++dof ) {
     direction[dof] = 1.0 + 0.1 * dof;
   }
@@ -505,7 +505,7 @@ TEST_P( MfemEnergyMortarFormulationTest, accepts_series_penalty_stiffness )
     *average_penalty_result.residual -= stiffness_ratio * *series_penalty_result.residual;
     EXPECT_LT( average_penalty_result.residual->localNormL2(), 1.0e-11 );
     EXPECT_NEAR( *average_penalty_result.energy, stiffness_ratio * *series_penalty_result.energy, 1.0e-11 );
-    mfem::Vector average_penalty_jacobian_action( average_penalty_result.df_dx->height() );
+    mfem::Vector average_penalty_jacobian_action( average_penalty_result.df_dx->localHeight() );
     ( *average_penalty_result.df_dx * shared::localEntries( direction ) ).evalTo( average_penalty_jacobian_action );
     average_penalty_jacobian_action.Add( -stiffness_ratio, series_penalty_jacobian_action );
     EXPECT_LT( average_penalty_jacobian_action.Norml2(), 1.0e-11 );
@@ -951,7 +951,8 @@ TEST_P( MfemEnergyMortarFormulationTest, switches_locations_without_rebuilding_t
       previous_residuals[index] = std::make_unique<shared::ParVector>( *location_result.residual );
       previous_energies[index] = location_result.energy;
     }
-    mfem::Vector direction( location_result.df_dx->width() ), jacobian_action( location_result.df_dx->height() );
+    mfem::Vector direction( location_result.df_dx->localWidth() ),
+        jacobian_action( location_result.df_dx->localHeight() );
     direction = 1.0;
     ( *location_result.df_dx * shared::localEntries( direction ) ).evalTo( jacobian_action );
     EXPECT_TRUE( std::isfinite( jacobian_action.Norml2() ) );
