@@ -12,6 +12,7 @@
 #ifdef BUILD_REDECOMP
 
 #include <cmath>
+#include <stdexcept>
 #include <vector>
 
 #include "axom/slic/interface/slic_macros.hpp"
@@ -277,17 +278,13 @@ shared::ParSparseMat SubmeshParentTransferMat::Assemble( shared::MemorySpace mem
   const shared::HostCSRView csr{ { submesh_parent_I.data(), submesh_parent_I.size() },
                                  { submesh2parent_vdof_list_.HostRead(), submesh2parent_vdof_list_.Size() },
                                  { submesh_parent_data.HostRead(), submesh_parent_data.Size() } };
-  const auto comm = parent_fes_.GetComm();
-  int invalid = !shared::ParSparseMat::validCSR( comm, submesh_fes_.GlobalVSize(), parent_fes_.GlobalVSize(), csr,
-                                                 submesh_fes_.GetDofOffsets(), parent_fes_.GetDofOffsets() );
-  MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, comm );
-  if ( invalid ) {
-    SLIC_ERROR( "Invalid submesh injection CSR." );
+  auto matrix = shared::ParSparseMat::fromCSR( memory_space, parent_fes_.GetComm(), submesh_fes_.GlobalVSize(),
+                                               parent_fes_.GlobalVSize(), csr, submesh_fes_.GetDofOffsets(),
+                                               parent_fes_.GetDofOffsets() );
+  if ( !matrix ) {
     throw std::invalid_argument( "Invalid submesh injection CSR." );
   }
-  return shared::ParSparseMat::fromCSR( memory_space, comm, submesh_fes_.GlobalVSize(), parent_fes_.GlobalVSize(), csr,
-                                        submesh_fes_.GetDofOffsets(), parent_fes_.GetDofOffsets() )
-      .value();
+  return std::move( *matrix );
 }
 
 RedecompJacobianAssembler::RedecompJacobianAssembler( const redecomp::MatrixTransfer& transfer,

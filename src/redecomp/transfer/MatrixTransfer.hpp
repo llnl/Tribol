@@ -129,6 +129,16 @@ class MatrixTransfer {
 
  private:
   /**
+   * @brief Assemble the transferred entries on the parent finite element spaces.
+   * @param csr Local rows with global parent trial DOF columns.
+   * @param destination_memory_space Memory space for the returned matrix.
+   * @param parallel_assemble If true, assemble on true DOFs. Otherwise keep the parent local DOFs.
+   * @return Distributed parent matrix.
+   */
+  shared::ParSparseMat assembleParentMatrix( shared::HostCSRView csr, shared::MemorySpace destination_memory_space,
+                                             bool parallel_assemble ) const;
+
+  /**
    * @brief Precomputed send/receive metadata for redecomp->parent element-matrix transfer
    *
    * MatrixTransfer communicates element Jacobian contributions from the ranks that own the redecomp elements

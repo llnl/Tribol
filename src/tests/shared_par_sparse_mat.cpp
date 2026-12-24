@@ -299,6 +299,33 @@ TEST_P( ParSparseMatMemorySpaceTest, ForwardingConstructor )
   EXPECT_NEAR( y.min(), 7.0, 1e-12 );
 }
 
+TEST_F( ParSparseMatTest, FromCSRRejectsInvalidInputOnAnyRank )
+{
+  int rank, ranks;
+  MPI_Comm_rank( MPI_COMM_WORLD, &rank );
+  MPI_Comm_size( MPI_COMM_WORLD, &ranks );
+  auto starts = GetRowStarts( MPI_COMM_WORLD, ranks );
+  const int offsets[] = { 0, 1 };
+  HYPRE_BigInt column = rank;
+  const shared::RealT value = 1.0;
+  const shared::HostCSRView csr{ { offsets, 2 }, { &column, 1 }, { &value, 1 } };
+  auto construct = [&]( shared::MemorySpace space ) {
+    return shared::ParSparseMat::fromCSR( space, MPI_COMM_WORLD, ranks, ranks, csr, starts.GetData(),
+                                          starts.GetData() );
+  };
+
+  const bool abort_on_error = axom::slic::isAbortOnErrorsEnabled();
+  axom::slic::disableAbortOnError();
+  // Only rank zero supplies a bad column. Every rank must return before MFEM starts building the matrix.
+  if ( rank == 0 ) {
+    column = ranks;
+  }
+  EXPECT_FALSE( construct( HostMemorySpace() ) );
+  column = rank;
+  EXPECT_FALSE( construct( rank == 0 ? shared::MemorySpace::Dynamic : HostMemorySpace() ) );
+  axom::slic::setAbortOnError( abort_on_error );
+}
+
 // A finalized local block can be consumed, and its input owner can be destroyed before multiplication.
 TEST_P( ParSparseMatMemorySpaceTest, LocalBlockFactory )
 {

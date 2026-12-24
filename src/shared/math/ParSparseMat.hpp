@@ -18,7 +18,8 @@
  * ### Memory spaces and MFEM interoperability
  * Checked factories and tagged entry access return an empty optional on failure. Other algebra precondition
  * violations report a SLIC error and throw if SLIC returns, unless the operation explicitly documents a return.
- * Callers must agree on distributed input validity before invoking collective algebra.
+ * `fromCSR()` checks input validity across ranks. Other collective algebra operations require callers to agree on
+ * input validity before calling.
  * Operands in every algebra operation must share the same concrete `shared::MemorySpace` (`Host`, `Device`, or
  * `Unified`), compatible MPI communicators and matching partitions. For `A * x`, the input uses the column partition
  * and the result uses the row partition. Transposition exchanges these roles. Checks compare global sizes and each
@@ -479,28 +480,16 @@ class ParSparseMat {
   explicit ParSparseMat( HypreMatrixHandle mat );
 
   /**
-   * @brief Check local CSR input before collective construction.
-   * @param comm Matrix communicator.
-   * @param global_rows Global row count.
-   * @param global_cols Global column count.
-   * @param csr Input entries.
-   * @param row_starts Row partition.
-   * @param col_starts Column partition.
-   * @return True if this rank's input is valid.
-   */
-  static bool validCSR( MPI_Comm comm, HYPRE_BigInt global_rows, HYPRE_BigInt global_cols, HostCSRView csr,
-                        const HYPRE_BigInt* row_starts, const HYPRE_BigInt* col_starts );
-
-  /**
-   * @brief Copy host CSR entries into a matrix. All ranks must agree on valid inputs before calling.
+   * @brief Collectively construct a distributed matrix from each rank's host CSR entries.
    * @param space Destination memory space.
-   * @param comm Matrix communicator.
+   * @param comm Matrix communicator. All ranks in this communicator must participate.
    * @param global_rows Global row count.
    * @param global_cols Global column count.
    * @param csr Input entries.
    * @param row_starts Row partition.
    * @param col_starts Column partition.
-   * @return Independent matrix, or nullopt if local validation fails.
+   * @return Independent matrix. If any rank supplies invalid CSR data or an unsupported memory space, all ranks
+   * report a SLIC error and return std::nullopt if the error handler returns.
    */
   static std::optional<ParSparseMat> fromCSR( MemorySpace space, MPI_Comm comm, HYPRE_BigInt global_rows,
                                               HYPRE_BigInt global_cols, HostCSRView csr, const HYPRE_BigInt* row_starts,
@@ -664,6 +653,19 @@ class ParSparseMat {
   friend class MatVecProduct;
   friend ParSparseMat operator*( const ConstParSparseMatView&, const ConstParSparseMatView& );
   MemorySpace memory_space_;  ///< Location of the owned numerical data.
+
+  /**
+   * @brief Check this rank's CSR entries against its portion of the matrix partitions.
+   * @param comm Matrix communicator.
+   * @param global_rows Global row count.
+   * @param global_cols Global column count.
+   * @param csr Input entries.
+   * @param row_starts Row partition.
+   * @param col_starts Column partition.
+   * @return True if this rank's input is valid.
+   */
+  static bool validCSR( MPI_Comm comm, HYPRE_BigInt global_rows, HYPRE_BigInt global_cols, HostCSRView csr,
+                        const HYPRE_BigInt* row_starts, const HYPRE_BigInt* col_starts );
 
   /**
    * @brief Build from host CSR arrays, then move the owned matrix when needed.

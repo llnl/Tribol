@@ -654,8 +654,8 @@ ParSparseMat::ParSparseMat( MemorySpace memory_space, HypreMatrixHandle mat )
 bool ParSparseMat::validCSR( MPI_Comm comm, HYPRE_BigInt global_rows, HYPRE_BigInt global_cols, HostCSRView csr,
                              const HYPRE_BigInt* row_starts, const HYPRE_BigInt* col_starts )
 {
-  if ( comm == MPI_COMM_NULL || !row_starts || !col_starts || global_rows < 0 || global_cols < 0 ||
-       csr.offsets.empty() || csr.columns.size() != csr.values.size() ) {
+  if ( !row_starts || !col_starts || global_rows < 0 || global_cols < 0 || csr.offsets.empty() ||
+       csr.columns.size() != csr.values.size() ) {
     return false;
   }
   int rank = 0;
@@ -685,9 +685,16 @@ std::optional<ParSparseMat> ParSparseMat::fromCSR( MemorySpace space, MPI_Comm c
                                                    HYPRE_BigInt global_cols, HostCSRView csr,
                                                    const HYPRE_BigInt* row_starts, const HYPRE_BigInt* col_starts )
 {
-  if ( !detail::HypreMemory::supported( space ) ||
-       !validCSR( comm, global_rows, global_cols, csr, row_starts, col_starts ) ) {
-    SLIC_ERROR( "Invalid host CSR input." );
+  if ( comm == MPI_COMM_NULL ) {
+    SLIC_ERROR( "CSR matrix construction requires a valid MPI communicator." );
+    return std::nullopt;
+  }
+  // MFEM constructs the matrix collectively. If one rank rejects its input, its peers must also skip construction.
+  int all_inputs_valid = detail::HypreMemory::supported( space ) &&
+                         validCSR( comm, global_rows, global_cols, csr, row_starts, col_starts );
+  MPI_Allreduce( MPI_IN_PLACE, &all_inputs_valid, 1, MPI_INT, MPI_LAND, comm );
+  if ( !all_inputs_valid ) {
+    SLIC_ERROR( "At least one rank supplied invalid CSR data or an unsupported destination memory space." );
     return std::nullopt;
   }
   return ParSparseMat( space, comm, csr.offsets.size() - 1, global_rows, global_cols, csr.offsets.data(),
