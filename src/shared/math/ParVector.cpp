@@ -11,8 +11,11 @@
 #include <_hypre_parcsr_mv.h>
 
 #include "axom/slic.hpp"
-#include "axom/core/execution/for_all.hpp"
-#include "axom/core/execution/reductions.hpp"
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+#include <thrust/execution_policy.h>
+#include <thrust/iterator/counting_iterator.h>
+#include <thrust/transform_reduce.h>
+#endif
 
 namespace shared {
 
@@ -59,27 +62,64 @@ mfem::MemoryClass hypreEntryMemoryClass( MemorySpace space )
   return entryMemoryClass( space != MemorySpace::Host );
 }
 
-/// Reduce explicitly in the memory space of the entries.
-template <template <typename, typename> class Reduction, typename Body>
-RealT reduceEntries( bool use_device, int size, RealT initial, Body body )
+/**
+ * @brief Reduce the local vector entries to a host scalar.
+ * @tparam ValueAt Function that computes a scalar for one entry.
+ * @tparam Combine Binary reduction operation.
+ * @param use_device Whether the entries reside on the GPU.
+ * @param size Number of local entries.
+ * @param initial Reduction identity, also returned for an empty partition.
+ * @param value_at Computes the contribution at a local index.
+ * @param combine Combines two contributions.
+ */
+template <typename ValueAt, typename Combine>
+RealT reduceEntries( bool use_device, int size, RealT initial, ValueAt value_at, Combine combine )
 {
-  auto perform = [&]<typename Exec>() {
-    Reduction<Exec, RealT> result( initial );
-    axom::for_all<Exec>( size, [=] TRIBOL_HOST_DEVICE( IndexT i ) { body( result, i ); } );
-    return result.get();
-  };
 #if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
-  if ( use_device ) {
+  if ( use_device && size > 0 ) {
+    // MFEM kernels and HYPRE matrix products can write these entries on different streams. The legacy default
+    // stream waits for their earlier work, so the reduction reads the completed vector.
 #ifdef TRIBOL_USE_CUDA
-    return perform.template operator()<axom::CUDA_EXEC<256>>();
+    const auto policy = thrust::cuda::par.on( cudaStreamLegacy );
 #elif defined( TRIBOL_USE_HIP )
-    return perform.template operator()<axom::HIP_EXEC<256>>();
+    const auto policy = thrust::hip::par.on( nullptr );
 #endif
+    const auto first = thrust::make_counting_iterator( 0 );
+    return thrust::transform_reduce( policy, first, first + size, value_at, initial, combine );
   }
 #else
   TRIBOL_UNUSED_VAR( use_device );
 #endif
-  return perform.template operator()<axom::SEQ_EXEC>();
+  for ( int i = 0; i < size; ++i ) {
+    initial = combine( initial, value_at( i ) );
+  }
+  return initial;
+}
+
+/** @brief Sum the contributions in the vector's memory space.
+ * @tparam ValueAt Function that computes one contribution.
+ * @param use_device Whether the entries reside on the GPU.
+ * @param size Number of local entries.
+ * @param value_at Computes the contribution at a local index.
+ */
+template <typename ValueAt>
+RealT sumEntries( bool use_device, int size, ValueAt value_at )
+{
+  return reduceEntries( use_device, size, 0.0, value_at, [] TRIBOL_HOST_DEVICE( RealT a, RealT b ) { return a + b; } );
+}
+
+/** @brief Find the largest local contribution.
+ * @tparam ValueAt Function that computes one contribution.
+ * @param use_device Whether the entries reside on the GPU.
+ * @param size Number of local entries.
+ * @param initial Lower bound, also returned for an empty partition.
+ * @param value_at Computes the contribution at a local index.
+ */
+template <typename ValueAt>
+RealT maxEntry( bool use_device, int size, RealT initial, ValueAt value_at )
+{
+  return reduceEntries( use_device, size, initial, value_at,
+                        [] TRIBOL_HOST_DEVICE( RealT a, RealT b ) { return std::fmax( a, b ); } );
 }
 
 }  // namespace
@@ -238,18 +278,18 @@ RealT ConstParVectorView::localMax() const
 {
   validateMemorySpace();
   auto values = read();
-  return reduceEntries<axom::ReduceMax>(
-      detail::HypreMemory::usesDevice( memory_space_ ), size(), -std::numeric_limits<RealT>::infinity(),
-      [=] TRIBOL_HOST_DEVICE( const auto& result, IndexT i ) { result.max( values[i] ); } );
+  return maxEntry( detail::HypreMemory::usesDevice( memory_space_ ), size(), -std::numeric_limits<RealT>::infinity(),
+                   [=] TRIBOL_HOST_DEVICE( int i ) { return values[i]; } );
 }
 
 RealT ConstParVectorView::localMin() const
 {
   validateMemorySpace();
   auto values = read();
-  return reduceEntries<axom::ReduceMin>(
+  return reduceEntries(
       detail::HypreMemory::usesDevice( memory_space_ ), size(), std::numeric_limits<RealT>::infinity(),
-      [=] TRIBOL_HOST_DEVICE( const auto& result, IndexT i ) { result.min( values[i] ); } );
+      [=] TRIBOL_HOST_DEVICE( int i ) { return values[i]; },
+      [] TRIBOL_HOST_DEVICE( RealT a, RealT b ) { return std::fmin( a, b ); } );
 }
 
 RealT ConstParVectorView::max() const
@@ -483,9 +523,8 @@ RealT ConstParVectorView::dot( const ConstParVectorView& other ) const
   validateMatchingMemorySpace( other );
   auto x = read();
   auto y = other.read();
-  RealT result =
-      reduceEntries<axom::ReduceSum>( detail::HypreMemory::usesDevice( memory_space_ ), size(), 0.0,
-                                      [=] TRIBOL_HOST_DEVICE( const auto& sum, IndexT i ) { sum += x[i] * y[i]; } );
+  RealT result = sumEntries( detail::HypreMemory::usesDevice( memory_space_ ), size(),
+                             [=] TRIBOL_HOST_DEVICE( int i ) { return x[i] * y[i]; } );
   MPI_Allreduce( MPI_IN_PLACE, &result, 1, HYPRE_MPI_REAL, MPI_SUM, comm() );
   return result;
 }
@@ -497,17 +536,14 @@ RealT ConstParVectorView::localNormL2() const
   validateMemorySpace();
   const auto x = read();
   const bool use_device = detail::HypreMemory::usesDevice( memory_space_ );
-  const RealT scale = reduceEntries<axom::ReduceMax>(
-      use_device, size(), 0.0,
-      [=] TRIBOL_HOST_DEVICE( const auto& result, IndexT i ) { result.max( std::abs( x[i] ) ); } );
+  const RealT scale = maxEntry( use_device, size(), 0.0, [=] TRIBOL_HOST_DEVICE( int i ) { return std::abs( x[i] ); } );
   if ( scale == 0.0 || !std::isfinite( scale ) ) {
     return scale;
   }
-  const RealT squared =
-      reduceEntries<axom::ReduceSum>( use_device, size(), 0.0, [=] TRIBOL_HOST_DEVICE( const auto& result, IndexT i ) {
-        const RealT normalized = x[i] / scale;
-        result += normalized * normalized;
-      } );
+  const RealT squared = sumEntries( use_device, size(), [=] TRIBOL_HOST_DEVICE( int i ) {
+    const RealT normalized = x[i] / scale;
+    return normalized * normalized;
+  } );
   return scale * std::sqrt( squared );
 }
 
@@ -515,9 +551,8 @@ RealT ConstParVectorView::sum() const
 {
   validateMemorySpace();
   const auto x = read();
-  RealT local =
-      reduceEntries<axom::ReduceSum>( detail::HypreMemory::usesDevice( memory_space_ ), size(), 0.0,
-                                      [=] TRIBOL_HOST_DEVICE( const auto& result, IndexT i ) { result += x[i]; } );
+  RealT local = sumEntries( detail::HypreMemory::usesDevice( memory_space_ ), size(),
+                            [=] TRIBOL_HOST_DEVICE( int i ) { return x[i]; } );
   RealT global = 0.0;
   MPI_Allreduce( &local, &global, 1, HYPRE_MPI_REAL, MPI_SUM, comm() );
   return global;
