@@ -51,12 +51,8 @@ shared::ParVector MfemVectorAssembler::assemble( ExecutionMode execution_mode, c
   if ( path && path->final_fes == final_fes && path->memory_space == memory_space && !path->ops.empty() ) {
     return transpose( path->ops.front() ) * shared::localEntries( local );
   }
-  const shared::ConstParSparseMatView prolongation( *final_fes->Dof_TrueDof_Matrix() );
-  if ( prolongation.memorySpace() == memory_space ) {
-    return transpose( prolongation ) * shared::localEntries( local );
-  }
-  const auto copy = prolongation.cloneTo( memory_space );
-  return transpose( copy ) * shared::localEntries( local );
+  const auto prolongation = shared::inMemorySpace( *final_fes->Dof_TrueDof_Matrix(), memory_space );
+  return transpose( prolongation.view() ) * shared::localEntries( local );
 }
 
 namespace detail {

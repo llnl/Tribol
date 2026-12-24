@@ -152,10 +152,11 @@ int main( int argc, char** argv )
   }
 
   SLIC_INFO_ROOT( "Transferring mass matrix from RedecompMesh to ParMesh..." );
-  // transfer redecomp mass matrix to parallel mesh
+  // transfer redecomp mass matrix to parent local DOFs, then assemble on true DOFs
   redecomp::MatrixTransfer matrix_xfer{ par_fe_space, par_fe_space, redecomp_fe_space, redecomp_fe_space };
-  auto Mmat_xfer = matrix_xfer.TransferToParallel( elem_idx, elem_idx, elem_mats, shared::MemorySpace::Host )
-                       .intoMfem( shared::MemorySpace::Host );
+  auto Mmat_ldof = matrix_xfer.TransferToParallel( elem_idx, elem_idx, elem_mats );
+  const auto P = shared::inMemorySpace( *par_fe_space.Dof_TrueDof_Matrix(), shared::MemorySpace::Host );
+  auto Mmat_xfer = ( transpose( P.view() ) * Mmat_ldof * P.view() ).intoMfem( shared::MemorySpace::Host );
 
   SLIC_INFO_ROOT( "Computing max norm of difference..." );
   // compare Mmat_par and Mmat_xfer

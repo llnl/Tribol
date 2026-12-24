@@ -7,59 +7,16 @@
 
 #include "axom/slic.hpp"
 
-#include "mfem/general/forall.hpp"
-
 #include "redecomp/RedecompMesh.hpp"
 #include "redecomp/common/TypeDefs.hpp"
 #include "shared/math/ParSparseMat.hpp"
 #include "shared/infrastructure/Profiling.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <vector>
 
 namespace redecomp {
-
-namespace {
-
-shared::MemorySpace SelectRAPMemorySpace( shared::MemorySpace test_memory_space, shared::MemorySpace trial_memory_space,
-                                          shared::MemorySpace destination_memory_space )
-{
-  return test_memory_space == trial_memory_space ? test_memory_space : destination_memory_space;
-}
-
-shared::ParSparseMat AssembleTrueMatrix( shared::ParSparseMat matrix, mfem::HypreParMatrix* test_prolongation,
-                                         mfem::HypreParMatrix* trial_prolongation,
-                                         shared::MemorySpace destination_memory_space )
-{
-  shared::ParSparseMatView test_view( *test_prolongation );
-  shared::ParSparseMatView trial_view( *trial_prolongation );
-  const auto rap_memory_space = matrix.memorySpace();
-  const bool test_in_rap_memory = test_view.memorySpace() == rap_memory_space;
-  const bool trial_in_rap_memory = trial_view.memorySpace() == rap_memory_space;
-  auto result = [&]() {
-    // RAP executes and creates its result in the middle matrix's memory space.
-    if ( test_in_rap_memory && trial_in_rap_memory ) {
-      return transpose( test_view ) * matrix * trial_view;
-    }
-    if ( !test_in_rap_memory && !trial_in_rap_memory ) {
-      auto test_copy = test_view.cloneTo( rap_memory_space );
-      auto trial_copy = trial_view.cloneTo( rap_memory_space );
-      return transpose( test_copy ) * matrix * trial_copy;
-    }
-    if ( !test_in_rap_memory ) {
-      auto test_copy = test_view.cloneTo( rap_memory_space );
-      return transpose( test_copy ) * matrix * trial_view;
-    }
-    auto trial_copy = trial_view.cloneTo( rap_memory_space );
-    return transpose( test_view ) * matrix * trial_copy;
-  }();
-  if ( result.memorySpace() == destination_memory_space ) {
-    return result;
-  }
-  return result.cloneTo( destination_memory_space );
-}
-
-}  // namespace
 
 void MatrixTransfer::validateTransferInputs( const axom::Array<int>& test_elem_idx,
                                              const axom::Array<int>& trial_elem_idx, int data_size,
@@ -176,99 +133,65 @@ MatrixTransfer::MatrixTransfer( const mfem::ParFiniteElementSpace& parent_test_f
 
 shared::ParSparseMat MatrixTransfer::TransferToParallel( const axom::Array<int>& test_elem_idx,
                                                          const axom::Array<int>& trial_elem_idx,
-                                                         const axom::Array<mfem::DenseMatrix>& src_elem_mat,
-                                                         shared::MemorySpace destination_memory_space,
-                                                         bool parallel_assemble ) const
+                                                         const axom::Array<mfem::DenseMatrix>& src_elem_mat ) const
 {
-  auto J_sparse = TransferToParallelSparse( test_elem_idx, trial_elem_idx, src_elem_mat );
-  J_sparse.Finalize();
-  return ConvertToParSparseMat( std::move( J_sparse ), destination_memory_space, parallel_assemble );
-}
-
-mfem::SparseMatrix MatrixTransfer::TransferToParallelSparse( const axom::Array<int>& test_elem_idx,
-                                                             const axom::Array<int>& trial_elem_idx,
-                                                             const axom::Array<mfem::DenseMatrix>& src_elem_mat ) const
-{
-  TRIBOL_MARK_SCOPE( "TransferToParallelSparse_Method1" );
-  // TODO (EBC): we need a SparseMatrix-like data structure that allows HYPRE_BigInt on the columns
-  auto parentJ = mfem::SparseMatrix( parent_test_fes_.GetVSize(), parent_trial_fes_.GlobalVSize() );
-
+  TRIBOL_MARK_FUNCTION;
   validateDenseMatrices( test_elem_idx, trial_elem_idx, src_elem_mat );
 
-  auto test_redecomp = dynamic_cast<const RedecompMesh*>( redecomp_test_fes_.GetMesh() );
-  auto trial_redecomp = dynamic_cast<const RedecompMesh*>( redecomp_trial_fes_.GetMesh() );
-  auto comm_data = buildCommunicationData( *test_redecomp, *trial_redecomp, test_elem_idx, trial_elem_idx );
-
-  TRIBOL_MARK_BEGIN( "SendRecvEach" );
-  // aggregate dense matrix values, send and assemble
-  getMPIUtility().SendRecvEach(
-      type<axom::Array<RealT>>(),
-      [&comm_data, &src_elem_mat]( axom::IndexType dst ) {
-        auto send_vals = axom::Array<RealT>( 0, comm_data.send_num_mat_entries[dst] );
-
-        for ( auto src_array_idx : comm_data.send_array_ids[dst] ) {
-          send_vals.append(
-              axom::ArrayView<RealT>( src_elem_mat[src_array_idx].Data(),
-                                      src_elem_mat[src_array_idx].Width() * src_elem_mat[src_array_idx].Height() ) );
-        }
-
-        return send_vals;
-      },
-      [this, test_redecomp, &parentJ, &comm_data]( axom::Array<RealT>&& send_vals, axom::IndexType src ) {
-        if ( comm_data.recv_trial_elem_dofs[src].IsEmpty() ) {
-          return;
-        }
-        auto trial_dof_ct = 0;
-        auto dof_ct = 0;
-        // element loop
-        for ( int e{ 0 }; e < comm_data.recv_test_elem_offsets[src].Size(); ++e ) {
-          auto test_elem_id =
-              test_redecomp->getParentToRedecompElems().first[src][comm_data.recv_test_elem_offsets[src][e]];
-          auto test_elem_dofs = mfem::Array<int>();
-          parent_test_fes_.GetElementVDofs( test_elem_id, test_elem_dofs );
-          auto trial_elem_dofs = mfem::Array<HYPRE_BigInt>( &comm_data.recv_trial_elem_dofs[src][trial_dof_ct],
-                                                            comm_data.recv_mat_sizes[src]( e, 1 ) );
-          // trial loop
-          for ( int j{ 0 }; j < trial_elem_dofs.Size(); ++j ) {
-            // test loop
-            for ( int i{ 0 }; i < test_elem_dofs.Size(); ++i ) {
-              parentJ.Add( test_elem_dofs[i], trial_elem_dofs[j],
-                           // send_vals comes from mfem::SparseMatrix (column major)
-                           send_vals[dof_ct + i + j * test_elem_dofs.Size()] );
-            }
-          }
-          trial_dof_ct += comm_data.recv_mat_sizes[src]( e, 1 );
-          dof_ct += comm_data.recv_mat_sizes[src]( e, 0 ) * comm_data.recv_mat_sizes[src]( e, 1 );
-        }
-      } );
-  TRIBOL_MARK_END( "SendRecvEach" );
-
-  return parentJ;
+  return transferToHostMatrix( test_elem_idx, trial_elem_idx,
+                               [&src_elem_mat]( const CommunicationData& comm_data, axom::IndexType dst ) {
+                                 auto send_vals = axom::Array<RealT>( 0, comm_data.send_num_mat_entries[dst] );
+                                 for ( auto src_array_idx : comm_data.send_array_ids[dst] ) {
+                                   send_vals.append( axom::ArrayView<const RealT>(
+                                       src_elem_mat[src_array_idx].GetData(),
+                                       src_elem_mat[src_array_idx].Width() * src_elem_mat[src_array_idx].Height() ) );
+                                 }
+                                 return send_vals;
+                               } );
 }
 
 shared::ParSparseMat MatrixTransfer::TransferToParallel( const axom::Array<int>& test_elem_idx,
                                                          const axom::Array<int>& trial_elem_idx,
                                                          const axom::Array<RealT>& src_elem_mat_data,
-                                                         const axom::Array<int>& src_elem_mat_offsets,
-                                                         shared::MemorySpace destination_memory_space,
-                                                         bool parallel_assemble ) const
+                                                         const axom::Array<int>& src_elem_mat_offsets ) const
 {
   TRIBOL_MARK_FUNCTION;
   validateFlatMatrices( test_elem_idx, trial_elem_idx, src_elem_mat_data, src_elem_mat_offsets );
 
+  return transferToHostMatrix(
+      test_elem_idx, trial_elem_idx,
+      [&src_elem_mat_data, &src_elem_mat_offsets, &test_elem_idx, &trial_elem_idx, this](
+          const CommunicationData& comm_data, axom::IndexType dst ) {
+        auto send_vals = axom::Array<RealT>( 0, comm_data.send_num_mat_entries[dst] );
+        for ( auto src_array_idx : comm_data.send_array_ids[dst] ) {
+          auto test_e = test_elem_idx[src_array_idx];
+          auto trial_e = trial_elem_idx[src_array_idx];
+          auto n_test_elem_vdofs = redecomp_test_fes_.GetFE( test_e )->GetDof() * redecomp_test_fes_.GetVDim();
+          auto n_trial_elem_vdofs = redecomp_trial_fes_.GetFE( trial_e )->GetDof() * redecomp_trial_fes_.GetVDim();
+          auto size = n_test_elem_vdofs * n_trial_elem_vdofs;
+
+          send_vals.append(
+              axom::ArrayView<const RealT>( &src_elem_mat_data[src_elem_mat_offsets[src_array_idx]], size ) );
+        }
+        return send_vals;
+      } );
+}
+
+shared::ParSparseMat MatrixTransfer::transferToHostMatrix(
+    const axom::Array<int>& test_elem_idx, const axom::Array<int>& trial_elem_idx,
+    const std::function<axom::Array<RealT>( const CommunicationData&, axom::IndexType )>& pack_send_values ) const
+{
   auto test_redecomp = dynamic_cast<const RedecompMesh*>( redecomp_test_fes_.GetMesh() );
   auto trial_redecomp = dynamic_cast<const RedecompMesh*>( redecomp_trial_fes_.GetMesh() );
   auto comm_data = buildCommunicationData( *test_redecomp, *trial_redecomp, test_elem_idx, trial_elem_idx );
 
   TRIBOL_MARK_BEGIN( "SetupTriplets" );
-  // Intermediate storage for triplets
   struct Triplet {
     int row;
     HYPRE_BigInt col;
     RealT val;
   };
   std::vector<Triplet> triplets;
-  // Estimate capacity to reduce reallocations
   int total_recv_entries = 0;
   for ( int src = 0; src < getMPIUtility().NRanks(); ++src ) {
     for ( int e = 0; e < comm_data.recv_mat_sizes[src].shape()[0]; ++e ) {
@@ -279,34 +202,15 @@ shared::ParSparseMat MatrixTransfer::TransferToParallel( const axom::Array<int>&
   TRIBOL_MARK_END( "SetupTriplets" );
 
   TRIBOL_MARK_BEGIN( "SendRecvEach" );
-  // aggregate dense matrix values, send and assemble
   getMPIUtility().SendRecvEach(
       type<axom::Array<RealT>>(),
-      [&comm_data, &src_elem_mat_data, &src_elem_mat_offsets, &test_elem_idx, &trial_elem_idx,
-       this]( axom::IndexType dst ) {
-        auto send_vals = axom::Array<RealT>( 0, comm_data.send_num_mat_entries[dst] );
-
-        for ( auto src_array_idx : comm_data.send_array_ids[dst] ) {
-          // Calculate size from FE spaces
-          auto test_e = test_elem_idx[src_array_idx];
-          auto trial_e = trial_elem_idx[src_array_idx];
-          auto n_test_elem_vdofs = redecomp_test_fes_.GetFE( test_e )->GetDof() * redecomp_test_fes_.GetVDim();
-          auto n_trial_elem_vdofs = redecomp_trial_fes_.GetFE( trial_e )->GetDof() * redecomp_trial_fes_.GetVDim();
-          auto size = n_test_elem_vdofs * n_trial_elem_vdofs;
-
-          send_vals.append(
-              axom::ArrayView<const RealT>( &src_elem_mat_data[src_elem_mat_offsets[src_array_idx]], size ) );
-        }
-
-        return send_vals;
-      },
+      [&comm_data, &pack_send_values]( axom::IndexType dst ) { return pack_send_values( comm_data, dst ); },
       [this, test_redecomp, &triplets, &comm_data]( axom::Array<RealT>&& send_vals, axom::IndexType src ) {
         if ( comm_data.recv_trial_elem_dofs[src].IsEmpty() ) {
           return;
         }
         auto trial_dof_ct = 0;
         auto dof_ct = 0;
-        // element loop
         for ( int e{ 0 }; e < comm_data.recv_test_elem_offsets[src].Size(); ++e ) {
           auto test_elem_id =
               test_redecomp->getParentToRedecompElems().first[src][comm_data.recv_test_elem_offsets[src][e]];
@@ -314,12 +218,10 @@ shared::ParSparseMat MatrixTransfer::TransferToParallel( const axom::Array<int>&
           parent_test_fes_.GetElementVDofs( test_elem_id, test_elem_dofs );
           auto trial_elem_dofs = mfem::Array<HYPRE_BigInt>( &comm_data.recv_trial_elem_dofs[src][trial_dof_ct],
                                                             comm_data.recv_mat_sizes[src]( e, 1 ) );
-          // trial loop
           for ( int j{ 0 }; j < trial_elem_dofs.Size(); ++j ) {
-            // test loop
             for ( int i{ 0 }; i < test_elem_dofs.Size(); ++i ) {
               triplets.push_back( { test_elem_dofs[i], trial_elem_dofs[j],
-                                    // send_vals comes from mfem::SparseMatrix (column major)
+                                    // Element matrix values are stored column major.
                                     send_vals[dof_ct + i + j * test_elem_dofs.Size()] } );
             }
           }
@@ -330,15 +232,15 @@ shared::ParSparseMat MatrixTransfer::TransferToParallel( const axom::Array<int>&
   TRIBOL_MARK_END( "SendRecvEach" );
 
   TRIBOL_MARK_BEGIN( "SortTriplets" );
-  // Sort triplets by row then column
   std::sort( triplets.begin(), triplets.end(), []( const Triplet& a, const Triplet& b ) {
-    if ( a.row != b.row ) return a.row < b.row;
+    if ( a.row != b.row ) {
+      return a.row < b.row;
+    }
     return a.col < b.col;
   } );
   TRIBOL_MARK_END( "SortTriplets" );
 
   TRIBOL_MARK_BEGIN( "CSRConstruction" );
-  // Count non-zeros and merge duplicates
   int num_unique_nonzeros = 0;
   if ( !triplets.empty() ) {
     num_unique_nonzeros = 1;
@@ -353,11 +255,6 @@ shared::ParSparseMat MatrixTransfer::TransferToParallel( const axom::Array<int>&
   std::vector<int> I_ptr( num_rows + 1, 0 );
   std::vector<HYPRE_BigInt> J_ptr( num_unique_nonzeros );
   std::vector<RealT> data_ptr( num_unique_nonzeros );
-
-  // Initialize I_ptr with zeros
-  for ( int i = 0; i <= num_rows; ++i ) {
-    I_ptr[i] = 0;
-  }
 
   if ( !triplets.empty() ) {
     int unique_idx = 0;
@@ -377,7 +274,6 @@ shared::ParSparseMat MatrixTransfer::TransferToParallel( const axom::Array<int>&
     }
   }
 
-  // Transform I_ptr from counts to offsets (prefix sum)
   for ( int i = 0; i < num_rows; ++i ) {
     I_ptr[i + 1] += I_ptr[i];
   }
@@ -385,62 +281,13 @@ shared::ParSparseMat MatrixTransfer::TransferToParallel( const axom::Array<int>&
 
   const shared::HostCSRView csr{
       { I_ptr.data(), I_ptr.size() }, { J_ptr.data(), J_ptr.size() }, { data_ptr.data(), data_ptr.size() } };
-  return assembleParentMatrix( csr, destination_memory_space, parallel_assemble );
-}
-
-shared::ParSparseMat MatrixTransfer::ConvertToParSparseMat( mfem::SparseMatrix&& sparse,
-                                                            shared::MemorySpace destination_memory_space,
-                                                            bool parallel_assemble ) const
-{
-  SLIC_ERROR_IF(
-      sparse.Height() != parent_test_fes_.GetVSize(),
-      axom::fmt::format( "redecomp::MatrixTransfer::ConvertToParSparseMat: sparse.Height() mismatch. Got {}, expected "
-                         "{} (= parent_test_fes_.GetVSize()).",
-                         sparse.Height(), parent_test_fes_.GetVSize() ) );
-  SLIC_ERROR_IF(
-      sparse.Width() != parent_trial_fes_.GlobalVSize(),
-      axom::fmt::format( "redecomp::MatrixTransfer::ConvertToParSparseMat: sparse.Width() mismatch. Got {}, expected "
-                         "{} (= parent_trial_fes_.GlobalVSize()).",
-                         sparse.Width(), parent_trial_fes_.GlobalVSize() ) );
-
-  // TODO (EBC): mfem::SparseMatrix uses int for global column values; this needs to be HYPRE_BigInt to be compatible
-  // with mfem::HypreParMatrix. The following copy is a hack to get this working for now, but true support for
-  // HYPRE_BigInt needs a data structure for sparse that allows HYPRE_BigInt on the columns (J)
-  auto* J_int = sparse.HostReadJ();
-  auto num_J_vals = sparse.NumNonZeroElems();
-  mfem::Array<HYPRE_BigInt> J_bigint( num_J_vals );
-  auto* J_bigint_write = J_bigint.HostWrite();
-  mfem::forall_switch( false, num_J_vals, [=] MFEM_HOST_DEVICE( int i ) { J_bigint_write[i] = J_int[i]; } );
-  const shared::HostCSRView csr{ { sparse.HostReadI(), sparse.Height() + 1 },
-                                 { J_bigint.HostRead(), num_J_vals },
-                                 { sparse.HostReadData(), num_J_vals } };
-  return assembleParentMatrix( csr, destination_memory_space, parallel_assemble );
-}
-
-shared::ParSparseMat MatrixTransfer::assembleParentMatrix( shared::HostCSRView csr,
-                                                           shared::MemorySpace destination_memory_space,
-                                                           bool parallel_assemble ) const
-{
-  auto build_matrix = [&]( shared::MemorySpace space ) {
-    auto matrix = shared::ParSparseMat::fromCSR( space, getMPIUtility().MPIComm(), parent_test_fes_.GlobalVSize(),
-                                                 parent_trial_fes_.GlobalVSize(), csr, parent_test_fes_.GetDofOffsets(),
-                                                 parent_trial_fes_.GetDofOffsets() );
-    if ( !matrix ) {
-      throw std::invalid_argument( "Invalid distributed CSR input." );
-    }
-    return std::move( *matrix );
-  };
-  if ( !parallel_assemble ) {
-    return build_matrix( destination_memory_space );
+  auto matrix = shared::ParSparseMat::fromCSR( shared::MemorySpace::Host, getMPIUtility().MPIComm(),
+                                               parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), csr,
+                                               parent_test_fes_.GetDofOffsets(), parent_trial_fes_.GetDofOffsets() );
+  if ( !matrix ) {
+    throw std::invalid_argument( "Invalid distributed CSR input." );
   }
-
-  auto* test_prolongation = parent_test_fes_.Dof_TrueDof_Matrix();
-  auto* trial_prolongation = parent_trial_fes_.Dof_TrueDof_Matrix();
-  const auto rap_memory_space =
-      SelectRAPMemorySpace( shared::ParSparseMatView::memorySpaceOf( *test_prolongation ),
-                            shared::ParSparseMatView::memorySpaceOf( *trial_prolongation ), destination_memory_space );
-  return AssembleTrueMatrix( build_matrix( rap_memory_space ), test_prolongation, trial_prolongation,
-                             destination_memory_space );
+  return std::move( *matrix );
 }
 
 axom::Array<int> MatrixTransfer::buildRedecomp2ParentElemRank( const RedecompMesh& redecomp, bool mark_ghost )
@@ -490,11 +337,6 @@ MPIArray<int> MatrixTransfer::buildSendArrayIDs( const axom::Array<int>& test_el
       send_array_ids[r].push_back( i );
     }
   }
-  for ( auto send_array_ids_rank : send_array_ids ) {
-    auto tmp_send_array_ids_rank = send_array_ids_rank;
-    send_array_ids_rank = std::move( tmp_send_array_ids_rank );
-  }
-
   return send_array_ids;
 }
 

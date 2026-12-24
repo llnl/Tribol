@@ -6,6 +6,8 @@
 #ifndef SRC_REDECOMP_TRANSFER_MATRIXTRANSFER_HPP_
 #define SRC_REDECOMP_TRANSFER_MATRIXTRANSFER_HPP_
 
+#include <functional>
+
 #include "mfem.hpp"
 
 #include "axom/core.hpp"
@@ -22,18 +24,11 @@ class RedecompMesh;
 /**
  * @brief Transfers element matrices from RedecompMesh to mfem::ParMesh
  *
- * This class enables transferring element mfem::DenseMatrix's on a RedecompMesh
- * to a mfem::HypreParMatrix on a parent mfem::ParMesh. The primary method which
- * this is accomplished is TransferToParallel(), which takes element-level
- * DenseMatrix contributions on mfem::FiniteElementSpaces on a RedecompMesh,
- * then returns a mfem::HypreParMatrix on the ldofs or tdofs of
- * mfem::ParFiniteElementSpaces on the parent mfem::ParMesh. Alternatively, a
- * two-stage transfer process is available. First, TransferToParallel() creates
- * an un-finalized mfem::SparseMatrix with ldofs on the rows and global ldofs on
- * the columns. This mfem::SparseMatrix is designed to be passed to a
- * mfem::HypreParMatrix constructor (done through the ConvertToParSparseMat()
- * method).  The two-stage process allows easier manipulation of matrix
- * contributions before the matrix is finalized.  Both square and rectangular
+ * This class transfers element-level dense matrices on a RedecompMesh to a host
+ * shared::ParSparseMat on the local DOFs (ldofs) of parent
+ * mfem::ParFiniteElementSpaces. Callers that need true-DOF assembly or a
+ * different memory space apply the parent spaces' Dof_TrueDof_Matrix()
+ * operators or cloneTo() on the returned matrix. Both square and rectangular
  * matrices are supported, necessitating test and trial finite element spaces in
  * the constructor.
  */
@@ -53,91 +48,32 @@ class MatrixTransfer {
                   const mfem::FiniteElementSpace& redecomp_trial_fes );
 
   /**
-   * @brief Transfers element RedecompMesh matrices to parent mfem::ParMesh
+   * @brief Transfers element RedecompMesh matrices to parent mfem::ParMesh local DOFs
    *
    * @param test_elem_idx List of element IDs on the redecomp test space
    * @param trial_elem_idx List of element IDs on the redecomp trial space
    * @param src_elem_mat List of element-level dense matrices from the redecomp mesh
-   * @param destination_memory_space Memory space required for the returned matrix
-   * @param parallel_assemble Performs parallel assembly (transforms to tdofs)
-   * on the HypreParMatrix if true, returns ldofs otherwise
-   * @return Owned pointer to mfem::HypreParMatrix on the parent mesh
-   *
-   * @note Parallel assembly (e.g. mfem::RAP()) must be done on the
-   * HypreParMatrix returned to transform it to the t-dofs if parallel_assemble
-   * is false.
+   * @return Host parallel sparse matrix on the parent test/trial local DOFs
    */
   shared::ParSparseMat TransferToParallel( const axom::Array<int>& test_elem_idx,
                                            const axom::Array<int>& trial_elem_idx,
-                                           const axom::Array<mfem::DenseMatrix>& src_elem_mat,
-                                           shared::MemorySpace destination_memory_space,
-                                           bool parallel_assemble = true ) const;
+                                           const axom::Array<mfem::DenseMatrix>& src_elem_mat ) const;
 
   /**
-   * @brief Transfers element RedecompMesh matrices to parent mfem::ParMesh
-   *
-   * @param test_elem_idx List of element IDs on the redecomp test space
-   * @param trial_elem_idx List of element IDs on the redecomp trial space
-   * @param src_elem_mat List of element-level dense matrices from the redecomp mesh
-   * @return mfem::SparseMatrix on the parent mesh (ldofs on the rows, global
-   * ldofs on the columns) in linked-list format
-   *
-   * @note Linked-list format is returned here to enable additional matrix
-   * contributions to be added before Finalize() is called on the SparseMatrix
-   */
-  mfem::SparseMatrix TransferToParallelSparse( const axom::Array<int>& test_elem_idx,
-                                               const axom::Array<int>& trial_elem_idx,
-                                               const axom::Array<mfem::DenseMatrix>& src_elem_mat ) const;
-
-  /**
-   * @brief Transfers element RedecompMesh matrices to parent mfem::ParMesh
+   * @brief Transfers flattened element RedecompMesh matrices to parent mfem::ParMesh local DOFs
    *
    * @param test_elem_idx List of element IDs on the redecomp test space
    * @param trial_elem_idx List of element IDs on the redecomp trial space
    * @param src_elem_mat_data Flattened array of element-level dense matrix data from the redecomp mesh
    * @param src_elem_mat_offsets Offsets into src_elem_mat_data for each element
-   * @param destination_memory_space Memory space required for the returned matrix
-   * @param parallel_assemble Performs parallel assembly (transforms to tdofs)
-   * on the HypreParMatrix if true, returns ldofs otherwise
-   * @return mfem::HypreParMatrix on the parent mesh (ldofs on the rows, global
-   * ldofs on the columns) in rectangular format
-   *
-   * @note This method constructs the parallel matrix directly, bypassing mfem::SparseMatrix.
+   * @return Host parallel sparse matrix on the parent test/trial local DOFs
    */
   shared::ParSparseMat TransferToParallel( const axom::Array<int>& test_elem_idx,
                                            const axom::Array<int>& trial_elem_idx,
                                            const axom::Array<RealT>& src_elem_mat_data,
-                                           const axom::Array<int>& src_elem_mat_offsets,
-                                           shared::MemorySpace destination_memory_space,
-                                           bool parallel_assemble = true ) const;
-
-  /**
-   * @brief Converts SparseMatrix from TransferToParallelSparse to HypreParMatrix
-   *
-   * @param sparse Finalized mfem::SparseMatrix returned from TransferToParallel
-   * @param destination_memory_space Memory space required for the returned matrix
-   * @param parallel_assemble Performs parallel assembly (transforms to tdofs)
-   * on the HypreParMatrix if true, returns ldofs otherwise
-   * @return Owned pointer to mfem::HypreParMatrix on the parent mesh
-   *
-   * @note Parallel assembly (e.g. mfem::RAP()) must be done on the
-   * HypreParMatrix returned to transform it to the t-dofs if parallel_assemble
-   * is false.
-   */
-  shared::ParSparseMat ConvertToParSparseMat( mfem::SparseMatrix&& sparse, shared::MemorySpace destination_memory_space,
-                                              bool parallel_assemble = true ) const;
+                                           const axom::Array<int>& src_elem_mat_offsets ) const;
 
  private:
-  /**
-   * @brief Assemble the transferred entries on the parent finite element spaces.
-   * @param csr Local rows with global parent trial DOF columns.
-   * @param destination_memory_space Memory space for the returned matrix.
-   * @param parallel_assemble If true, assemble on true DOFs. Otherwise keep the parent local DOFs.
-   * @return Distributed parent matrix.
-   */
-  shared::ParSparseMat assembleParentMatrix( shared::HostCSRView csr, shared::MemorySpace destination_memory_space,
-                                             bool parallel_assemble ) const;
-
   /**
    * @brief Precomputed send/receive metadata for redecomp->parent element-matrix transfer
    *
@@ -155,6 +91,17 @@ class MatrixTransfer {
     MPIArray<int> recv_test_elem_offsets;               ///< Received test-element offsets on each rank
     MPIArray<HYPRE_BigInt> recv_trial_elem_dofs;        ///< Received global trial vdofs on each rank
   };
+
+  /**
+   * @brief Communicate packed element values and build a host L-DOF parallel sparse matrix.
+   * @param test_elem_idx List of element IDs on the redecomp test space.
+   * @param trial_elem_idx List of element IDs on the redecomp trial space.
+   * @param pack_send_values Callback that packs all element-matrix entries destined for a given parent rank.
+   * @return Host parallel sparse matrix on the parent test/trial local DOFs.
+   */
+  shared::ParSparseMat transferToHostMatrix(
+      const axom::Array<int>& test_elem_idx, const axom::Array<int>& trial_elem_idx,
+      const std::function<axom::Array<RealT>( const CommunicationData&, axom::IndexType )>& pack_send_values ) const;
 
   /**
    * @brief Validate shared element-index inputs for redecomp transfer

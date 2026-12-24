@@ -713,6 +713,66 @@ class ParSparseMat {
   HypreMatrixHandle owned_mat_;
 };
 
+/**
+ * @brief Hold a read-only matrix view in a target memory space, cloning only when residency differs.
+ *
+ * When the input already resides in the requested memory space, this object references the input without copying and
+ * the input must outlive this object. Otherwise it owns an independent clone in the requested memory space.
+ */
+class ParSparseMatInSpace {
+ public:
+  /**
+   * @brief Reference @p matrix directly when it already resides in @p space, or clone it into @p space.
+   * @param matrix Matrix view to reference or clone.
+   * @param space Target concrete memory space.
+   */
+  ParSparseMatInSpace( ConstParSparseMatView matrix, MemorySpace space )
+      : owned_( matrix.memorySpace() == space ? std::nullopt : std::optional<ParSparseMat>( matrix.cloneTo( space ) ) ),
+        view_( owned_ ? owned_->view() : matrix )
+  {
+  }
+
+  ParSparseMatInSpace( const ParSparseMatInSpace& ) = delete;
+  ParSparseMatInSpace& operator=( const ParSparseMatInSpace& ) = delete;
+  ParSparseMatInSpace( ParSparseMatInSpace&& ) = delete;
+  ParSparseMatInSpace& operator=( ParSparseMatInSpace&& ) = delete;
+
+  /** @return Read-only view in the target memory space. */
+  ConstParSparseMatView view() const& { return view_; }
+  ConstParSparseMatView view() const&& = delete;
+  /** @return Read-only view in the target memory space. */
+  operator ConstParSparseMatView() const& { return view_; }
+  operator ConstParSparseMatView() const&& = delete;
+
+ private:
+  std::optional<ParSparseMat> owned_;  ///< Independent clone when input residency differs from the target space.
+  ConstParSparseMatView view_;         ///< View of the original matrix or the owned clone.
+};
+
+/**
+ * @brief Reference @p matrix directly when it already resides in @p space, or own a clone in @p space.
+ * @param matrix Matrix view to reference or clone.
+ * @param space Target concrete memory space.
+ * @return Scoped holder exposing a read-only view in @p space.
+ */
+inline ParSparseMatInSpace inMemorySpace( ConstParSparseMatView matrix, MemorySpace space )
+{
+  return ParSparseMatInSpace( matrix, space );
+}
+
+/**
+ * @brief Reference an MFEM matrix directly when it already resides in @p space, or own a clone in @p space.
+ * @param matrix External MFEM parallel matrix.
+ * @param space Target concrete memory space.
+ * @return Scoped holder exposing a read-only view in @p space.
+ */
+inline ParSparseMatInSpace inMemorySpace( const mfem::HypreParMatrix& matrix, MemorySpace space )
+{
+  return ParSparseMatInSpace( ConstParSparseMatView( matrix ), space );
+}
+ParSparseMatInSpace inMemorySpace( const mfem::HypreParMatrix&&, MemorySpace ) = delete;
+ParSparseMatInSpace inMemorySpace( const ParSparseMat&&, MemorySpace ) = delete;
+
 inline ParSparseMat ParSparseMatView::transpose() const { return asConst().transpose(); }
 inline ParSparseMat ParSparseMatView::cloneTo( MemorySpace memory_space ) const
 {

@@ -333,8 +333,8 @@ shared::ParSparseMat RedecompJacobianAssembler::Assemble() const
     }
   }
 
-  return transfer_.TransferToParallel( row_redecomp_ids, col_redecomp_ids, jacobian_data, value_offsets, memory_space_,
-                                       false );
+  auto assembled = transfer_.TransferToParallel( row_redecomp_ids, col_redecomp_ids, jacobian_data, value_offsets );
+  return memory_space_ == shared::MemorySpace::Host ? std::move( assembled ) : assembled.cloneTo( memory_space_ );
 }
 
 MfemJacobianTransfer::MfemJacobianTransfer( const MfemJacobianPath& row_path, const MfemJacobianPath& col_path )

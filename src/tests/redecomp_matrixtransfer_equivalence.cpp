@@ -9,7 +9,6 @@
 
 #include "shared/common/BasicTypes.hpp"
 #include "shared/math/ParSparseMat.hpp"
-#include "ScopedHypreSettings.hpp"
 
 #include "redecomp/redecomp.hpp"
 #include "redecomp/utils/ArrayUtility.hpp"
@@ -101,20 +100,11 @@ TEST( MatrixTransfer, dense_and_flat_overloads_match )
   }
 
   redecomp::MatrixTransfer xfer( par_test_fes, par_trial_fes, redecomp_test_fes, redecomp_trial_fes );
-  std::vector<shared::MemorySpace> memory_spaces{ shared::MemorySpace::Host };
-#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
-  memory_spaces.emplace_back( test_utils::acceleratorMemorySpace() );
-#endif
-
-  for ( const auto memory_space : memory_spaces ) {
-    for ( bool parallel_assemble : { false, true } ) {
-      auto A = xfer.TransferToParallel( elem_idx, elem_idx, elem_mats, memory_space, parallel_assemble );
-      auto B = xfer.TransferToParallel( elem_idx, elem_idx, flat_data, flat_offsets, memory_space, parallel_assemble );
-      EXPECT_EQ( A.memorySpace(), memory_space );
-      EXPECT_EQ( B.memorySpace(), memory_space );
-      EXPECT_LT( MaxAbsDiff( A, B ), 1.0e-13 );
-    }
-  }
+  auto A = xfer.TransferToParallel( elem_idx, elem_idx, elem_mats );
+  auto B = xfer.TransferToParallel( elem_idx, elem_idx, flat_data, flat_offsets );
+  EXPECT_EQ( A.memorySpace(), shared::MemorySpace::Host );
+  EXPECT_EQ( B.memorySpace(), shared::MemorySpace::Host );
+  EXPECT_LT( MaxAbsDiff( A, B ), 1.0e-13 );
 }
 
 }  // namespace redecomp

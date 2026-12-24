@@ -65,8 +65,11 @@ class RectMatrixTest : public testing::TestWithParam<std::pair<std::string, int>
       redecomp_bf.ComputeElementMatrix( i, elem_mats[i] );
     }
     redecomp::MatrixTransfer matrix_xfer{ par_fes2, par_fes1, redecomp_fes2, redecomp_fes1 };
-    auto redecomp_hpm = matrix_xfer.TransferToParallel( elem_idx, elem_idx, elem_mats, shared::MemorySpace::Host )
-                            .intoMfem( shared::MemorySpace::Host );
+    auto redecomp_ldof = matrix_xfer.TransferToParallel( elem_idx, elem_idx, elem_mats );
+    const auto P_test = shared::inMemorySpace( *par_fes2.Dof_TrueDof_Matrix(), shared::MemorySpace::Host );
+    const auto P_trial = shared::inMemorySpace( *par_fes1.Dof_TrueDof_Matrix(), shared::MemorySpace::Host );
+    auto redecomp_hpm =
+        ( transpose( P_test.view() ) * redecomp_ldof * P_trial.view() ).intoMfem( shared::MemorySpace::Host );
     mfem::SparseMatrix redecomp_sm;
     redecomp_hpm->MergeDiagAndOffd( redecomp_sm );
     mfem::DenseMatrix rect_diff;

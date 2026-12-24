@@ -1165,6 +1165,46 @@ TEST_P( ParSparseMatMemorySpaceTest, InvalidMatVecOutputDoesNotOverwriteGuard )
   EXPECT_EQ( buffer[1], 42.0 );
 }
 
+// Matching residency returns a direct view that observes in-place updates; differing residency clones independently.
+TEST_P( ParSparseMatMemorySpaceTest, InMemorySpaceReusesMatchingResidencyAndClonesOtherwise )
+{
+  static_assert( !std::is_copy_constructible_v<shared::ParSparseMatInSpace> );
+  static_assert( !std::is_move_constructible_v<shared::ParSparseMatInSpace> );
+  constexpr HYPRE_BigInt global_size = 10;
+  auto starts = GetRowStarts( MPI_COMM_WORLD, global_size );
+  const auto source = GetParam();
+  auto A = shared::ParSparseMat::diagonalMatrix( source, MPI_COMM_WORLD, global_size, starts.GetData(), 2.0 );
+
+  // Same memory space: references A directly without copying.
+  const auto same_space = shared::inMemorySpace( A, source );
+  EXPECT_EQ( same_space.view().memorySpace(), source );
+  A *= 3.0;
+  auto x_source = same_space.view().domainVector();
+  x_source.fill( 1.0 );
+  EXPECT_NEAR( ( same_space.view() * x_source ).eval().max(), 6.0, 1e-12 );
+
+  // External MFEM matrix overload also preserves matching residency.
+  auto mfem_copy = A.copyToMfem();
+  const auto mfem_space = shared::ParSparseMat::memorySpaceOf( *mfem_copy );
+  const auto adapted_mfem = shared::inMemorySpace( *mfem_copy, source );
+  EXPECT_EQ( adapted_mfem.view().memorySpace(), source );
+  EXPECT_EQ( mfem_space, shared::activeHypreMemorySpace() );
+  EXPECT_NEAR( ( adapted_mfem.view() * x_source ).eval().max(), 6.0, 1e-12 );
+
+  // Different memory space: owns an independent clone that does not change when A is scaled.
+  for ( const auto destination : SupportedMemorySpaces() ) {
+    if ( destination == source ) {
+      continue;
+    }
+    const auto cloned = shared::inMemorySpace( A, destination );
+    EXPECT_EQ( cloned.view().memorySpace(), destination );
+    A *= 2.0;
+    auto x_dest = cloned.view().domainVector();
+    x_dest.fill( 1.0 );
+    EXPECT_NEAR( ( cloned.view() * x_dest ).eval().max(), 6.0, 1e-12 );
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P( MemorySpaces, ParSparseMatMemorySpaceTest, testing::ValuesIn( SupportedMemorySpaces() ),
                           MemorySpaceName );
 
