@@ -646,7 +646,8 @@ ParSparseMat::ParSparseMat( HypreMatrixHandle mat )
           !( offd && hypre_CSRMatrixNumNonzeros( offd ) > 0 && incomplete( owned_mat_->OwnsOffd(), offd ) ) &&
           !( offd && hypre_CSRMatrixNumCols( offd ) > 0 && owned_mat_->OwnsColMap() == 0 ),
       "Use a matrix view when MFEM does not own all sparse matrix storage." );
-  copyPartition();
+  owned_mat_->CopyRowStarts();
+  owned_mat_->CopyColStarts();
 }
 
 ParSparseMat::ParSparseMat( MemorySpace memory_space, HypreMatrixHandle mat )
@@ -685,44 +686,35 @@ bool ParSparseMat::validCSR( MPI_Comm comm, HYPRE_BigInt global_rows, HYPRE_BigI
   return true;
 }
 
-std::optional<ParSparseMat> ParSparseMat::fromCSR( MemorySpace space, MPI_Comm comm, HYPRE_BigInt global_rows,
-                                                   HYPRE_BigInt global_cols, HostCSRView csr,
-                                                   const HYPRE_BigInt* row_starts, const HYPRE_BigInt* col_starts )
+ParSparseMat ParSparseMat::fromCSR( MemorySpace space, MPI_Comm comm, HYPRE_BigInt global_rows,
+                                    HYPRE_BigInt global_cols, HostCSRView csr, const HYPRE_BigInt* row_starts,
+                                    const HYPRE_BigInt* col_starts )
 {
-  if ( comm == MPI_COMM_NULL ) {
-    SLIC_ERROR( "CSR matrix construction requires a valid MPI communicator." );
-    return std::nullopt;
-  }
+  detail::requireHypre( comm != MPI_COMM_NULL, "CSR matrix construction requires a valid MPI communicator." );
   // MFEM constructs the matrix collectively. If one rank rejects its input, its peers must also skip construction.
   int all_inputs_valid = detail::HypreMemory::supported( space ) &&
                          validCSR( comm, global_rows, global_cols, csr, row_starts, col_starts );
   MPI_Allreduce( MPI_IN_PLACE, &all_inputs_valid, 1, MPI_INT, MPI_LAND, comm );
-  if ( !all_inputs_valid ) {
-    SLIC_ERROR( "At least one rank supplied invalid CSR data or an unsupported destination memory space." );
-    return std::nullopt;
-  }
+  detail::requireHypre( all_inputs_valid != 0,
+                        "At least one rank supplied invalid CSR data or an unsupported destination memory space." );
   return ParSparseMat( space, comm, csr.offsets.size() - 1, global_rows, global_cols, csr.offsets.data(),
                        csr.columns.data(), csr.values.data(), row_starts, col_starts );
 }
 
-std::optional<ParSparseMat> ParSparseMat::fromLocalBlock( MemorySpace space, MPI_Comm comm, HYPRE_BigInt global_rows,
-                                                          HYPRE_BigInt global_cols, HYPRE_BigInt* row_starts,
-                                                          HYPRE_BigInt* col_starts, mfem::SparseMatrix&& block )
+ParSparseMat ParSparseMat::fromLocalBlock( MemorySpace space, MPI_Comm comm, HYPRE_BigInt global_rows,
+                                           HYPRE_BigInt global_cols, HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts,
+                                           mfem::SparseMatrix&& block )
 {
-  if ( !detail::HypreMemory::supported( space ) || comm == MPI_COMM_NULL || !row_starts || !col_starts ||
-       !block.Finalized() || !block.OwnsGraph() || !block.OwnsData() ) {
-    SLIC_ERROR( "Expected an independently owned, finalized local sparse block." );
-    return std::nullopt;
-  }
+  detail::requireHypre( detail::HypreMemory::supported( space ) && comm != MPI_COMM_NULL && row_starts && col_starts &&
+                            block.Finalized() && block.OwnsGraph() && block.OwnsData(),
+                        "Expected an independently owned, finalized local sparse block." );
   int rank = 0;
   if ( !HYPRE_AssumedPartitionCheck() ) {
     MPI_Comm_rank( comm, &rank );
   }
-  if ( row_starts[rank + 1] - row_starts[rank] != block.Height() ||
-       col_starts[rank + 1] - col_starts[rank] != block.Width() ) {
-    SLIC_ERROR( "Incompatible local block dimensions." );
-    return std::nullopt;
-  }
+  detail::requireHypre( row_starts[rank + 1] - row_starts[rank] == block.Height() &&
+                            col_starts[rank + 1] - col_starts[rank] == block.Width(),
+                        "Incompatible local block dimensions." );
   return ParSparseMat( space, comm, global_rows, global_cols, row_starts, col_starts, std::move( block ) );
 }
 
@@ -751,7 +743,8 @@ ParSparseMat::ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigIn
     owned_mat_.reset(
         new mfem::HypreParMatrix( comm, global_num_rows, global_num_cols, row_starts, col_starts, &diagonal_block ) );
     mfem::HypreStealOwnership( *owned_mat_, diagonal_block );
-    copyPartition();
+    owned_mat_->CopyRowStarts();
+    owned_mat_->CopyColStarts();
     ConstParSparseMatView::normalizeHostMatrixOwnership( owned_mat_.get(), true );
   }
   moveToMemorySpace( memory_space );
@@ -844,8 +837,7 @@ ParSparseMat ParSparseMat::diagonalMatrix( MemorySpace memory_space, MPI_Comm co
 
   mfem::Array<HYPRE_BigInt> owned_row_starts = row_starts;
   return fromLocalBlock( memory_space, comm, global_size, global_size, owned_row_starts.GetData(),
-                         owned_row_starts.GetData(), std::move( diagonal_block ) )
-      .value();
+                         owned_row_starts.GetData(), std::move( diagonal_block ) );
 }
 
 ParSparseMat ParSparseMat::diagonalMatrix( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size,
@@ -873,14 +865,7 @@ ParSparseMat ParSparseMat::diagonalMatrix( MemorySpace memory_space, MPI_Comm co
     values[row] = host_values[row];
   }
   return fromLocalBlock( memory_space, comm, global_size, global_size, row_starts, row_starts,
-                         std::move( diagonal_block ) )
-      .value();
-}
-
-ParSparseMat ParSparseMat::diagonalMatrix( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size,
-                                           HYPRE_BigInt* row_starts, ConstParVectorView diagonal_values )
-{
-  return diagonalMatrix( memory_space, comm, global_size, row_starts, diagonal_values.get() );
+                         std::move( diagonal_block ) );
 }
 
 #endif  // TRIBOL_USE_MPI

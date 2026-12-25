@@ -175,7 +175,7 @@ TEST_P( MfemEnergyMortarFormulationTest, axisymmetric_measure_rebuilds_with_cons
                tribol::AxisymmetricIntegrationOptions::full_revolution * per_radian_energy, 1.0e-10 );
   const auto difference = tribol::getMfemContactResidual( coupling_scheme_id ) -
                           tribol::AxisymmetricIntegrationOptions::full_revolution * per_radian_residual;
-  EXPECT_LT( difference.normL2(), 1.0e-9 );
+  EXPECT_LT( difference.globalNormL2(), 1.0e-9 );
 
   tribol::setAxisymmetricIntegration( coupling_scheme_id, { .enabled = false } );
   ASSERT_EQ( tribol::update( 3, 0.0, dt ), 0 );
@@ -429,7 +429,7 @@ TEST_P( MfemEnergyMortarFormulationTest, result_views_reference_assembled_output
   if ( nodal ) {
     EXPECT_TRUE( gap->references( *cached.gap ) );
     EXPECT_TRUE( pressure->references( *cached.pressure ) );
-    EXPECT_EQ( pressure_jacobian->localHeight(), pressure->size() );
+    EXPECT_EQ( pressure_jacobian->localHeight(), pressure->localSize() );
     EXPECT_EQ( pressure_jacobian->localWidth(), coordinate_space_->GetTrueVSize() );
   }
 
@@ -776,9 +776,9 @@ TEST( MfemEnergyMortarConfiguration, lm_residuals_use_supplied_multiplier )
   ASSERT_TRUE( multiplier_result.gap );
   ASSERT_TRUE( multiplier_result.energy.has_value() );
   const auto pressure_error = *multiplier_result.pressure - multiplier;
-  EXPECT_EQ( pressure_error.normL2(), 0.0 );
+  EXPECT_EQ( pressure_error.globalNormL2(), 0.0 );
   const auto& gap = *multiplier_result.gap;
-  ASSERT_GT( gap.normL2(), 0.0 ) << "The configuration must produce nonzero weighted gaps.";
+  ASSERT_GT( gap.globalNormL2(), 0.0 ) << "The configuration must produce nonzero weighted gaps.";
   EXPECT_NEAR( *multiplier_result.energy, multiplier.dot( gap ), 1.0e-12 );
 
   tribol::RealT dt = 1.0;
@@ -788,11 +788,11 @@ TEST( MfemEnergyMortarConfiguration, lm_residuals_use_supplied_multiplier )
   ASSERT_TRUE( pressure );
   // Editing the next multiplier input must not change the pressure used by the last assembly.
   multiplier.fill( 3.0 );
-  EXPECT_EQ( pressure->max(), multiplier_value );
-  EXPECT_EQ( tribol::getMfemContactMultiplier( coupling_scheme_id ).max(), 3.0 );
+  EXPECT_EQ( pressure->globalMax(), multiplier_value );
+  EXPECT_EQ( tribol::getMfemContactMultiplier( coupling_scheme_id ).globalMax(), 3.0 );
   ASSERT_EQ( tribol::update( coupling_scheme_id, 0.0, dt ), 0 );
   ASSERT_TRUE( tribol::getMfemContactPressure( coupling_scheme_id ) );
-  EXPECT_EQ( tribol::getMfemContactPressure( coupling_scheme_id )->max(), 3.0 );
+  EXPECT_EQ( tribol::getMfemContactPressure( coupling_scheme_id )->globalMax(), 3.0 );
 }
 
 // Axisymmetric nodal Lagrange multiplier Energy Mortar scales weighted gaps by angular_measure * r1 on geometry1,
@@ -871,11 +871,11 @@ TEST( MfemEnergyMortarFormulation, axisymmetric_nodal_lagrange_multiplier_scales
   ASSERT_TRUE( axisym_result.energy.has_value() );
 
   const auto gap_diff = *axisym_result.gap - expected_gap_scale * cartesian_gap;
-  EXPECT_LT( gap_diff.normL2(), 1.0e-11 );
+  EXPECT_LT( gap_diff.globalNormL2(), 1.0e-11 );
 
   const auto axisym_residual = tribol::getMfemContactResidual( coupling_scheme_id );
   const auto residual_scale_diff = axisym_residual - angular_measure * per_radian_residual;
-  EXPECT_LT( residual_scale_diff.normL2(), 1.0e-11 );
+  EXPECT_LT( residual_scale_diff.globalNormL2(), 1.0e-11 );
 
   const auto axisym_df_dp = tribol::getMfemDfDp( coupling_scheme_id );
   ASSERT_TRUE( axisym_df_dp );
@@ -883,10 +883,10 @@ TEST( MfemEnergyMortarFormulation, axisymmetric_nodal_lagrange_multiplier_scales
 
   // Because residual = df_dp * multiplier for nodal Lagrange multipliers, both must match identically.
   const auto df_dp_residual_diff = axisym_df_dp_action - axisym_residual;
-  EXPECT_LT( df_dp_residual_diff.normL2(), 1.0e-11 );
+  EXPECT_LT( df_dp_residual_diff.globalNormL2(), 1.0e-11 );
 
   const auto df_dp_scale_diff = axisym_df_dp_action - angular_measure * per_radian_df_dp_action;
-  EXPECT_LT( df_dp_scale_diff.normL2(), 1.0e-11 );
+  EXPECT_LT( df_dp_scale_diff.globalNormL2(), 1.0e-11 );
 
   // Contact energy for nodal LM is the inner product of multiplier and weighted gap.
   EXPECT_NEAR( *axisym_result.energy, multiplier.dot( *axisym_result.gap ), 1.0e-11 );
@@ -1018,8 +1018,8 @@ TEST_P( MfemEnergyMortarFormulationTest, nodal_activation_preserves_only_compres
         return lagrange_multiplier_formulation.computeNodalGaps( coupling_scheme.getMesh1().getView(),
                                                                  coupling_scheme.getMesh2().getView() );
       } );
-  mfem::Vector direction( coordinate_space_->GetTrueVSize() ), penalty_action( penalty_gap_result.gap->size() ),
-      signed_gap_action( signed_gap_result.gap->size() );
+  mfem::Vector direction( coordinate_space_->GetTrueVSize() ), penalty_action( penalty_gap_result.gap->localSize() ),
+      signed_gap_action( signed_gap_result.gap->localSize() );
   direction = 0.0;
   for ( int dof = 0; dof < direction.Size(); ++dof ) {
     direction[dof] = dof + 1.0;
@@ -1031,7 +1031,7 @@ TEST_P( MfemEnergyMortarFormulationTest, nodal_activation_preserves_only_compres
   const auto penalty_host = penalty_gap_result.gap->cloneTo( shared::MemorySpace::Host );
   const auto penalty_gap = penalty_host.read();
   int local_open = 0, local_closed = 0;
-  for ( int node = 0; node < signed_gap_result.gap->size(); ++node ) {
+  for ( int node = 0; node < signed_gap_result.gap->localSize(); ++node ) {
     if ( signed_gap[node] > 1.0e-12 ) {
       ++local_open;
       EXPECT_EQ( penalty_gap[node], 0.0 );
@@ -1116,7 +1116,7 @@ TEST_P( MfemEnergyMortarFormulationTest, assembled_residual_and_jacobian_match_d
       ASSERT_TRUE( base_result.pressure );
       ASSERT_TRUE( base_result.pressure_jacobian );
       EXPECT_GT( base_result.pressure->dot( *base_result.pressure ), 0.0 );
-      mfem::Vector pressure_change( base_result.pressure->size() );
+      mfem::Vector pressure_change( base_result.pressure->localSize() );
       ( *base_result.pressure_jacobian * coordinate_true_direction ).evalTo( pressure_change );
       auto finite_difference_pressure = *forward_result.pressure - *backward_result.pressure;
       finite_difference_pressure *= 1.0 / ( 2.0 * step );

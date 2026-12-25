@@ -165,31 +165,31 @@ ParVector ConstParVectorView::makeCompatibleVector() const
 
 void ConstParVectorView::addTo( mfem::Vector& output, RealT scale ) const
 {
-  if ( !canAccess( memory_space_ ) || output.Size() != size() ) {
+  if ( !canAccess( memory_space_ ) || output.Size() != localSize() ) {
     SLIC_ERROR( "Incompatible MFEM vector output." );
     return;
   }
   const bool device = detail::HypreMemory::usesDevice( memory_space_ );
   const auto x = read();
-  auto* y = output.GetMemory().ReadWrite( entryMemoryClass( device ), size() );
-  mfem::forall_switch( device, size(), [=] TRIBOL_HOST_DEVICE( int i ) { y[i] += scale * x[i]; } );
+  auto* y = output.GetMemory().ReadWrite( entryMemoryClass( device ), localSize() );
+  mfem::forall_switch( device, localSize(), [=] TRIBOL_HOST_DEVICE( int i ) { y[i] += scale * x[i]; } );
 }
 
 void ConstParVectorView::copyTo( mfem::Vector& output ) const
 {
-  if ( !canAccess( memory_space_ ) || output.Size() != size() ) {
+  if ( !canAccess( memory_space_ ) || output.Size() != localSize() ) {
     SLIC_ERROR( "Incompatible MFEM vector output." );
     return;
   }
   const bool device = detail::HypreMemory::usesDevice( memory_space_ );
   const auto x = read();
-  auto* y = output.GetMemory().Write( entryMemoryClass( device ), size() );
-  mfem::forall_switch( device, size(), [=] TRIBOL_HOST_DEVICE( int i ) { y[i] = x[i]; } );
+  auto* y = output.GetMemory().Write( entryMemoryClass( device ), localSize() );
+  mfem::forall_switch( device, localSize(), [=] TRIBOL_HOST_DEVICE( int i ) { y[i] = x[i]; } );
 }
 
 mfem::Vector ConstParVectorView::copyLocal() const
 {
-  mfem::Vector output( size() );
+  mfem::Vector output( localSize() );
   copyTo( output );
   return output;
 }
@@ -219,7 +219,7 @@ void ConstParVectorView::setFromTrueDofs( mfem::ParGridFunction& field ) const
 
 void ConstParVectorView::applyLocalOperator( const mfem::Operator& op, mfem::Vector& output ) const
 {
-  if ( !canAccess( memory_space_ ) || op.Width() != size() || op.Height() != output.Size() ) {
+  if ( !canAccess( memory_space_ ) || op.Width() != localSize() || op.Height() != output.Size() ) {
     SLIC_ERROR( "Incompatible local MFEM operator dimensions." );
     return;
   }
@@ -240,46 +240,46 @@ void ConstParVectorView::validateMatchingMemorySpace( const ConstParVectorView& 
 Array1DView<const RealT> ConstParVectorView::read() const
 {
   validateMemorySpace();
-  return { vec_->GetMemory().Read( hypreEntryMemoryClass( memory_space_ ), size() ), size() };
+  return { vec_->GetMemory().Read( hypreEntryMemoryClass( memory_space_ ), localSize() ), localSize() };
 }
 
 Array1DView<RealT> ParVectorView::write()
 {
   asConst().validateMemorySpace();
-  return { get().GetMemory().Write( hypreEntryMemoryClass( memory_space_ ), size() ), size() };
+  return { get().GetMemory().Write( hypreEntryMemoryClass( memory_space_ ), localSize() ), localSize() };
 }
 
 Array1DView<RealT> ParVectorView::readWrite()
 {
   asConst().validateMemorySpace();
-  return { get().GetMemory().ReadWrite( hypreEntryMemoryClass( memory_space_ ), size() ), size() };
+  return { get().GetMemory().ReadWrite( hypreEntryMemoryClass( memory_space_ ), localSize() ), localSize() };
 }
 
 void ParVectorView::fill( RealT val )
 {
   asConst().validateMemorySpace();
   auto entries = write();
-  mfem::forall_switch( detail::HypreMemory::usesDevice( memory_space_ ), size(),
+  mfem::forall_switch( detail::HypreMemory::usesDevice( memory_space_ ), localSize(),
                        [=] TRIBOL_HOST_DEVICE( int i ) { entries[i] = val; } );
 }
 
 void ParVectorView::copyFrom( const mfem::Vector& values )
 {
-  if ( values.Size() != size() ) {
+  if ( values.Size() != localSize() ) {
     SLIC_ERROR( "Local input size must match the parallel vector partition." );
     return;
   }
   asConst().validateMemorySpace();
   detail::HypreMemory::ScopedActivation scoped_memory( memory_space_ );
-  get().GetMemory().CopyFrom( values.GetMemory(), size() );
+  get().GetMemory().CopyFrom( values.GetMemory(), localSize() );
 }
 
 RealT ConstParVectorView::localMax() const
 {
   validateMemorySpace();
   auto values = read();
-  return maxEntry( detail::HypreMemory::usesDevice( memory_space_ ), size(), -std::numeric_limits<RealT>::infinity(),
-                   [=] TRIBOL_HOST_DEVICE( int i ) { return values[i]; } );
+  return maxEntry( detail::HypreMemory::usesDevice( memory_space_ ), localSize(),
+                   -std::numeric_limits<RealT>::infinity(), [=] TRIBOL_HOST_DEVICE( int i ) { return values[i]; } );
 }
 
 RealT ConstParVectorView::localMin() const
@@ -287,19 +287,19 @@ RealT ConstParVectorView::localMin() const
   validateMemorySpace();
   auto values = read();
   return reduceEntries(
-      detail::HypreMemory::usesDevice( memory_space_ ), size(), std::numeric_limits<RealT>::infinity(),
+      detail::HypreMemory::usesDevice( memory_space_ ), localSize(), std::numeric_limits<RealT>::infinity(),
       [=] TRIBOL_HOST_DEVICE( int i ) { return values[i]; },
       [] TRIBOL_HOST_DEVICE( RealT a, RealT b ) { return std::fmin( a, b ); } );
 }
 
-RealT ConstParVectorView::max() const
+RealT ConstParVectorView::globalMax() const
 {
   RealT result = localMax();
   MPI_Allreduce( MPI_IN_PLACE, &result, 1, HYPRE_MPI_REAL, MPI_MAX, comm() );
   return result;
 }
 
-RealT ConstParVectorView::min() const
+RealT ConstParVectorView::globalMin() const
 {
   RealT result = localMin();
   MPI_Allreduce( MPI_IN_PLACE, &result, 1, HYPRE_MPI_REAL, MPI_MIN, comm() );
@@ -472,7 +472,7 @@ ParVector ScaledVector::plus( ScaledVector rhs ) const
   auto y = rhs.vector.read();
   auto z = result.write();
   const RealT a = scale, b = rhs.scale;
-  mfem::forall_switch( detail::HypreMemory::usesDevice( vector.memorySpace() ), vector.size(),
+  mfem::forall_switch( detail::HypreMemory::usesDevice( vector.memorySpace() ), vector.localSize(),
                        [=] TRIBOL_HOST_DEVICE( int i ) { z[i] = a * x[i] + b * y[i]; } );
   return result;
 }
@@ -501,7 +501,7 @@ ParVector& ParVector::operator+=( ScaledVector term )
   const auto input = term.vector.read();
   auto output = readWrite();
   const auto scale = term.scale;
-  mfem::forall_switch( detail::HypreMemory::usesDevice( memory_space_ ), size(),
+  mfem::forall_switch( detail::HypreMemory::usesDevice( memory_space_ ), localSize(),
                        [=] TRIBOL_HOST_DEVICE( int i ) { output[i] += scale * input[i]; } );
   return *this;
 }
@@ -513,7 +513,7 @@ ParVector& ParVector::operator*=( RealT s )
 {
   asConst().validateMemorySpace();
   auto values = readWrite();
-  mfem::forall_switch( detail::HypreMemory::usesDevice( memory_space_ ), size(),
+  mfem::forall_switch( detail::HypreMemory::usesDevice( memory_space_ ), localSize(),
                        [=] TRIBOL_HOST_DEVICE( int i ) { values[i] *= s; } );
   return *this;
 }
@@ -523,35 +523,36 @@ RealT ConstParVectorView::dot( const ConstParVectorView& other ) const
   validateMatchingMemorySpace( other );
   auto x = read();
   auto y = other.read();
-  RealT result = sumEntries( detail::HypreMemory::usesDevice( memory_space_ ), size(),
+  RealT result = sumEntries( detail::HypreMemory::usesDevice( memory_space_ ), localSize(),
                              [=] TRIBOL_HOST_DEVICE( int i ) { return x[i] * y[i]; } );
   MPI_Allreduce( MPI_IN_PLACE, &result, 1, HYPRE_MPI_REAL, MPI_SUM, comm() );
   return result;
 }
 
-RealT ConstParVectorView::normL2() const { return std::sqrt( dot( *this ) ); }
+RealT ConstParVectorView::globalNormL2() const { return std::sqrt( dot( *this ) ); }
 
 RealT ConstParVectorView::localNormL2() const
 {
   validateMemorySpace();
   const auto x = read();
   const bool use_device = detail::HypreMemory::usesDevice( memory_space_ );
-  const RealT scale = maxEntry( use_device, size(), 0.0, [=] TRIBOL_HOST_DEVICE( int i ) { return std::abs( x[i] ); } );
+  const RealT scale =
+      maxEntry( use_device, localSize(), 0.0, [=] TRIBOL_HOST_DEVICE( int i ) { return std::abs( x[i] ); } );
   if ( scale == 0.0 || !std::isfinite( scale ) ) {
     return scale;
   }
-  const RealT squared = sumEntries( use_device, size(), [=] TRIBOL_HOST_DEVICE( int i ) {
+  const RealT squared = sumEntries( use_device, localSize(), [=] TRIBOL_HOST_DEVICE( int i ) {
     const RealT normalized = x[i] / scale;
     return normalized * normalized;
   } );
   return scale * std::sqrt( squared );
 }
 
-RealT ConstParVectorView::sum() const
+RealT ConstParVectorView::globalSum() const
 {
   validateMemorySpace();
   const auto x = read();
-  RealT local = sumEntries( detail::HypreMemory::usesDevice( memory_space_ ), size(),
+  RealT local = sumEntries( detail::HypreMemory::usesDevice( memory_space_ ), localSize(),
                             [=] TRIBOL_HOST_DEVICE( int i ) { return x[i]; } );
   RealT global = 0.0;
   MPI_Allreduce( &local, &global, 1, HYPRE_MPI_REAL, MPI_SUM, comm() );

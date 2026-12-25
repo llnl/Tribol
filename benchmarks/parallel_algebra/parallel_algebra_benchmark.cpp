@@ -124,8 +124,7 @@ ParSparseMat buildPeriodicStencil( MemorySpace memory_space, Partition& rows, Pa
                                 { { offsets.HostRead(), offsets.Size() },
                                   { indices.HostRead(), indices.Size() },
                                   { values.HostRead(), values.Size() } },
-                                rows.starts.HostRead(), cols.starts.HostRead() )
-      .value();
+                                rows.starts.HostRead(), cols.starts.HostRead() );
 }
 
 /// @brief Build a synthetic contact Jacobian with two bands of nine displacement DOFs per row.
@@ -166,8 +165,7 @@ ParSparseMat buildContactJacobian( MemorySpace memory_space, Partition& rows, Pa
                                 { { offsets.HostRead(), offsets.Size() },
                                   { indices.HostRead(), indices.Size() },
                                   { values.HostRead(), values.Size() } },
-                                rows.starts.HostRead(), cols.starts.HostRead() )
-      .value();
+                                rows.starts.HostRead(), cols.starts.HostRead() );
 }
 
 /// @brief Fill entries by global index so changing the partition preserves all values.
@@ -179,7 +177,7 @@ ParVector makeVector( MemorySpace space, Partition& partition, int shift, bool s
 {
   ParVector host( MemorySpace::Host, kComm, partition.size, partition.starts.GetData() );
   auto entries = host.write();
-  for ( int i = 0; i < host.size(); ++i ) {
+  for ( int i = 0; i < host.localSize(); ++i ) {
     const int index = partition.begin + i;
     entries[i] = sparse_active && index % 5 == 0 ? 0.0 : 0.5 + ( ( index + shift ) % 29 ) / 32.0;
   }
@@ -251,7 +249,7 @@ void compare( const Workload& workload, const char* name, int reps, const Config
   const int batches = cfg.batches;
   const auto memory_space = cfg.memory_space;
   auto verify = [&]( const ParVector& ref, const ParVector& expr, const char* output ) {
-    const double error = ( ref - expr ).normL2() / std::max( 1.0, ref.normL2() );
+    const double error = ( ref - expr ).globalNormL2() / std::max( 1.0, ref.globalNormL2() );
     if ( !( error < 1.0e-11 ) ) {
       if ( rank == 0 ) {
         std::fprintf( stderr, "%s/%s %s verification failed: normalized error = %g\n", suite, name, output, error );
@@ -341,7 +339,7 @@ void runUniformSuite( const Config& cfg, int ranks )
   ones.fill( 1.0 );
 
   auto x_host = x.cloneTo( MemorySpace::Host );
-  auto D = ParSparseMat::diagonalMatrix( space, kComm, n, fine.starts.GetData(), x_host.view() );
+  auto D = ParSparseMat::diagonalMatrix( space, kComm, n, fine.starts.GetData(), x_host.copyLocal() );
 
   compare(
       suite, "row_scale_vs_sparse", 3, cfg, [&]() { return D * A; }, [&]() { return ( diag( x ) * A ).eval(); }, &y );
@@ -511,7 +509,7 @@ void runContactSuite( const Config& cfg, int ranks )
 
   auto d_gg_host = d_gg.cloneTo( MemorySpace::Host );
   auto D_gg_prebuilt =
-      ParSparseMat::diagonalMatrix( space, kComm, contact.size, contact.starts.GetData(), d_gg_host.view() );
+      ParSparseMat::diagonalMatrix( space, kComm, contact.size, contact.starts.GetData(), d_gg_host.copyLocal() );
 
   compare(
       suite, "row_scale_vs_sparse", 8, cfg, [&]() { return D_gg_prebuilt * G_x; },
@@ -544,8 +542,10 @@ void runContactSuite( const Config& cfg, int ranks )
       [&]() {
         auto gg_h = d_gg.cloneTo( MemorySpace::Host );
         auto ga_h = d_ga.cloneTo( MemorySpace::Host );
-        auto D_gg = ParSparseMat::diagonalMatrix( space, kComm, contact.size, contact.starts.GetData(), gg_h.view() );
-        auto D_ga = ParSparseMat::diagonalMatrix( space, kComm, contact.size, contact.starts.GetData(), ga_h.view() );
+        auto D_gg =
+            ParSparseMat::diagonalMatrix( space, kComm, contact.size, contact.starts.GetData(), gg_h.copyLocal() );
+        auto D_ga =
+            ParSparseMat::diagonalMatrix( space, kComm, contact.size, contact.starts.GetData(), ga_h.copyLocal() );
         auto dp_dx = D_gg * G_x + D_ga * A_x;
 
         auto H = transpose( G_x ) * diag( d_gg ) * G_x;

@@ -13,7 +13,6 @@
 #include "shared/infrastructure/Profiling.hpp"
 
 #include <algorithm>
-#include <stdexcept>
 #include <vector>
 
 namespace redecomp {
@@ -281,13 +280,9 @@ shared::ParSparseMat MatrixTransfer::transferToHostMatrix(
 
   const shared::HostCSRView csr{
       { I_ptr.data(), I_ptr.size() }, { J_ptr.data(), J_ptr.size() }, { data_ptr.data(), data_ptr.size() } };
-  auto matrix = shared::ParSparseMat::fromCSR( shared::MemorySpace::Host, getMPIUtility().MPIComm(),
-                                               parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), csr,
-                                               parent_test_fes_.GetDofOffsets(), parent_trial_fes_.GetDofOffsets() );
-  if ( !matrix ) {
-    throw std::invalid_argument( "Invalid distributed CSR input." );
-  }
-  return std::move( *matrix );
+  return shared::ParSparseMat::fromCSR( shared::MemorySpace::Host, getMPIUtility().MPIComm(),
+                                        parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), csr,
+                                        parent_test_fes_.GetDofOffsets(), parent_trial_fes_.GetDofOffsets() );
 }
 
 axom::Array<int> MatrixTransfer::buildRedecomp2ParentElemRank( const RedecompMesh& redecomp, bool mark_ghost )

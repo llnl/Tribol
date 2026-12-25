@@ -56,7 +56,7 @@ namespace {
 void setDeviceValues( shared::ParVector& vector )
 {
   auto values = vector.write();
-  mfem::forall( vector.size(), [=] MFEM_HOST_DEVICE( int index ) { values[index] = index + 1.0; } );
+  mfem::forall( vector.localSize(), [=] MFEM_HOST_DEVICE( int index ) { values[index] = index + 1.0; } );
 }
 }  // namespace
 #endif
@@ -139,16 +139,16 @@ TEST_P( ParVectorMemorySpaceTest, Construction )
   // 1. From an owning MFEM pointer
   mfem::HypreParVector* v1 = new mfem::HypreParVector( MPI_COMM_WORLD, size, row_starts_array.GetData() );
   shared::ParVector pv1{ std::unique_ptr<mfem::HypreParVector>( v1 ) };
-  EXPECT_EQ( pv1.size(), local_size );
+  EXPECT_EQ( pv1.localSize(), local_size );
 
   // 2. From unique_ptr
   auto v2 = std::make_unique<mfem::HypreParVector>( MPI_COMM_WORLD, size, row_starts_array.GetData() );
   shared::ParVector pv2( std::move( v2 ) );
-  EXPECT_EQ( pv2.size(), local_size );
+  EXPECT_EQ( pv2.localSize(), local_size );
 
   // 3. Template constructor
   shared::ParVector pv3( memory_space, MPI_COMM_WORLD, size, row_starts_array.GetData() );
-  EXPECT_EQ( pv3.size(), local_size );
+  EXPECT_EQ( pv3.localSize(), local_size );
 }
 
 #if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
@@ -175,21 +175,21 @@ TEST_F( ParVectorTest, DeviceConstructionCopyAndClonePreserveMemorySpace )
   setDeviceValues( device_vector );
   shared::ParVector copied_vector( device_vector );
   EXPECT_EQ( copied_vector.memorySpace(), test_utils::acceleratorMemorySpace() );
-  EXPECT_EQ( copied_vector.localMax(), device_vector.size() );
+  EXPECT_EQ( copied_vector.localMax(), device_vector.localSize() );
 
   shared::ParVector assigned_vector( HostMemorySpace(), MPI_COMM_WORLD, 10, row_starts.GetData() );
   assigned_vector = device_vector;
   EXPECT_EQ( assigned_vector.memorySpace(), test_utils::acceleratorMemorySpace() );
-  EXPECT_EQ( assigned_vector.localMax(), device_vector.size() );
+  EXPECT_EQ( assigned_vector.localMax(), device_vector.localSize() );
 
   auto host_clone = device_vector.cloneTo( HostMemorySpace() );
   EXPECT_EQ( host_clone.memorySpace(), HostMemorySpace() );
-  EXPECT_EQ( host_clone.localMax(), device_vector.size() );
+  EXPECT_EQ( host_clone.localMax(), device_vector.localSize() );
   const shared::ConstParVectorView& const_device_vector = device_vector;
   shared::ConstParVectorView const_device_view( const_device_vector );
   EXPECT_NEAR( const_device_view.dot( const_device_view ), host_clone.dot( host_clone ), 1e-12 );
   host_clone.fill( -2.0 );
-  EXPECT_EQ( device_vector.localMax(), device_vector.size() );
+  EXPECT_EQ( device_vector.localMax(), device_vector.localSize() );
 
   // Device-preserving copies also allocate through HYPRE and must restore the caller's allocation location.
   HYPRE_GetMemoryLocation( &restored_hypre_location );
@@ -240,24 +240,20 @@ TEST_F( ParVectorTest, UnifiedEntriesAccessibleFromBothBackends )
   shared::ParVector vector( space, MPI_COMM_WORLD, 5, starts.GetData() );
   vector.fill( 2.0 );
   MFEM_DEVICE_SYNC;
-  auto host = vector.readWrite<space>();
-  ASSERT_TRUE( host );
-  for ( int i = 0; i < vector.size(); ++i ) {
-    EXPECT_EQ( ( *host )[i], 2.0 );
-    ( *host )[i] = 3.0;
+  auto host = vector.readWrite();
+  for ( int i = 0; i < vector.localSize(); ++i ) {
+    EXPECT_EQ( host[i], 2.0 );
+    host[i] = 3.0;
   }
 
-  auto gpu = vector.readWrite<space>();
-  ASSERT_TRUE( gpu );
-  EXPECT_EQ( gpu->data(), host->data() );
-  auto entries = *gpu;
-  mfem::forall( vector.size(), [=] MFEM_HOST_DEVICE( int i ) { entries[i] *= 2.0; } );
+  auto gpu = vector.readWrite();
+  EXPECT_EQ( gpu.data(), host.data() );
+  mfem::forall( vector.localSize(), [=] MFEM_HOST_DEVICE( int i ) { gpu[i] *= 2.0; } );
   MFEM_DEVICE_SYNC;
-  EXPECT_EQ( vector.sum(), 30.0 );
-  auto result = vector.read<space>();
-  ASSERT_TRUE( result );
-  for ( int i = 0; i < vector.size(); ++i ) {
-    EXPECT_EQ( ( *result )[i], 6.0 );
+  EXPECT_EQ( vector.globalSum(), 30.0 );
+  auto result = vector.read();
+  for ( int i = 0; i < vector.localSize(); ++i ) {
+    EXPECT_EQ( result[i], 6.0 );
   }
   EXPECT_FALSE( vector.view().asConst().canAccess( shared::MemorySpace::Device ) );
   EXPECT_FALSE( vector.view().asConst().canAccess( shared::MemorySpace::Host ) );
@@ -270,7 +266,7 @@ TEST_P( ParVectorMemorySpaceTest, CopyAndAddToMfemVector )
   auto starts = GetRowStarts( MPI_COMM_WORLD, 5 );
   shared::ParVector vector( GetParam(), MPI_COMM_WORLD, 5, starts.GetData() );
   vector.fill( 2.0 );
-  mfem::Vector result( vector.size(), mfem::MemoryType::HOST );
+  mfem::Vector result( vector.localSize(), mfem::MemoryType::HOST );
 #if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
   result.GetMemory().SetDeviceMemoryType( mfem::MemoryType::DEVICE );
 #endif
@@ -290,49 +286,40 @@ TEST_P( ParVectorMemorySpaceTest, LocalEntryViews )
   shared::ParVector vector( GetParam(), MPI_COMM_WORLD, global_size, starts.GetData() );
   const bool use_device = GetParam() != HostMemorySpace();
   auto entries = vector.write();
-  ASSERT_EQ( entries.size(), vector.size() );
-  mfem::forall_switch( use_device, vector.size(), [=] MFEM_HOST_DEVICE( int i ) { entries[i] = i + 1.0; } );
+  ASSERT_EQ( entries.size(), vector.localSize() );
+  mfem::forall_switch( use_device, vector.localSize(), [=] MFEM_HOST_DEVICE( int i ) { entries[i] = i + 1.0; } );
 
   auto updates = vector.readWrite();
-  ASSERT_EQ( updates.size(), vector.size() );
-  mfem::forall_switch( use_device, vector.size(), [=] MFEM_HOST_DEVICE( int i ) { updates[i] *= 2.0; } );
+  ASSERT_EQ( updates.size(), vector.localSize() );
+  mfem::forall_switch( use_device, vector.localSize(), [=] MFEM_HOST_DEVICE( int i ) { updates[i] *= 2.0; } );
 
   static_assert( std::is_same_v<decltype( vector.read() ), shared::Array1DView<const shared::RealT>> );
-  EXPECT_EQ( vector.read().size(), vector.size() );
+  EXPECT_EQ( vector.read().size(), vector.localSize() );
   const auto host = vector.cloneTo( HostMemorySpace() );
   const auto values = host.read();
-  for ( int i = 0; i < vector.size(); ++i ) {
+  for ( int i = 0; i < vector.localSize(); ++i ) {
     EXPECT_EQ( values[i], 2.0 * ( i + 1.0 ) );
   }
 }
 
-// Five equal entries split across ranks distinguish the local norm from the global norm and sum.
-// A rejected access is distinct from a valid empty view. All ranks agree before using the entries.
+// canAccess() distinguishes matching memory spaces from unsupported or mismatched spaces, and makeCompatibleVector()
+// creates an independent vector with the same partition.
 TEST_P( ParVectorMemorySpaceTest, CheckedEntryAccess )
 {
-  int rank = 0;
-  MPI_Comm_rank( MPI_COMM_WORLD, &rank );
   auto starts = GetRowStarts( MPI_COMM_WORLD, 1 );
   shared::ParVector v( shared::MemorySpace::Host, MPI_COMM_WORLD, 1, starts.GetData() );
   v.fill( 3.0 );
-  const auto valid = v.read<shared::MemorySpace::Host>();
-  ASSERT_TRUE( valid );
-  EXPECT_EQ( valid->size(), v.size() );
-  const bool previous_abort = axom::slic::isAbortOnErrorsEnabled();
-  axom::slic::disableAbortOnError();
-  int invalid = rank == 0 && !v.write<shared::MemorySpace::Dynamic>();
-  MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD );
-  if ( previous_abort ) {
-    axom::slic::enableAbortOnError();
-  }
-  EXPECT_EQ( invalid, 1 );
-  EXPECT_EQ( v.sum(), 3.0 );
+  EXPECT_TRUE( v.view().asConst().canAccess( shared::MemorySpace::Host ) );
+  EXPECT_FALSE( v.view().asConst().canAccess( shared::MemorySpace::Dynamic ) );
+  const auto valid = v.read();
+  EXPECT_EQ( valid.size(), v.localSize() );
+  EXPECT_EQ( v.globalSum(), 3.0 );
 
   auto compatible = v.makeCompatibleVector();
   EXPECT_TRUE( compatible.compatible( v ) );
   compatible.fill( 2.0 );
-  EXPECT_EQ( compatible.sum(), 2.0 );
-  EXPECT_EQ( v.sum(), 3.0 );
+  EXPECT_EQ( compatible.globalSum(), 2.0 );
+  EXPECT_EQ( v.globalSum(), 3.0 );
 }
 
 // Record the settings inside MFEM's multiplication, since the caller's settings must be restored on return.
@@ -411,11 +398,11 @@ TEST_P( ParVectorMemorySpaceTest, ExternalDevicePreference )
   const bool preference = space == shared::MemorySpace::Host;
   external->UseDevice( preference );
   shared::ParVectorView v( *external );
-  EXPECT_EQ( v.sum(), 10.0 );
+  EXPECT_EQ( v.globalSum(), 10.0 );
   EXPECT_EQ( v.dot( v ), 20.0 );
   EXPECT_EQ( external->UseDevice(), preference );
   v.fill( 3.0 );
-  EXPECT_EQ( v.sum(), 15.0 );
+  EXPECT_EQ( v.globalSum(), 15.0 );
   EXPECT_EQ( external->UseDevice(), preference );
 }
 
@@ -425,9 +412,9 @@ TEST_P( ParVectorMemorySpaceTest, Reductions )
   auto starts = GetRowStarts( MPI_COMM_WORLD, global_size );
   shared::ParVector vector( GetParam(), MPI_COMM_WORLD, global_size, starts.GetData() );
   vector.fill( -2.0 );
-  EXPECT_NEAR( vector.localNormL2(), std::sqrt( 4.0 * vector.size() ), 1.0e-12 );
-  EXPECT_NEAR( vector.normL2(), std::sqrt( 4.0 * global_size ), 1.0e-12 );
-  EXPECT_EQ( vector.sum(), -10.0 );
+  EXPECT_NEAR( vector.localNormL2(), std::sqrt( 4.0 * vector.localSize() ), 1.0e-12 );
+  EXPECT_NEAR( vector.globalNormL2(), std::sqrt( 4.0 * global_size ), 1.0e-12 );
+  EXPECT_EQ( vector.globalSum(), -10.0 );
 }
 
 // Only standalone views may be rebound. Rebinding one must leave both owners attached to their original entries.
@@ -444,14 +431,14 @@ TEST_P( ParVectorMemorySpaceTest, ViewRebindingAndCloneOwnership )
   auto view = a.view();
   view = b.view();
   view.fill( 2.0 );
-  EXPECT_EQ( a.sum(), 5.0 );
-  EXPECT_EQ( b.sum(), 10.0 );
+  EXPECT_EQ( a.globalSum(), 5.0 );
+  EXPECT_EQ( b.globalSum(), 10.0 );
   test_utils::ScopedHypreSettings policy( GetParam() );
   auto copy = b.copyToMfem();
   auto released = std::move( b ).intoMfem();
   EXPECT_EQ( copy.GetOwnership(), 1 );
   EXPECT_EQ( released->GetOwnership(), 1 );
-  EXPECT_EQ( shared::ConstParVectorView( copy ).sum(), 10.0 );
+  EXPECT_EQ( shared::ConstParVectorView( copy ).globalSum(), 10.0 );
 }
 
 // Every rank owns one distinct value. Global extrema must agree even on ranks without the extremal entry.
@@ -465,8 +452,8 @@ TEST_P( ParVectorMemorySpaceTest, DistributedExtrema )
   x.fill( rank + 1.0 );
   EXPECT_EQ( x.localMin(), rank + 1.0 );
   EXPECT_EQ( x.localMax(), rank + 1.0 );
-  EXPECT_EQ( x.min(), 1.0 );
-  EXPECT_EQ( x.max(), ranks );
+  EXPECT_EQ( x.globalMin(), 1.0 );
+  EXPECT_EQ( x.globalMax(), ranks );
 }
 
 // Adoption preserves the most recent values and selects the backend for the actual HYPRE allocation.
@@ -484,7 +471,7 @@ TEST_F( ParVectorTest, AdoptHostVector )
   shared::ParVector v( std::move( input ) );
   EXPECT_FALSE( v.copyToMfem().UseDevice() );
   EXPECT_EQ( v.memorySpace(), HostMemorySpace() );
-  EXPECT_EQ( v.sum(), 15.0 );
+  EXPECT_EQ( v.globalSum(), 15.0 );
 }
 
 // An MFEM object can own the HYPRE handle while the local data belongs to a separate array.
@@ -517,16 +504,16 @@ TEST_P( ParVectorMemorySpaceTest, View )
   const shared::ConstParVectorView& const_vector = v;
   shared::ConstParVectorView const_view( const_vector );
 
-  EXPECT_EQ( view.size(), v.size() );
+  EXPECT_EQ( view.localSize(), v.localSize() );
   EXPECT_EQ( view.memorySpace(), memory_space );
-  EXPECT_NEAR( view.max(), 1.0, 1e-12 );
-  EXPECT_EQ( const_view.size(), v.size() );
+  EXPECT_NEAR( view.globalMax(), 1.0, 1e-12 );
+  EXPECT_EQ( const_view.localSize(), v.localSize() );
   EXPECT_EQ( const_view.memorySpace(), memory_space );
   EXPECT_NEAR( const_view.dot( view ), 10.0, 1e-12 );
 
   // Operate on View
   shared::ParVector v2 = const_view * 2.0;
-  EXPECT_NEAR( v2.max(), 2.0, 1e-12 );
+  EXPECT_NEAR( v2.globalMax(), 2.0, 1e-12 );
 }
 
 // Test Accessors
@@ -543,14 +530,14 @@ TEST_P( ParVectorMemorySpaceTest, Accessors )
   shared::ParVector v( memory_space, MPI_COMM_WORLD, 10, row_starts.GetData() );
   v.fill( 0.0 );
   auto v_host = v.cloneTo( HostMemorySpace() );
-  if ( v_host.size() > 0 ) {
+  if ( v_host.localSize() > 0 ) {
     v_host.readWrite()[0] = 5.0;
     EXPECT_NEAR( v_host.read()[0], 5.0, 1e-12 );
   }
 
   v.fill( 3.0 );
-  EXPECT_NEAR( v.max(), 3.0, 1e-12 );
-  EXPECT_NEAR( v.min(), 3.0, 1e-12 );
+  EXPECT_NEAR( v.globalMax(), 3.0, 1e-12 );
+  EXPECT_NEAR( v.globalMin(), 3.0, 1e-12 );
 }
 
 // Test Addition and Subtraction
@@ -571,19 +558,19 @@ TEST_P( ParVectorMemorySpaceTest, AddSub )
 
   // v1 + v2
   shared::ParVector v3 = v1 + v2;
-  EXPECT_NEAR( v3.max(), 5.0, 1e-12 );
+  EXPECT_NEAR( v3.globalMax(), 5.0, 1e-12 );
 
   // v1 += v2
   v1 += v2;
-  EXPECT_NEAR( v1.max(), 5.0, 1e-12 );
+  EXPECT_NEAR( v1.globalMax(), 5.0, 1e-12 );
 
   // v1 - v2
   shared::ParVector v4 = v1 - v2;
-  EXPECT_NEAR( v4.max(), 2.0, 1e-12 );
+  EXPECT_NEAR( v4.globalMax(), 2.0, 1e-12 );
 
   // v1 -= v2
   v1 -= v2;
-  EXPECT_NEAR( v1.max(), 2.0, 1e-12 );
+  EXPECT_NEAR( v1.globalMax(), 2.0, 1e-12 );
 }
 
 // Test Scalar Multiplication
@@ -602,15 +589,15 @@ TEST_P( ParVectorMemorySpaceTest, ScalarMult )
 
   // v * s
   shared::ParVector v2 = v * 3.0;
-  EXPECT_NEAR( v2.max(), 6.0, 1e-12 );
+  EXPECT_NEAR( v2.globalMax(), 6.0, 1e-12 );
 
   // s * v
   shared::ParVector v3 = 4.0 * v;
-  EXPECT_NEAR( v3.max(), 8.0, 1e-12 );
+  EXPECT_NEAR( v3.globalMax(), 8.0, 1e-12 );
 
   // v *= s
   v *= 5.0;
-  EXPECT_NEAR( v.max(), 10.0, 1e-12 );
+  EXPECT_NEAR( v.globalMax(), 10.0, 1e-12 );
 }
 
 // Test Component-wise Multiplication and Division
@@ -631,19 +618,19 @@ TEST_P( ParVectorMemorySpaceTest, ComponentWise )
 
   // multiply
   shared::ParVector v3 = v1.multiply( v2 );
-  EXPECT_NEAR( v3.max(), 8.0, 1e-12 );
+  EXPECT_NEAR( v3.globalMax(), 8.0, 1e-12 );
 
   // multiply in-place
   v1.multiplyInPlace( v2 );
-  EXPECT_NEAR( v1.max(), 8.0, 1e-12 );
+  EXPECT_NEAR( v1.globalMax(), 8.0, 1e-12 );
 
   // divide
   shared::ParVector v4 = v1.divide( v2 );
-  EXPECT_NEAR( v4.max(), 2.0, 1e-12 );
+  EXPECT_NEAR( v4.globalMax(), 2.0, 1e-12 );
 
   // divide in-place
   v1.divideInPlace( v2 );
-  EXPECT_NEAR( v1.max(), 2.0, 1e-12 );
+  EXPECT_NEAR( v1.globalMax(), 2.0, 1e-12 );
 }
 
 // Test Inverse
@@ -662,19 +649,19 @@ TEST_P( ParVectorMemorySpaceTest, Inverse )
 
   // inverse
   shared::ParVector v2 = v1.inverse();
-  EXPECT_NEAR( v2.max(), 0.5, 1e-12 );
-  EXPECT_NEAR( v2.min(), 0.5, 1e-12 );
+  EXPECT_NEAR( v2.globalMax(), 0.5, 1e-12 );
+  EXPECT_NEAR( v2.globalMin(), 0.5, 1e-12 );
 
   // inverse in-place
   v1.inverseInPlace();
-  EXPECT_NEAR( v1.max(), 0.5, 1e-12 );
-  EXPECT_NEAR( v1.min(), 0.5, 1e-12 );
+  EXPECT_NEAR( v1.globalMax(), 0.5, 1e-12 );
+  EXPECT_NEAR( v1.globalMin(), 0.5, 1e-12 );
 
   // Test with zero and tolerance
   shared::ParVector v3( memory_space, MPI_COMM_WORLD, 10, row_starts.GetData() );
   v3.fill( 0.0 );
   v3.inverseInPlace( 1e-14 );
-  EXPECT_NEAR( v3.max(), 0.0, 1e-12 );
+  EXPECT_NEAR( v3.globalMax(), 0.0, 1e-12 );
 }
 
 // Test Move and Release
@@ -693,13 +680,13 @@ TEST_P( ParVectorMemorySpaceTest, MoveAndRelease )
 
   // Move constructor
   shared::ParVector v2( std::move( v1 ) );
-  EXPECT_NEAR( v2.max(), 7.0, 1e-12 );
+  EXPECT_NEAR( v2.globalMax(), 7.0, 1e-12 );
   EXPECT_EQ( std::move( v1 ).intoMfem(), nullptr );
 
   // Move assignment
   shared::ParVector v3( memory_space, MPI_COMM_WORLD, 10, row_starts.GetData() );
   v3 = std::move( v2 );
-  EXPECT_NEAR( v3.max(), 7.0, 1e-12 );
+  EXPECT_NEAR( v3.globalMax(), 7.0, 1e-12 );
   EXPECT_EQ( std::move( v2 ).intoMfem(), nullptr );
 
   // Release
@@ -724,12 +711,12 @@ TEST_P( ParVectorMemorySpaceTest, Fill )
   shared::ParVector v( memory_space, MPI_COMM_WORLD, 10, row_starts.GetData() );
 
   v.fill( 1.0 );
-  EXPECT_NEAR( v.max(), 1.0, 1e-12 );
-  EXPECT_NEAR( v.min(), 1.0, 1e-12 );
+  EXPECT_NEAR( v.globalMax(), 1.0, 1e-12 );
+  EXPECT_NEAR( v.globalMin(), 1.0, 1e-12 );
 
   v.fill( 2.5 );
-  EXPECT_NEAR( v.max(), 2.5, 1e-12 );
-  EXPECT_NEAR( v.min(), 2.5, 1e-12 );
+  EXPECT_NEAR( v.globalMax(), 2.5, 1e-12 );
+  EXPECT_NEAR( v.globalMin(), 2.5, 1e-12 );
 }
 
 // Copying local true-DOF values preserves the partition and rejects a different local size without changing entries.
@@ -738,17 +725,17 @@ TEST_P( ParVectorMemorySpaceTest, CopyLocalEntries )
   constexpr HYPRE_BigInt global_size = 10;
   auto row_starts = GetRowStarts( MPI_COMM_WORLD, global_size );
   shared::ParVector vector( GetParam(), MPI_COMM_WORLD, global_size, row_starts.GetData() );
-  mfem::Vector entries( vector.size() );
+  mfem::Vector entries( vector.localSize() );
   for ( int i = 0; i < entries.Size(); ++i ) {
     entries[i] = i + 1.0;
   }
   vector.copyFrom( entries );
   entries = 0.0;
-  mfem::Vector wrong_size( vector.size() + 1 );
+  mfem::Vector wrong_size( vector.localSize() + 1 );
   EXPECT_SLIC_ERROR( vector.copyFrom( wrong_size ) );
   EXPECT_EQ( vector.memorySpace(), GetParam() );
   auto host = vector.cloneTo( HostMemorySpace() );
-  ASSERT_EQ( host.size(), entries.Size() );
+  ASSERT_EQ( host.localSize(), entries.Size() );
   for ( int i = 0; i < entries.Size(); ++i ) {
     EXPECT_EQ( host.read()[i], i + 1.0 );
   }
@@ -770,23 +757,23 @@ TEST_P( ParVectorMemorySpaceTest, Copy )
 
   // Copy constructor
   shared::ParVector v2( v1 );
-  EXPECT_NEAR( v2.max(), 3.0, 1e-12 );
+  EXPECT_NEAR( v2.globalMax(), 3.0, 1e-12 );
 
   // Verify it's a deep copy
   v1.fill( 4.0 );
-  EXPECT_NEAR( v1.max(), 4.0, 1e-12 );
-  EXPECT_NEAR( v2.max(), 3.0, 1e-12 );
+  EXPECT_NEAR( v1.globalMax(), 4.0, 1e-12 );
+  EXPECT_NEAR( v2.globalMax(), 3.0, 1e-12 );
 
   // Copy assignment
   shared::ParVector v3( memory_space, MPI_COMM_WORLD, 10, row_starts.GetData() );
   v3.fill( 5.0 );
   v3 = v2;
-  EXPECT_NEAR( v3.max(), 3.0, 1e-12 );
+  EXPECT_NEAR( v3.globalMax(), 3.0, 1e-12 );
 
   // Verify deep copy for assignment
   v2.fill( 6.0 );
-  EXPECT_NEAR( v2.max(), 6.0, 1e-12 );
-  EXPECT_NEAR( v3.max(), 3.0, 1e-12 );
+  EXPECT_NEAR( v2.globalMax(), 6.0, 1e-12 );
+  EXPECT_NEAR( v3.globalMax(), 3.0, 1e-12 );
 }
 
 INSTANTIATE_TEST_SUITE_P( MemorySpaces, ParVectorMemorySpaceTest, testing::ValuesIn( SupportedMemorySpaces() ),

@@ -403,8 +403,8 @@ TEST_F( MfemResidualAndJacobianAssemblyTest, returns_zero_outputs_for_empty_or_r
   EXPECT_SLIC_ERROR( ( jacobian_assembler.view<size_geom_coords - 1, size_geom_coords, 4>() ) );
   const auto residual = residual_assembler.assemble();
   const auto df_dx = jacobian_assembler.assemble();
-  EXPECT_EQ( residual.size(), coordinate_space_->GetTrueVSize() );
-  EXPECT_EQ( residual.normL2(), 0.0 );
+  EXPECT_EQ( residual.localSize(), coordinate_space_->GetTrueVSize() );
+  EXPECT_EQ( residual.globalNormL2(), 0.0 );
   mfem::Vector direction( coordinate_space_->GetTrueVSize() ), action( coordinate_space_->GetTrueVSize() );
   direction = 1.0;
   ( df_dx * shared::localEntries( direction ) ).evalTo( action );
@@ -448,7 +448,7 @@ TEST_F( MfemResidualAndJacobianAssemblyTest, assembles_scalar_fields_and_dual_tr
   constexpr RealT column_weight_sum = pair_dofs * ( pair_dofs + 1 ) / 2.0;
   for ( IndexT field_index = 0; field_index < num_fields; ++field_index ) {
     SCOPED_TRACE( field_index );
-    const RealT global_sum = assembled_fields[field_index].values.sum();
+    const RealT global_sum = assembled_fields[field_index].values.globalSum();
     const RealT expected = global_pairs * node_weight_sum * factors[field_index];
     EXPECT_NEAR( global_sum, expected, assembly_tolerance );
     ( assembled_fields[field_index].jacobian * shared::localEntries( direction ) ).evalTo( action );
@@ -470,11 +470,11 @@ TEST_F( MfemResidualAndJacobianAssemblyTest, scalar_values_need_no_jacobian_data
   auto scalar_assembler = tribol::detail::makeScalarFieldVectorAssembler( dual_data, lower_mesh );
   EXPECT_SLIC_ERROR( ( scalar_assembler.view<ExecutionMode::Sequential, 2>() ) );
   const auto zero = scalar_assembler.assemble();
-  EXPECT_EQ( zero.normL2(), 0.0 );
+  EXPECT_EQ( zero.globalNormL2(), 0.0 );
   const auto pair_list = pairs();
   scalar_assembler.addPairs<ExecutionMode::Sequential, nodes_per_edge, 1>( pair_list, ScalarRowReader{} );
   const auto assembled_values = scalar_assembler.assemble();
-  const RealT global_sum = assembled_values.sum();
+  const RealT global_sum = assembled_values.globalSum();
   int local_pairs = pair_list.size();
   int global_pairs = 0;
   MPI_Allreduce( &local_pairs, &global_pairs, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
@@ -591,7 +591,7 @@ TEST_P( MfemMatrixAssemblyTest, composes_residual_and_jacobian_assembly_views )
     auto jacobian_only_assembler = tribol::detail::makeResidualJacobianAssembler(
         mfem_mesh_data, jacobian_data, lower_mesh, upper_mesh, pair_list.size(), allocator_id );
     const auto initial_residual = residual_only_assembler.assemble();
-    EXPECT_EQ( initial_residual.normL2(), 0.0 );
+    EXPECT_EQ( initial_residual.globalNormL2(), 0.0 );
     EXPECT_SLIC_ERROR(
         ( residual_only_assembler.addPairs<Exec, pair_dofs - 1, 2>( pair_list, ZeroResidualReader{} ) ) );
     constexpr IndexT size_geom_coords = pair_dofs / 2;
@@ -609,12 +609,12 @@ TEST_P( MfemMatrixAssemblyTest, composes_residual_and_jacobian_assembly_views )
     const auto expected_residual = reference_residual_assembler.assemble();
     auto residual_only_result = residual_only_assembler.assemble();
     residual_only_result -= expected_residual;
-    EXPECT_LT( residual_only_result.normL2(), assembly_tolerance );
-    EXPECT_EQ( initial_residual.normL2(), 0.0 );
-    EXPECT_GT( expected_residual.normL2(), 0.0 );
+    EXPECT_LT( residual_only_result.globalNormL2(), assembly_tolerance );
+    EXPECT_EQ( initial_residual.globalNormL2(), 0.0 );
+    EXPECT_GT( expected_residual.globalNormL2(), 0.0 );
     auto composed_residual_result = composed_residual_assembler.assemble();
     composed_residual_result -= expected_residual;
-    EXPECT_LT( composed_residual_result.normL2(), assembly_tolerance );
+    EXPECT_LT( composed_residual_result.globalNormL2(), assembly_tolerance );
     mfem::Vector direction( coordinate_space_->GetTrueVSize() ), expected_action( coordinate_space_->GetTrueVSize() ),
         action( coordinate_space_->GetTrueVSize() );
     direction = 1.0;
@@ -659,10 +659,10 @@ TEST_P( MfemMatrixAssemblyTest, assembles_scalar_fields_and_gradients )
     mfem::Vector expected_action( dual_size ), action( dual_size );
     for ( IndexT field = 0; field < num_fields; ++field ) {
       SCOPED_TRACE( field );
-      EXPECT_GT( sequential_fields[field].values.normL2(), 0.0 );
+      EXPECT_GT( sequential_fields[field].values.globalNormL2(), 0.0 );
       auto value_difference = backend_fields[field].values -
                               sequential_fields[field].values.cloneTo( backend_fields[field].values.memorySpace() );
-      EXPECT_LT( value_difference.normL2(), assembly_tolerance );
+      EXPECT_LT( value_difference.globalNormL2(), assembly_tolerance );
       ( sequential_fields[field].jacobian * shared::localEntries( direction ) ).evalTo( expected_action );
       ( backend_fields[field].jacobian * shared::localEntries( direction ) ).evalTo( action );
       action -= expected_action;

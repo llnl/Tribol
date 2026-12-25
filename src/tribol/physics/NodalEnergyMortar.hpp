@@ -204,10 +204,8 @@ struct NodalPenaltyEnforcement {
     static_assert( shared::isAccessible( space, nodal_exec ) );
     const auto& gap_values = quantities.weighted_gap.values;
     const auto& area_values = quantities.tributary_area.values;
-    const auto gap_entries = gap_values.template read<space>();
-    const auto area_entries = area_values.template read<space>();
-    int invalid =
-        algebra_memory_space != space || !gap_entries || !area_entries || !gap_values.compatible( area_values );
+    int invalid = algebra_memory_space != space || !gap_values.view().canAccess( space ) ||
+                  !area_values.view().canAccess( space ) || !gap_values.compatible( area_values );
     MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, gap_values.comm() );
     if ( invalid ) {
       SLIC_ERROR( "Nodal penalty vectors must have compatible layouts and memory spaces." );
@@ -219,24 +217,13 @@ struct NodalPenaltyEnforcement {
     auto d2energy_dweighted_gap2 = gap_values.makeCompatibleVector();
     auto d2energy_dweighted_gap_dtributary_area = gap_values.makeCompatibleVector();
     auto d2energy_dtributary_area2 = gap_values.makeCompatibleVector();
-    const auto gw = gap_weights.template write<space>();
-    const auto aw = area_weights.template write<space>();
-    const auto gg = d2energy_dweighted_gap2.template write<space>();
-    const auto ga = d2energy_dweighted_gap_dtributary_area.template write<space>();
-    const auto aa = d2energy_dtributary_area2.template write<space>();
-    invalid = !gw || !aw || !gg || !ga || !aa;
-    MPI_Allreduce( MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, gap_values.comm() );
-    if ( invalid ) {
-      SLIC_ERROR( "Unable to access nodal penalty output vectors." );
-      return {};
-    }
-    const auto weighted_gap = *gap_entries;
-    const auto area = *area_entries;
-    auto gap_weight = *gw;
-    auto area_weight = *aw;
-    auto gap_gap = *gg;
-    auto gap_area = *ga;
-    auto area_area = *aa;
+    const auto weighted_gap = gap_values.read();
+    const auto area = area_values.read();
+    auto gap_weight = gap_weights.write();
+    auto area_weight = area_weights.write();
+    auto gap_gap = d2energy_dweighted_gap2.write();
+    auto gap_area = d2energy_dweighted_gap_dtributary_area.write();
+    auto area_area = d2energy_dtributary_area2.write();
     const RealT penalty_stiffness = penalty;
     const RealT energy = GlobalScalarAssembler::sum<nodal_exec>(
         weighted_gap.size(),
@@ -299,7 +286,7 @@ struct NodalLagrangeMultiplierEnforcement {
       SLIC_ERROR( "Lagrange multiplier Energy Mortar requires LM values in ContactFormulationInputs." );
       return false;
     }
-    if ( inputs.multiplier->size() != submesh_data.GetSubmeshFESpace().GetTrueVSize() ) {
+    if ( inputs.multiplier->localSize() != submesh_data.GetSubmeshFESpace().GetTrueVSize() ) {
       SLIC_ERROR( "LM values must match dual true DOFs." );
       return false;
     }

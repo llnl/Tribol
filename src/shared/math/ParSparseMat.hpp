@@ -16,21 +16,21 @@
  * and MPI.
  *
  * ### Memory spaces and MFEM interoperability
- * Checked factories and tagged entry access return an empty optional on failure. Other algebra precondition
- * violations report a SLIC error and throw if SLIC returns, unless the operation explicitly documents a return.
- * `fromCSR()` checks input validity across ranks. Other collective algebra operations require callers to agree on
+ * Precondition violations report a SLIC error and throw `std::invalid_argument` if SLIC returns, unless the operation
+ * explicitly documents a return.
+ * `fromCSR()` checks input validity across ranks. Other collective operations require callers to agree on
  * input validity before calling.
- * Operands in every algebra operation must share the same concrete `shared::MemorySpace` (`Host`, `Device`, or
- * `Unified`), compatible MPI communicators and matching partitions. For `A * x`, the input uses the column partition
- * and the result uses the row partition. Transposition exchanges these roles. Checks compare global sizes and each
- * rank's own interval without gathering every rank's partition. GPU-enabled HYPRE provides either Device or Unified
- * storage depending on its build configuration. Unified matrix algebra defaults to GPU execution.
+ * Operands in every matrix and matrix-vector operation must share the same `shared::MemorySpace` (`Host`, `Device`, or
+ * `Unified`), compatible MPI communicators, and matching partitions. For `y = A * x`, `x` uses the column partition
+ * and `y` uses the row partition. Transposition exchanges these roles. Checks compare global sizes and each
+ * rank's own interval without gathering every rank's partition. GPU-enabled HYPRE provides either `Device` or `Unified`
+ * storage depending on its build configuration. Operations on `Unified` matrices default to GPU execution.
  * - `cloneTo(space)` creates an independent `ParSparseMat` copy (even when `space == memorySpace()`).
- * - `copyToMfem()` returns an independent `HypreMatrixHandle` in the caller's active HYPRE memory
- *   space.
- * - `intoMfem()` / `intoMfem(destination)` transfers ownership to an MFEM handle, copying only when the
- *   destination memory space differs. Activate the matching HYPRE policy before using or destroying the returned
- *   matrix.
+ * - `copyToMfem()` returns an independent `mfem::HypreParMatrix` copy in the caller's active HYPRE memory space, owned
+ *   by a `HypreMatrixHandle` (`std::unique_ptr` with a custom deleter that ensures HYPRE data is deleted under its
+ *   matching memory space).
+ * - `intoMfem()` / `intoMfem(destination)` transfers ownership to a `HypreMatrixHandle`, copying only when the
+ *   destination memory space differs. Activate the matching HYPRE policy before using the returned matrix.
  * - Adopting an `mfem::HypreParMatrix` into `ParSparseMat` requires MFEM/HYPRE to own the underlying CSR blocks and
  *   column map (and the HYPRE matrix handle, which MFEM does not expose publicly); use a view for externally owned
  *   matrices.
@@ -203,8 +203,8 @@ class ConstParSparseMatView {
 
   /**
    * @brief Identify the memory space of an existing MFEM HYPRE matrix without moving its data.
-   * @param matrix Matrix whose concrete HYPRE memory location is already established.
-   * @return Memory space matching the matrix's actual storage.
+   * @param matrix Matrix whose HYPRE memory location is already established.
+   * @return Memory space (`Host`, `Device`, or `Unified`) matching the matrix's storage.
    */
   static MemorySpace memorySpaceOf( const mfem::HypreParMatrix& matrix );
 
@@ -242,7 +242,7 @@ class ConstParSparseMatView {
   void validateMemorySpace() const;
   /**
    * @brief Validate both matrices and require identical memory spaces.
-   * @param other Second matrix in an algebra operation.
+   * @param other Second matrix in a matrix operation.
    */
   void validateMatchingMemorySpace( const ConstParSparseMatView& other ) const;
   /**
@@ -275,7 +275,7 @@ class ConstParSparseMatView {
    * @brief Make a newly allocated host HYPRE algebra result safe for MFEM ownership.
    *
    * MFEM operations such as ParMult(), RAP(), and Add() can return a HypreParMatrix whose arrays have mixed ownership.
-   * Numerical CSR arrays may be allocated and owned by HYPRE, partition arrays may be borrowed from an input matrix,
+   * Numerical CSR arrays may be allocated and owned by HYPRE, partition arrays may be owned by an input matrix,
    * and the off-diagonal column map may use either HYPRE or MFEM ownership conventions.
    *
    * This function makes the result self-contained and assigns ownership according to the allocator that must release
@@ -284,13 +284,13 @@ class ConstParSparseMatView {
    * - The off-diagonal column map is made MFEM-owned, copying it with MFEM's host allocator when necessary.
    * - Optional HYPRE row-nonzero metadata is removed.
    *
-   * Normal algebra implementations should call createOwnedHypreParMatrix(), which invokes this function automatically
+   * Normal matrix operations should call createOwnedHypreParMatrix(), which invokes this function automatically
    * for host-resident matrix results.
    *
-   * @warning Use only for newly allocated, host-resident algebra results. Do not use it to take ownership of borrowed
+   * @warning Use only for newly allocated, host-resident results. Do not use it to take ownership of externally owned
    * input matrices or device-resident data.
    *
-   * @param mat Newly allocated host-resident matrix returned by an MFEM/HYPRE algebra operation.
+   * @param mat Newly allocated host-resident matrix returned by an MFEM/HYPRE operation.
    * @param preserve_diag Keep the diagonal CSR ownership established by MFEM.
    */
   static void normalizeHostMatrixOwnership( mfem::HypreParMatrix* mat, bool preserve_diag = false );
@@ -312,7 +312,7 @@ class ConstParSparseMatView {
   /**
    * @brief Create a self-contained MFEM matrix under one HYPRE memory space.
    *
-   * Copies borrowed partition arrays and normalizes host array ownership before returning the matrix to its caller.
+   * Copies partition arrays into owned host storage and normalizes host array ownership before returning the matrix.
    *
    * @par Example
    * @code
@@ -377,7 +377,7 @@ class ConstParSparseMatView {
 class ParSparseMatView {
  public:
   /**
-   * @brief Wrap a mutable MFEM parallel matrix using its current residency.
+   * @brief Wrap a mutable MFEM parallel matrix using its current memory space.
    * @param matrix Matrix to reference without moving its data.
    */
   explicit ParSparseMatView( mfem::HypreParMatrix& matrix );
@@ -388,13 +388,6 @@ class ParSparseMatView {
 
   /// Scale the coefficients in place, preserving the sparsity pattern.
   void scaleInPlace( RealT scalar );
-
-  /** @brief Keep the partition arrays valid after the original arrays are destroyed. */
-  void copyPartition()
-  {
-    get().CopyRowStarts();
-    get().CopyColStarts();
-  }
 
   /**
    * @brief Eliminate local matrix rows in place.
@@ -458,18 +451,18 @@ class ParSparseMatView {
 };
 
 /**
- * @brief Move-only owning parallel sparse matrix with explicit host or device CSR storage.
+ * @brief Move-only owning parallel sparse matrix with explicit `Host`, `Device`, or `Unified` CSR storage.
  *
  * `memorySpace()` selects where the CSR row offsets, column indices, and coefficients reside. MPI row and column
  * partition arrays are copied into host-owned storage so their lifetime is independent of the MFEM finite-element
  * space used to construct the matrix. Use `view()` (or implicit conversion from an lvalue) for non-owning access,
  * `cloneTo()` for an independent copy in a chosen memory space, `copyToMfem()` for an independent
- * `mfem::HypreParMatrix` under the caller's active HYPRE policy, or `intoMfem()` to transfer ownership.
+ * `mfem::HypreParMatrix` copy in the caller's active HYPRE memory space, or `intoMfem()` to transfer ownership.
  */
 class ParSparseMat {
  public:
-  /// Views reference the MFEM object until it is destroyed, released or replaced.
-  /// A moved-from or released owner supports assignment, destruction and repeated release.
+  /// Views reference the MFEM object until it is destroyed, exported or replaced.
+  /// A moved-from or exported owner supports assignment, destruction and repeated `intoMfem()` calls.
   ParSparseMatView view() & { return ParSparseMatView( owned_mat_.get(), memory_space_ ); }
   ConstParSparseMatView view() const& { return ConstParSparseMatView( owned_mat_.get(), memory_space_ ); }
   ConstParSparseMatView view() const&& = delete;
@@ -479,7 +472,7 @@ class ParSparseMat {
 
   /** @brief Destroy the owned matrix under its actual HYPRE memory location. */
   ~ParSparseMat() = default;
-  /// Multiply all entries by the scalar without changing the sparsity pattern.
+  /// Multiply all entries in place by @p scalar without changing the sparsity pattern.
   ParSparseMat& operator*=( RealT scalar )
   {
     view().scaleInPlace( scalar );
@@ -487,7 +480,7 @@ class ParSparseMat {
   }
 
   /**
-   * @brief Take ownership of an MFEM matrix using its current residency.
+   * @brief Take ownership of an MFEM matrix using its current memory space.
    * @param mat Matrix whose ownership is transferred. It must own its HYPRE matrix and numerical arrays.
    * Use a view for externally managed storage.
    */
@@ -496,44 +489,43 @@ class ParSparseMat {
   explicit ParSparseMat( HypreMatrixHandle mat );
 
   /**
-   * @brief Collectively construct a distributed matrix from each rank's host CSR entries.
-   * @param space Destination memory space.
+   * @brief Collectively construct a matrix from each rank's host CSR entries.
+   * @param space Destination memory space (`Host`, `Device`, or `Unified`).
    * @param comm Matrix communicator. All ranks in this communicator must participate.
    * @param global_rows Global row count.
    * @param global_cols Global column count.
-   * @param csr Input entries.
+   * @param csr Input entries on this rank.
    * @param row_starts Row partition.
    * @param col_starts Column partition.
    * @return Independent matrix. If any rank supplies invalid CSR data or an unsupported memory space, all ranks
-   * report a SLIC error and return std::nullopt if the error handler returns.
+   * report a SLIC error and throw `std::invalid_argument` if the error handler returns.
    */
-  static std::optional<ParSparseMat> fromCSR( MemorySpace space, MPI_Comm comm, HYPRE_BigInt global_rows,
-                                              HYPRE_BigInt global_cols, HostCSRView csr, const HYPRE_BigInt* row_starts,
-                                              const HYPRE_BigInt* col_starts );
+  static ParSparseMat fromCSR( MemorySpace space, MPI_Comm comm, HYPRE_BigInt global_rows, HYPRE_BigInt global_cols,
+                               HostCSRView csr, const HYPRE_BigInt* row_starts, const HYPRE_BigInt* col_starts );
 
   /**
    * @brief Consume a finalized, owned local sparse block. All ranks must supply valid blocks.
-   * @param space Destination memory space.
+   * @param space Destination memory space (`Host`, `Device`, or `Unified`).
    * @param comm Matrix communicator.
    * @param global_rows Global row count.
    * @param global_cols Global column count.
    * @param row_starts Row partition.
    * @param col_starts Column partition.
    * @param block Local diagonal block.
-   * @return Independent matrix, or nullopt if local validation fails.
+   * @return Independent matrix. Reports a SLIC error and throws `std::invalid_argument` if local validation fails.
    */
-  static std::optional<ParSparseMat> fromLocalBlock( MemorySpace space, MPI_Comm comm, HYPRE_BigInt global_rows,
-                                                     HYPRE_BigInt global_cols, HYPRE_BigInt* row_starts,
-                                                     HYPRE_BigInt* col_starts, mfem::SparseMatrix&& block );
+  static ParSparseMat fromLocalBlock( MemorySpace space, MPI_Comm comm, HYPRE_BigInt global_rows,
+                                      HYPRE_BigInt global_cols, HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts,
+                                      mfem::SparseMatrix&& block );
 
   /**
-   * @brief Move ownership and residency from another matrix.
+   * @brief Move ownership and memory space from another matrix.
    * @param other Matrix to move from.
    */
   ParSparseMat( ParSparseMat&& other ) noexcept = default;
 
   /**
-   * @brief Replace this matrix with another matrix's ownership and residency.
+   * @brief Replace this matrix with another matrix's ownership and memory space.
    * @param other Matrix to move from.
    * @return This matrix.
    */
@@ -545,82 +537,87 @@ class ParSparseMat {
   /** @brief Owning parallel matrices cannot be copy-assigned implicitly. */
   ParSparseMat& operator=( const ParSparseMat& ) = delete;
 
-  /// @return Owned MFEM object in the active HYPRE memory space, or an empty handle.
+  /**
+   * @return Owned `mfem::HypreParMatrix` in the caller's active HYPRE memory space (or empty handle if empty), owned by
+   * a `std::unique_ptr` with a custom deleter that ensures the HYPRE data is deleted under its matching memory space.
+   */
   HypreMatrixHandle intoMfem() &&;
-  /// @param destination Required numerical memory space.
-  /// @return Owned MFEM object, or an empty handle on failure or if empty.
+  /**
+   * @param destination Required memory space (`Host`, `Device`, or `Unified`).
+   * @return Owned `mfem::HypreParMatrix` (or empty handle on failure or if empty), owned by a `std::unique_ptr` with a
+   * custom deleter that ensures the HYPRE data is deleted under its matching memory space.
+   */
   HypreMatrixHandle intoMfem( MemorySpace destination ) &&;
   /**
+   * @brief Replace this matrix with `this + other`.
    * @param other Matrix in the same memory space.
    * @return This matrix after addition.
    */
   ParSparseMat& operator+=( const ConstParSparseMatView& other );
-  /// Consume a temporary sparse matrix during addition.
+  /// Replace this matrix with `this + other`, consuming temporary @p other.
   ParSparseMat& operator+=( ParSparseMat&& other ) { return *this += other; }
   /**
+   * @brief Replace this matrix with `this - other`.
    * @param other Matrix in the same memory space.
    * @return This matrix after subtraction.
    */
   ParSparseMat& operator-=( const ConstParSparseMatView& other );
   /**
+   * @brief Replace this matrix with `this * other`.
    * @param other Right matrix in the same memory space.
    * @return This matrix after multiplication.
    */
   ParSparseMat& operator*=( const ConstParSparseMatView& other );
-  /// Accumulate @p other with its coefficient in the sparse addition.
+  /// Replace this matrix with `this + other`.
   ParSparseMat& operator+=( MatrixAction other );
-  /// Subtract @p other with its coefficient in the sparse addition.
+  /// Replace this matrix with `this - other`.
   ParSparseMat& operator-=( MatrixAction other );
-  /// Consume @p other before its storage expires.
+  /// Replace this matrix with `this - other`, consuming temporary @p other.
   ParSparseMat& operator-=( ParSparseMat&& other ) { return *this -= other; }
-  /// Multiply by @p other before its storage expires.
+  /// Replace this matrix with `this * other`, consuming temporary @p other.
   ParSparseMat& operator*=( ParSparseMat&& other ) { return *this *= other; }
 
   /**
-   * @brief Build a distributed diagonal matrix from one value and selected local rows.
-   * @param memory_space Destination memory space.
+   * @brief Build a diagonal matrix from one value and selected local rows.
+   * @param memory_space Destination memory space (`Host`, `Device`, or `Unified`).
    * @param comm MPI communicator.
    * @param global_size Global row and column count.
    * @param row_starts Global row partitioning copied into the result.
    * @param diagonal_value Value assigned to selected rows.
    * @param ordered_rows Selected local rows, or empty for every row.
    * @param skip_rows When true, selected rows are skipped instead of retained.
-   * @return Owned diagonal matrix using memory_space.
+   * @return Owned diagonal matrix in @p memory_space.
    */
   static ParSparseMat diagonalMatrix( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size,
                                       const mfem::Array<HYPRE_BigInt>& row_starts, RealT diagonal_value,
                                       const mfem::Array<int>& ordered_rows = mfem::Array<int>(),
                                       bool skip_rows = true );
   /**
-   * @brief Build a distributed diagonal matrix from one value and selected local rows.
-   * @param memory_space Destination memory space.
+   * @brief Build a diagonal matrix from one value and selected local rows.
+   * @param memory_space Destination memory space (`Host`, `Device`, or `Unified`).
    * @param comm MPI communicator.
    * @param global_size Global row and column count.
    * @param row_starts Global row partitioning copied into the result.
    * @param diagonal_value Value assigned to selected rows.
    * @param ordered_rows Selected local rows, or empty for every row.
    * @param skip_rows When true, selected rows are skipped instead of retained.
-   * @return Owned diagonal matrix using memory_space.
+   * @return Owned diagonal matrix in @p memory_space.
    */
   static ParSparseMat diagonalMatrix( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size,
                                       HYPRE_BigInt* row_starts, RealT diagonal_value,
                                       const mfem::Array<int>& ordered_rows = mfem::Array<int>(),
                                       bool skip_rows = true );
   /**
-   * @brief Build a distributed diagonal matrix from local vector values.
-   * @param memory_space Destination memory space.
+   * @brief Build a diagonal matrix from local vector values.
+   * @param memory_space Destination memory space (`Host`, `Device`, or `Unified`).
    * @param comm MPI communicator.
    * @param global_size Global row and column count.
    * @param row_starts Global row partitioning copied into the result.
    * @param diagonal_values Local diagonal values staged from host memory.
-   * @return Owned diagonal matrix using memory_space.
+   * @return Owned diagonal matrix in @p memory_space.
    */
   static ParSparseMat diagonalMatrix( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size,
                                       HYPRE_BigInt* row_starts, const mfem::Vector& diagonal_values );
-
-  /// @copydoc diagonalMatrix(MemorySpace,MPI_Comm,HYPRE_BigInt,HYPRE_BigInt*,const mfem::Vector&)
-  static ParSparseMat diagonalMatrix( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_size,
-                                      HYPRE_BigInt* row_starts, ConstParVectorView diagonal_values );
 
   /// Identify the storage of an existing MFEM object.
   static MemorySpace memorySpaceOf( const mfem::HypreParMatrix& object )
@@ -647,8 +644,6 @@ class ParSparseMat {
   ParSparseMat cloneTo( MemorySpace memory_space ) const { return view().cloneTo( memory_space ); }
   /** @copydoc ConstParSparseMatView::operator* */
   ParSparseMat operator*( RealT scalar ) const { return view().operator*( scalar ); }
-  /** @copydoc ParSparseMatView::copyPartition */
-  void copyPartition() { view().copyPartition(); }
   /** @copydoc ParSparseMatView::eliminateRows */
   void eliminateRows( const mfem::Array<int>& rows ) { view().eliminateRows( rows ); }
   /** @copydoc ParSparseMatView::eliminateRowsCols */
@@ -667,8 +662,8 @@ class ParSparseMat {
 
  private:
   friend class MatVecProduct;
-  friend ParSparseMat operator*( const ConstParSparseMatView&, const ConstParSparseMatView& );
-  MemorySpace memory_space_;  ///< Location of the owned numerical data.
+  friend ParSparseMat operator*( const ConstParSparseMatView& lhs, const ConstParSparseMatView& rhs );
+  MemorySpace memory_space_;  ///< Memory space of the owned numerical data.
 
   /**
    * @brief Check this rank's CSR entries against its portion of the matrix partitions.
@@ -713,7 +708,7 @@ class ParSparseMat {
   ParSparseMat( MemorySpace memory_space, MPI_Comm comm, HYPRE_BigInt global_num_rows, HYPRE_BigInt global_num_cols,
                 HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts, mfem::SparseMatrix&& diagonal_block );
 
-  /** @brief Take ownership of an internally created matrix whose residency is already known. */
+  /** @brief Take ownership of an internally created matrix whose memory space is already known. */
   ParSparseMat( MemorySpace memory_space, HypreMatrixHandle mat );
 
   friend class ConstParSparseMatView;
@@ -730,7 +725,7 @@ class ParSparseMat {
 };
 
 /**
- * @brief Hold a read-only matrix view in a target memory space, cloning only when residency differs.
+ * @brief Hold a read-only matrix view in a target memory space, cloning only when the memory space differs.
  *
  * When the input already resides in the requested memory space, this object references the input without copying and
  * the input must outlive this object. Otherwise it owns an independent clone in the requested memory space.
@@ -740,7 +735,7 @@ class ParSparseMatInSpace {
   /**
    * @brief Reference @p matrix directly when it already resides in @p space, or clone it into @p space.
    * @param matrix Matrix view to reference or clone.
-   * @param space Target concrete memory space.
+   * @param space Target memory space (`Host`, `Device`, or `Unified`).
    */
   ParSparseMatInSpace( ConstParSparseMatView matrix, MemorySpace space )
       : owned_( matrix.memorySpace() == space ? std::nullopt : std::optional<ParSparseMat>( matrix.cloneTo( space ) ) ),
@@ -761,14 +756,14 @@ class ParSparseMatInSpace {
   operator ConstParSparseMatView() const&& = delete;
 
  private:
-  std::optional<ParSparseMat> owned_;  ///< Independent clone when input residency differs from the target space.
+  std::optional<ParSparseMat> owned_;  ///< Independent clone when the input memory space differs from the target space.
   ConstParSparseMatView view_;         ///< View of the original matrix or the owned clone.
 };
 
 /**
  * @brief Reference @p matrix directly when it already resides in @p space, or own a clone in @p space.
  * @param matrix Matrix view to reference or clone.
- * @param space Target concrete memory space.
+ * @param space Target memory space (`Host`, `Device`, or `Unified`).
  * @return Scoped holder exposing a read-only view in @p space.
  */
 inline ParSparseMatInSpace inMemorySpace( ConstParSparseMatView matrix, MemorySpace space )
@@ -779,7 +774,7 @@ inline ParSparseMatInSpace inMemorySpace( ConstParSparseMatView matrix, MemorySp
 /**
  * @brief Reference an MFEM matrix directly when it already resides in @p space, or own a clone in @p space.
  * @param matrix External MFEM parallel matrix.
- * @param space Target concrete memory space.
+ * @param space Target memory space (`Host`, `Device`, or `Unified`).
  * @return Scoped holder exposing a read-only view in @p space.
  */
 inline ParSparseMatInSpace inMemorySpace( const mfem::HypreParMatrix& matrix, MemorySpace space )
@@ -835,45 +830,45 @@ inline MatrixAction operator*( RealT scale, MatrixAction action )
   return action;
 }
 
-/// Sum all entries in each row without exchanging vector entries.
-/// @param matrix Distributed input matrix.
+/// Sum all entries in each row without modifying @p matrix.
+/// @param matrix Input matrix.
 inline ParVector rowSums( ConstParSparseMatView matrix ) { return matrix.reduceRows( false ); }
-/// Extract the diagonal for matching partitions. Missing entries give zero.
-/// @param matrix Distributed input matrix.
+/// Extract the diagonal without modifying @p matrix. Missing diagonal entries give zero.
+/// @param matrix Input matrix with the same number of rows and columns on every MPI rank.
 inline ParVector diagonal( ConstParSparseMatView matrix ) { return matrix.reduceRows( true ); }
-/// Combine scaled sparse matrices.
-/// @param a Matrix operand.
+/// Return a newly allocated matrix `a + b` without modifying either operand.
+/// @param a First matrix operand.
 /// @param b Second matrix operand.
 inline ParSparseMat operator+( MatrixAction a, MatrixAction b ) { return a.plus( b ); }
-/// Subtract scaled sparse matrices.
-/// @param a Matrix operand.
+/// Return a newly allocated matrix `a - b` without modifying either operand.
+/// @param a First matrix operand.
 /// @param b Second matrix operand.
 inline ParSparseMat operator-( MatrixAction a, MatrixAction b ) { return a.plus( -1.0 * b ); }
-/// Combine a scaled matrix and an unscaled matrix with one sparse addition.
-/// @param a Matrix operand.
-/// @param b Second matrix operand.
+/// Return a newly allocated matrix `a + b` without modifying either operand.
+/// @param a Scaled or transposed matrix operand.
+/// @param b Unscaled matrix operand.
 inline ParSparseMat operator+( MatrixAction a, ConstParSparseMatView b ) { return a.plus( { b, false, 1.0 } ); }
-/// Add a scaled matrix to an unscaled matrix.
-/// @param a Matrix operand.
-/// @param b Second matrix operand.
+/// Return a newly allocated matrix `a + b` without modifying either operand.
+/// @param a Unscaled matrix operand.
+/// @param b Scaled or transposed matrix operand.
 inline ParSparseMat operator+( ConstParSparseMatView a, MatrixAction b ) { return b + a; }
-/// Subtract an unscaled matrix.
-/// @param a Matrix operand.
-/// @param b Second matrix operand.
+/// Return a newly allocated matrix `a - b` without modifying either operand.
+/// @param a Scaled or transposed matrix operand.
+/// @param b Unscaled matrix operand.
 inline ParSparseMat operator-( MatrixAction a, ConstParSparseMatView b ) { return a.plus( { b, false, -1.0 } ); }
-/// Subtract a scaled matrix.
-/// @param a Matrix operand.
-/// @param b Second matrix operand.
+/// Return a newly allocated matrix `a - b` without modifying either operand.
+/// @param a Unscaled matrix operand.
+/// @param b Scaled or transposed matrix operand.
 inline ParSparseMat operator-( ConstParSparseMatView a, MatrixAction b ) { return ( -1.0 * b ) + a; }
-/// Negate a sparse operator.
+/// Return a newly allocated negated copy `-a` without modifying @p a.
 /// @param a Matrix operand.
 inline ParSparseMat operator-( ConstParSparseMatView a ) { return a * ( -1.0 ); }
-/// Divide a sparse operator by a nonzero scalar.
-/// @param matrix Distributed input matrix.
+/// Return a newly allocated copy `matrix / divisor` without modifying @p matrix.
+/// @param matrix Input matrix.
 /// @param divisor Nonzero scalar. Zero reports a SLIC error.
 ParSparseMat operator/( ConstParSparseMatView matrix, RealT divisor );
 
-/// A diagonal operator referencing a distributed vector.
+/// A diagonal operator referencing a vector.
 struct Diagonal {
   ConstParVectorView values;  ///< Factors in global row order.
 };
@@ -956,17 +951,17 @@ LocalEntries localEntries( const mfem::Vector&& ) = delete;
  */
 class MatVecProduct {
  public:
-  /// Bind an input with a distributed partition.
+  /// Bind a parallel vector matching the matrix's column partition (row partition when transposed).
   /// @param action Matrix, orientation and coefficient.
-  /// @param input Distributed entries referenced until evaluation.
+  /// @param input Vector referenced until evaluation.
   MatVecProduct( MatrixAction action, ConstParVectorView input );
-  /// Bind local entries in the matrix domain (range for a transpose).
+  /// Bind local entries matching the matrix's column partition (row partition when transposed).
   /// @param action Matrix, orientation and coefficient.
   /// @param input Local entries referenced until evaluation.
   MatVecProduct( MatrixAction action, LocalEntries input );
 
-  /// Validate the distributed input layout.
-  /// @param input Distributed entries referenced until evaluation.
+  /// Bind an MFEM parallel vector matching the matrix's column partition (row partition when transposed).
+  /// @param input Vector referenced until evaluation.
   /// @param action Matrix and orientation defining the expected partition.
   MatVecProduct( MatrixAction action, const mfem::HypreParVector& input )
       : MatVecProduct( action, ConstParVectorView( input ) )

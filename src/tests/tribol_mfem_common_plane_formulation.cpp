@@ -719,7 +719,7 @@ TEST_P( MfemCommonPlaneTest, changes_jacobian_mode_without_changing_residuals )
   redecomposeAndUpdate();
   ASSERT_TRUE( couplingScheme().getContactFormulationResult().df_dx );
   const auto jacobian_mode_residual_difference = getMfemContactResidual( coupling_scheme_id ) - residual_only;
-  EXPECT_LT( jacobian_mode_residual_difference.normL2(), residual_tolerance );
+  EXPECT_LT( jacobian_mode_residual_difference.globalNormL2(), residual_tolerance );
   setMfemUseCommonPlaneFormulation( coupling_scheme_id, true, false );
 #else
   auto* residual_only_formulation = couplingScheme().getContactFormulation();
@@ -731,7 +731,7 @@ TEST_P( MfemCommonPlaneTest, changes_jacobian_mode_without_changing_residuals )
   redecomposeAndUpdate();
   EXPECT_FALSE( couplingScheme().getContactFormulationResult().df_dx );
   const auto restored_residual_difference = getMfemContactResidual( coupling_scheme_id ) - residual_only;
-  EXPECT_LT( restored_residual_difference.normL2(), residual_tolerance );
+  EXPECT_LT( restored_residual_difference.globalNormL2(), residual_tolerance );
   setMfemUseCommonPlaneFormulation( coupling_scheme_id, false );
   EXPECT_FALSE( couplingScheme().hasContactFormulation() );
   EXPECT_FALSE( couplingScheme().hasMfemJacobianData() );
@@ -753,7 +753,7 @@ TEST_P( MfemCommonPlaneTest, residual_only_returns_zero_for_open_contact )
   ASSERT_TRUE( couplingScheme().getContactFormulationResult().residual );
   EXPECT_FALSE( couplingScheme().getContactFormulationResult().df_dx );
   EXPECT_FALSE( couplingScheme().hasMfemJacobianData() );
-  EXPECT_LT( getMfemContactResidual( coupling_scheme_id ).normL2(), residual_tolerance );
+  EXPECT_LT( getMfemContactResidual( coupling_scheme_id ).globalNormL2(), residual_tolerance );
 }
 
 #ifdef TRIBOL_USE_ENZYME
@@ -885,7 +885,7 @@ TEST_P( MfemCommonPlaneTest, accepts_average_penalty_stiffness )
     // The configured stiffnesses 2 and 6 have arithmetic mean 4 and series stiffness 1.5.
     constexpr RealT stiffness_ratio = 4.0 / 1.5;
     *average_penalty_result.residual -= stiffness_ratio * series_penalty_residual;
-    EXPECT_LT( average_penalty_result.residual->normL2(), residual_tolerance );
+    EXPECT_LT( average_penalty_result.residual->globalNormL2(), residual_tolerance );
     mfem::Vector average_penalty_jacobian_action( average_penalty_result.df_dx->localHeight() );
     ( *average_penalty_result.df_dx * shared::localEntries( displacement_direction ) )
         .evalTo( average_penalty_jacobian_action );
@@ -915,17 +915,17 @@ TEST_P( MfemCommonPlaneTest, returns_owned_outputs_without_retaining_results )
   EXPECT_FALSE( retained_result.df_dp );
   EXPECT_FALSE( couplingScheme().getContactFormulationResult().residual );
   const shared::ParVector retained_residual_copy( *retained_result.residual );
-  ASSERT_GT( retained_residual_copy.normL2(), 0.0 );
+  ASSERT_GT( retained_residual_copy.globalNormL2(), 0.0 );
 
   auto subsequent_result = couplingScheme().getContactFormulation()->computeNodalResiduals(
       couplingScheme().getMesh1().getView(), couplingScheme().getMesh2().getView(), {} );
   auto subsequent_residual_difference = *subsequent_result.residual;
   subsequent_residual_difference -= retained_residual_copy;
-  EXPECT_LT( subsequent_residual_difference.normL2(), residual_tolerance );
+  EXPECT_LT( subsequent_residual_difference.globalNormL2(), residual_tolerance );
   couplingScheme().setContactFormulation( nullptr );
   auto retained_residual_difference = *retained_result.residual;
   retained_residual_difference -= retained_residual_copy;
-  EXPECT_EQ( retained_residual_difference.normL2(), 0.0 );
+  EXPECT_EQ( retained_residual_difference.globalNormL2(), 0.0 );
   mfem::Vector displacement_direction( retained_result.df_dx->localWidth() );
   mfem::Vector retained_jacobian_action( retained_result.df_dx->localHeight() );
   displacement_direction = 1.0;
@@ -953,14 +953,14 @@ TEST_P( MfemCommonPlaneTest, keeps_penalty_fixed_until_formulation_is_rebuilt )
   auto retained_penalty_result = couplingScheme().getContactFormulation()->computeNodalResiduals(
       couplingScheme().getMesh1().getView(), couplingScheme().getMesh2().getView(), {} );
   *retained_penalty_result.residual -= baseline_residual;
-  EXPECT_LT( retained_penalty_result.residual->normL2(), residual_tolerance );
+  EXPECT_LT( retained_penalty_result.residual->globalNormL2(), residual_tolerance );
 
   couplingScheme().invalidateContactFormulation();
   ASSERT_TRUE( couplingScheme().init() );
   auto rebuilt_penalty_result = couplingScheme().getContactFormulation()->computeNodalResiduals(
       couplingScheme().getMesh1().getView(), couplingScheme().getMesh2().getView(), {} );
   *rebuilt_penalty_result.residual -= 4.0 * baseline_residual;
-  EXPECT_LT( rebuilt_penalty_result.residual->normL2(), residual_tolerance );
+  EXPECT_LT( rebuilt_penalty_result.residual->globalNormL2(), residual_tolerance );
 }
 
 // Constants and scales set through the MFEM interface rebuild the formulation without changing the decomposition.
@@ -977,7 +977,7 @@ TEST_P( MfemCommonPlaneTest, uses_changed_constants_without_decomposition_refres
   auto changed_constants = couplingScheme().getContactFormulation()->computeNodalResiduals(
       couplingScheme().getMesh1().getView(), couplingScheme().getMesh2().getView(), {} );
   *changed_constants.residual -= 2.0 * baseline_residual;
-  EXPECT_LT( changed_constants.residual->normL2(), residual_tolerance );
+  EXPECT_LT( changed_constants.residual->globalNormL2(), residual_tolerance );
   setMfemKinematicPenaltyScale( coupling_scheme_id, 2.0, 2.0 );
   EXPECT_FALSE( couplingScheme().hasContactFormulation() );
   ASSERT_TRUE( couplingScheme().init() );
@@ -985,11 +985,11 @@ TEST_P( MfemCommonPlaneTest, uses_changed_constants_without_decomposition_refres
       couplingScheme().getMesh1().getView(), couplingScheme().getMesh2().getView(), {} );
   // Doubling both constants and both scales multiplies the effective series stiffness by four.
   *changed_constants_and_scales_result.residual -= 4.0 * baseline_residual;
-  EXPECT_LT( changed_constants_and_scales_result.residual->normL2(), residual_tolerance );
+  EXPECT_LT( changed_constants_and_scales_result.residual->globalNormL2(), residual_tolerance );
   RealT dt = 1.0;
   ASSERT_EQ( update( coupling_scheme_id, 0.0, dt ), 0 );
   const auto updated_residual_difference = getMfemContactResidual( coupling_scheme_id ) - 4.0 * baseline_residual;
-  EXPECT_LT( updated_residual_difference.normL2(), residual_tolerance );
+  EXPECT_LT( updated_residual_difference.globalNormL2(), residual_tolerance );
 }
 
 // Rejected constants must not clear the active formulation's registered constants or scales.
@@ -1045,7 +1045,7 @@ TEST_P( MfemCommonPlaneTest, constructs_with_scales_before_decomposition )
       couplingScheme().getMesh1().getView(), couplingScheme().getMesh2().getView(), {} );
   // Scaled constants 4 and 18 give stiffness 36/11; unscaled constants 2 and 6 give stiffness 1.5.
   *unscaled_penalty_result.residual -= 11.0 / 24.0 * scaled_penalty_residual;
-  EXPECT_LT( unscaled_penalty_result.residual->normL2(), residual_tolerance );
+  EXPECT_LT( unscaled_penalty_result.residual->globalNormL2(), residual_tolerance );
 }
 
 // Each scaled mesh penalty must be positive and finite before a new formulation can be constructed.
@@ -1208,7 +1208,7 @@ TEST_P( MfemCommonPlaneTest, rebuilds_and_restores_legacy_response )
   EXPECT_LT( parallelL2Norm( doubled_penalty_residual ), residual_tolerance );
   setMfemUseCommonPlaneFormulation( coupling_scheme_id, true );
   redecomposeAndUpdate();
-  EXPECT_GT( getMfemContactResidual( coupling_scheme_id ).normL2(), 0.0 );
+  EXPECT_GT( getMfemContactResidual( coupling_scheme_id ).globalNormL2(), 0.0 );
 }
 
 #endif  // TRIBOL_USE_ENZYME
@@ -1275,7 +1275,7 @@ TEST_P( MfemCommonPlaneTest, rejected_switch_keeps_active_formulation )
   redecomposeAndUpdate();
   EXPECT_EQ( couplingScheme().getContactFormulation(), retained_formulation );
   const auto restored_residual_difference = getMfemContactResidual( coupling_scheme_id ) - retained_residual;
-  EXPECT_LT( restored_residual_difference.normL2(), residual_tolerance );
+  EXPECT_LT( restored_residual_difference.globalNormL2(), residual_tolerance );
 }
 
 // Nonmatching boundaries with varying modulus exercise element IDs on both sides. A reference mesh twice as tall as
@@ -1673,7 +1673,7 @@ TEST( CommonPlaneSelection, evaluates_quadratic_residuals_and_jacobians_with_sub
   redecomposeAndUpdate();
   EXPECT_FALSE( getMfemDfDx( coupling_scheme_id ) );
   EXPECT_EQ( coupling_scheme.getMfemMeshData()->GetFaceOrder(), QUADRATIC_LAGRANGE );
-  EXPECT_GT( getMfemContactResidual( coupling_scheme_id ).normL2(), 0.0 );
+  EXPECT_GT( getMfemContactResidual( coupling_scheme_id ).globalNormL2(), 0.0 );
 
 #ifdef TRIBOL_USE_ENZYME
   const auto parallelL2Norm = []( const mfem::Vector& v ) {

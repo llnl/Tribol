@@ -22,9 +22,9 @@ ContactFormulationResult NodalPenaltyEnforcement::computeGaps( detail::EnergyMor
   const auto area = areas.read();
   auto gap = normalized_gap.readWrite();
   const bool use_device = normalized_gap.memorySpace() != MemorySpace::Host;
-  mfem::Array<int> open_nodes( normalized_gap.size() );
+  mfem::Array<int> open_nodes( normalized_gap.localSize() );
   auto* rows = open_nodes.Write( use_device );
-  mfem::forall_switch( use_device, normalized_gap.size(), [=] TRIBOL_HOST_DEVICE( int node ) {
+  mfem::forall_switch( use_device, normalized_gap.localSize(), [=] TRIBOL_HOST_DEVICE( int node ) {
     const bool open = gap[node] > 0.0;
     rows[node] = open ? node : -1;
     gap[node] = open || area[node] == 0.0 ? 0.0 : gap[node] / area[node];
