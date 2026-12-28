@@ -531,10 +531,10 @@ class ParSparseMat {
    */
   ParSparseMat& operator=( ParSparseMat&& other ) noexcept = default;
 
-  /** @brief Owning parallel matrices cannot be copied implicitly. */
+  /** @brief Copy construction is deleted to prevent accidental deep copies of large CSR matrices; use `cloneTo()`. */
   ParSparseMat( const ParSparseMat& ) = delete;
 
-  /** @brief Owning parallel matrices cannot be copy-assigned implicitly. */
+  /** @brief Copy assignment is deleted to prevent accidental deep copies of large CSR matrices; use `cloneTo()`. */
   ParSparseMat& operator=( const ParSparseMat& ) = delete;
 
   /**

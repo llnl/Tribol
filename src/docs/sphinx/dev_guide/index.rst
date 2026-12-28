@@ -16,4 +16,5 @@ procedures.
 .. toctree::
    :maxdepth: 2
 
+   parallel-algebra
    release
