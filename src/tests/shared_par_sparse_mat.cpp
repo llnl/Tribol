@@ -778,6 +778,30 @@ TEST_F( ParSparseMatTest, RejectExternalBlock )
   EXPECT_EQ( block.HostReadData()[0], 2.0 );
 }
 
+TEST_F( ParSparseMatTest, RejectBorrowedHypreMatrixHandle )
+{
+  test_utils::ScopedHypreSettings policy( HostMemorySpace() );
+  constexpr HYPRE_BigInt global_size = 4;
+  auto starts = GetRowStarts( MPI_COMM_WORLD, global_size );
+  auto original =
+      shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, global_size, starts, 3.0 ).copyToMfem();
+  auto* raw = static_cast<hypre_ParCSRMatrix*>( *original );
+
+  constexpr bool mfem_owns_hypre_handle = false;
+  auto borrowed = std::make_unique<mfem::HypreParMatrix>( raw, mfem_owns_hypre_handle );
+  EXPECT_SLIC_ERROR( shared::ParSparseMat{ std::move( borrowed ) } );
+
+  shared::HypreMatrixHandle reference( new mfem::HypreParMatrix() );
+  reference->MakeRef( *original );
+  EXPECT_SLIC_ERROR( shared::ParSparseMat{ std::move( reference ) } );
+
+  // Rejecting the borrowers must leave the original matrix usable and eligible for a zero-copy transfer.
+  shared::ParSparseMat owner( std::move( original ) );
+  EXPECT_EQ( rowSums( owner ).globalMin(), 3.0 );
+  auto released = std::move( owner ).intoMfem();
+  EXPECT_EQ( static_cast<hypre_ParCSRMatrix*>( *released ), raw );
+}
+
 #if defined( HYPRE_USING_HOST_MEMORY )
 // A logical device allocation is still CPU storage in a host-only HYPRE build.
 TEST_F( ParSparseMatTest, LogicalDeviceOnHost )

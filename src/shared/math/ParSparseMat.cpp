@@ -17,10 +17,25 @@ namespace shared {
 
 namespace {
 
+/// @param matrix MFEM wrapper being adopted.
+/// @return Whether destroying the wrapper also destroys the HYPRE matrix handle.
+bool ownsHypreMatrix( const mfem::HypreParMatrix& matrix );
+
+/// MFEM exposes ownership of the CSR arrays, but keeps the handle's ownership flag private. An explicit template
+/// instantiation can name that member so adoption can check it without assuming a memory layout or copying the matrix.
+/// @tparam OwnerFlag MFEM member that controls destruction of the HYPRE matrix handle.
+template <signed char mfem::HypreParMatrix::* OwnerFlag>
+struct HypreMatrixOwnership {
+  friend bool ownsHypreMatrix( const mfem::HypreParMatrix& matrix ) { return matrix.*OwnerFlag != 0; }
+};
+
+template struct HypreMatrixOwnership<&mfem::HypreParMatrix::ParCSROwner>;
+
 mfem::HypreParMatrix& RequireMatrix( mfem::HypreParMatrix* matrix )
 {
   detail::requireHypre( matrix && static_cast<hypre_ParCSRMatrix*>( *matrix ),
                         "An initialized MFEM HYPRE matrix is required." );
+  detail::requireHypre( ownsHypreMatrix( *matrix ), "Use a matrix view when MFEM borrows the HYPRE matrix handle." );
   return *matrix;
 }
 
