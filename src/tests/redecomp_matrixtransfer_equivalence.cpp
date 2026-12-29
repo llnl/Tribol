@@ -107,6 +107,42 @@ TEST( MatrixTransfer, dense_and_flat_overloads_match )
   EXPECT_LT( MaxAbsDiff( A, B ), 1.0e-13 );
 }
 
+TEST( MatrixTransfer, signed_edge_dofs_match_mfem_assembly )
+{
+  mfem::Mesh mesh = mfem::Mesh::MakeCartesian2D( 2, 2, mfem::Element::TRIANGLE );
+  mfem::ParMesh parent_mesh( MPI_COMM_WORLD, mesh );
+  RedecompMesh redecomp_mesh( parent_mesh );
+  mfem::ND_FECollection edges( 1, mesh.Dimension() );
+  mfem::ParFiniteElementSpace parent_space( &parent_mesh, &edges );
+  mfem::FiniteElementSpace redecomp_space( &redecomp_mesh, &edges );
+
+  // Distinct entries expose a misplaced row or column as well as a wrong orientation sign.
+  constexpr int edges_per_triangle = 3;
+  axom::Array<shared::RealT> flat_element{ 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0 };
+  mfem::DenseMatrix element_matrix( flat_element.data(), edges_per_triangle, edges_per_triangle );
+  mfem::SparseMatrix parent_block( parent_space.GetVSize() );
+  mfem::Array<int> vdofs;
+  for ( int e = 0; e < parent_space.GetNE(); ++e ) {
+    parent_space.GetElementVDofs( e, vdofs );
+    parent_block.AddSubMatrix( vdofs, vdofs, element_matrix );
+  }
+  parent_block.Finalize();
+  auto expected = shared::ParSparseMat::fromLocalBlock(
+      shared::MemorySpace::Host, MPI_COMM_WORLD, parent_space.GlobalVSize(), parent_space.GlobalVSize(),
+      parent_space.GetDofOffsets(), parent_space.GetDofOffsets(), std::move( parent_block ) );
+
+  MatrixTransfer transfer( parent_space, parent_space, redecomp_space, redecomp_space );
+  auto elements = ArrayUtility::IndexArray<int>( redecomp_space.GetNE() );
+  axom::Array<mfem::DenseMatrix> matrices( elements.size() );
+  matrices.fill( element_matrix );
+  EXPECT_EQ( MaxAbsDiff( transfer.TransferToParallel( elements, elements, matrices ), expected ), 0.0 );
+
+  // Every element uses the same matrix, so all offsets refer to the start of the flat buffer.
+  axom::Array<int> offsets( elements.size() );
+  offsets.fill( 0 );
+  EXPECT_EQ( MaxAbsDiff( transfer.TransferToParallel( elements, elements, flat_element, offsets ), expected ), 0.0 );
+}
+
 }  // namespace redecomp
 
 //------------------------------------------------------------------------------

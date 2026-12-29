@@ -218,10 +218,15 @@ shared::ParSparseMat MatrixTransfer::transferToHostMatrix(
           auto trial_elem_dofs = mfem::Array<HYPRE_BigInt>( &comm_data.recv_trial_elem_dofs[src][trial_dof_ct],
                                                             comm_data.recv_mat_sizes[src]( e, 1 ) );
           for ( int j{ 0 }; j < trial_elem_dofs.Size(); ++j ) {
+            const HYPRE_BigInt signed_col = trial_elem_dofs[j];
+            const HYPRE_BigInt col = signed_col < 0 ? -1 - signed_col : signed_col;
             for ( int i{ 0 }; i < test_elem_dofs.Size(); ++i ) {
-              triplets.push_back( { test_elem_dofs[i], trial_elem_dofs[j],
-                                    // Element matrix values are stored column major.
-                                    send_vals[dof_ct + i + j * test_elem_dofs.Size()] } );
+              const int signed_row = test_elem_dofs[i];
+              const int row = mfem::FiniteElementSpace::DecodeDof( signed_row );
+              // Reversing either basis function changes the entry's sign. Reversing both leaves it unchanged.
+              const bool opposite_orientations = ( signed_row < 0 ) != ( signed_col < 0 );
+              const RealT value = send_vals[dof_ct + i + j * test_elem_dofs.Size()];
+              triplets.push_back( { row, col, opposite_orientations ? -value : value } );
             }
           }
           trial_dof_ct += comm_data.recv_mat_sizes[src]( e, 1 );
@@ -442,7 +447,7 @@ MPIArray<HYPRE_BigInt> MatrixTransfer::buildRecvTrialElemDofs( const RedecompMes
   // Running count of number of DOFs in each send test/trial rank combo.  Used
   // in send_trial_dof_extents.
   auto trial_elem_offsets_dof_ct = MPIArray<int>( &getMPIUtility() );
-  // List of trial element global vtdofs corresponding to the element matrix
+  // List of signed global trial vdofs corresponding to the element matrix
   // entries to send to parent ranks.  The second column of send_mat_sizes
   // determines the offset for each trial element.  MPI communication is used
   // to turn this array into recv_trial_elem_dofs.
@@ -524,14 +529,12 @@ MPIArray<HYPRE_BigInt> MatrixTransfer::buildRecvTrialElemDofs( const RedecompMes
               auto int_dof_array = mfem::Array<int>( n_elem_dofs );
               parent_trial_fes_.GetElementVDofs( elem_id, int_dof_array );
               for ( int i{ 0 }; i < n_elem_dofs; ++i ) {
-                dof_array[i] = first_dof + static_cast<HYPRE_BigInt>( int_dof_array[i] );
+                // MFEM encodes a reversed DOF as -1 - index. Apply the rank offset to the decoded index so
+                // the receiving rank can recover both the global column and its orientation.
+                const int local_dof = int_dof_array[i];
+                const HYPRE_BigInt global_dof = first_dof + mfem::FiniteElementSpace::DecodeDof( local_dof );
+                dof_array[i] = local_dof < 0 ? -1 - global_dof : global_dof;
               }
-              // NOTE (EBC): this can probably be used when redecomp is GPU-ified
-              // auto dof_array_write = dof_array.HostWrite();
-              // auto int_dof_array_read = int_dof_array.HostRead();
-              // mfem::forall_switch( false, n_elem_dofs,
-              //                      [=] MFEM_HOST_DEVICE ( int i ) { dof_array_write[i] = first_dof +
-              //                      int_dof_array_read[i]; } );
             }
           }
 
