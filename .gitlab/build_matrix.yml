@@ -30,6 +30,7 @@ matrix-llvm_19_1_3_cuda-src:
   variables:
     COMPILER: "llvm@19.1.3_cuda"
     HOST_CONFIG: "matrix-toss_4_x86_64_ib-${COMPILER}.cmake"
+    EXTRA_CMAKE_OPTIONS: "-DENABLE_DOCS=OFF"
     ALLOC_TIME: "30"
   extends: .src_build_on_matrix
 

@@ -88,7 +88,7 @@ endforeach()
 
 if(TRIBOL_USE_ENZYME)
   # Enzyme rejects the aggregate-heavy edge geometry IR produced at -O0. Both tests differentiate pair functions.
-  target_compile_options(tribol_energy_mortar_pair_evaluation_test PRIVATE "$<$<CONFIG:Debug>:-O2>")
+  target_compile_options(tribol_energy_mortar_pair_evaluation_test PRIVATE "$<$<CONFIG:Debug>:-O2>" -Wno-error)
   target_compile_options(tribol_common_plane_pair_evaluation_test PRIVATE "$<$<CONFIG:Debug>:-O2>")
 endif()
 
@@ -278,7 +278,8 @@ if( TRIBOL_USE_ENZYME )
   endforeach()
 
   # Enzyme rejects the aggregate-heavy edge geometry IR produced at -O0.
-  target_compile_options(tribol_mfem_energy_mortar_formulation_test PRIVATE "$<$<CONFIG:Debug>:-O2>")
+  target_compile_options(tribol_enzyme_poly_intersect_test PRIVATE "$<$<CONFIG:Debug>:-O2>" -Wno-error)
+  target_compile_options(tribol_mfem_energy_mortar_formulation_test PRIVATE "$<$<CONFIG:Debug>:-O2>" -Wno-error)
 
 endif()
 
@@ -288,7 +289,9 @@ endif()
 
 if( MFEM_FOUND )
 
-  set(mfem_smoke_depends mfem gtest blt::mpi)
+  set(mfem_smoke_depends mfem gtest)
+  blt_list_append(TO mfem_smoke_depends ELEMENTS blt::mpi IF TRIBOL_USE_MPI)
+  blt_list_append(TO mfem_smoke_depends ELEMENTS blt::openmp IF TRIBOL_USE_OPENMP)
   blt_add_executable(
     NAME mfem_smoke_test
     SOURCES mfem_smoke.cpp

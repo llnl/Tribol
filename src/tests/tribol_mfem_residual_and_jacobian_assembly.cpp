@@ -663,9 +663,8 @@ TEST_P( MfemMatrixAssemblyTest, assembles_scalar_fields_and_gradients )
     for ( IndexT field = 0; field < num_fields; ++field ) {
       SCOPED_TRACE( field );
       EXPECT_GT( norm( sequential_fields[field].values.get() ), 0.0 );
-      auto value_difference = backend_fields[field].values.get();
-      value_difference -= sequential_fields[field].values.get();
-      EXPECT_LT( norm( value_difference ), assembly_tolerance );
+      auto value_difference = backend_fields[field].values - sequential_fields[field].values;
+      EXPECT_LT( norm( value_difference.get() ), assembly_tolerance );
       shared::ConstParSparseMatView( sequential_fields[field].jacobian.get() ).mult( direction, expected_action );
       shared::ConstParSparseMatView( backend_fields[field].jacobian.get() ).mult( direction, action );
       action -= expected_action;

@@ -168,6 +168,28 @@ TEST_F( ParVectorTest, DeviceConstructionCopyAndClonePreserveMemorySpace )
   EXPECT_EQ( restored_execution_policy, HYPRE_EXEC_HOST );
 }
 
+TEST_F( ParVectorTest, ReleasedHostVectorSupportsMfemAccessUnderDevicePolicy )
+{
+  constexpr HYPRE_BigInt global_size = 10;
+  constexpr mfem::real_t entry = 7.0;
+  auto row_starts = GetRowStarts( MPI_COMM_WORLD, global_size );
+  test_utils::ScopedHypreSettings caller_memory( DeviceMemorySpace() );
+  shared::ParVector vector( HostMemorySpace(), MPI_COMM_WORLD, global_size, row_starts.GetData() );
+  vector.fill( entry );
+  std::unique_ptr<mfem::HypreParVector> released( vector.release() );
+  ASSERT_NE( released, nullptr );
+
+  const auto& source = *released;
+  shared::ParVector clone( DeviceMemorySpace(), source );
+  EXPECT_EQ( shared::ConstParVectorView::memorySpaceOf( source ), HostMemorySpace() );
+  EXPECT_EQ( clone.max(), entry );
+
+  mfem::HypreParVector mfem_copy( source );
+  EXPECT_EQ( mfem_copy.Max(), entry );
+  EXPECT_EQ( shared::ConstParVectorView::memorySpaceOf( source ), DeviceMemorySpace() );
+  EXPECT_EQ( source.HostRead()[0], entry );
+}
+
 #endif
 
 TEST( MemorySpaceTest, ExecutionModesSelectConcreteMemory )
