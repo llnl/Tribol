@@ -128,6 +128,11 @@ Memory spaces and reading entries
 How ``MemorySpace`` maps to HYPRE
 ---------------------------------
 
+Before constructing or borrowing a ``Device`` or ``Unified`` vector or matrix, configure MFEM with the matching CUDA
+or HIP backend on every participating rank. Host algebra works with either a CPU or GPU backend. Call
+``mfem::Hypre::Init()`` after initializing MPI and selecting the MFEM backend so HYPRE uses the application's
+memory and execution policy.
+
 - **CPU-only HYPRE builds:** all HYPRE data lives in host memory and maps to ``MemorySpace::Host``. Asking for
   ``Device`` or ``Unified`` fails with an error.
 - **GPU HYPRE builds without unified memory:** CPU memory maps to ``MemorySpace::Host`` and GPU memory maps to

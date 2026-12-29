@@ -104,6 +104,7 @@ int main( int argc, char* argv[] )
   int result = 0;
 
   MPI_Init( &argc, &argv );
+  mfem::Hypre::Init();
 
   ::testing::InitGoogleTest( &argc, argv );
 
@@ -112,6 +113,7 @@ int main( int argc, char* argv[] )
 
   result = RUN_ALL_TESTS();
 
+  mfem::Hypre::Finalize();
   MPI_Finalize();
 
   return result;

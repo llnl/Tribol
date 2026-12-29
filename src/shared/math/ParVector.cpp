@@ -129,6 +129,7 @@ MemorySpace activeHypreMemorySpace() { return detail::HypreMemory::fromLocation(
 ConstParVectorView::ConstParVectorView( const mfem::HypreParVector& vector )
     : ConstParVectorView( &vector, memorySpaceOf( vector ) )
 {
+  detail::HypreMemory::validateForAlgebra( memory_space_ );
 }
 
 ConstParVectorView::ConstParVectorView( const mfem::HypreParVector* vec, MemorySpace memory_space )
@@ -137,7 +138,10 @@ ConstParVectorView::ConstParVectorView( const mfem::HypreParVector* vec, MemoryS
   validateMemorySpace();
 }
 
-ParVectorView::ParVectorView( mfem::HypreParVector& object ) : ParVectorView( &object, memorySpaceOf( object ) ) {}
+ParVectorView::ParVectorView( mfem::HypreParVector& object ) : ParVectorView( &object, memorySpaceOf( object ) )
+{
+  detail::HypreMemory::validateForAlgebra( memory_space_ );
+}
 
 MemorySpace ConstParVectorView::memorySpaceOf( const mfem::HypreParVector& vector )
 {

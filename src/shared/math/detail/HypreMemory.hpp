@@ -151,9 +151,34 @@ class HypreMemory {
     requireHypre( supported( memory_space ), "Unsupported HYPRE memory space for this build." );
   }
 
-  static HYPRE_MemoryLocation location( MemorySpace memory_space )
+  /// @param memory_space Storage used by the algebra operation.
+  /// @return Whether MFEM's forall_switch can launch the loop on the backend required by this storage.
+  static bool hasMfemBackend( MemorySpace memory_space )
+  {
+    if ( memory_space == MemorySpace::Host ) {
+      return true;
+    }
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED && defined( TRIBOL_USE_CUDA )
+    return mfem::Device::Allows( mfem::Backend::CUDA | mfem::Backend::RAJA_CUDA );
+#elif TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED && defined( TRIBOL_USE_HIP )
+    return mfem::Device::Allows( mfem::Backend::HIP | mfem::Backend::RAJA_HIP );
+#else
+    return false;
+#endif
+  }
+
+  /// @brief Reject GPU algebra before MFEM can run a host loop over HYPRE device entries.
+  /// @param memory_space Storage requested for an owner or detected in a borrowed MFEM object.
+  static void validateForAlgebra( MemorySpace memory_space )
   {
     validate( memory_space );
+    requireHypre( hasMfemBackend( memory_space ),
+                  "Device and Unified HYPRE algebra require the matching CUDA or HIP backend to be enabled in MFEM." );
+  }
+
+  static HYPRE_MemoryLocation location( MemorySpace memory_space )
+  {
+    validateForAlgebra( memory_space );
     return memory_space == MemorySpace::Host ? HYPRE_MEMORY_HOST : HYPRE_MEMORY_DEVICE;
   }
 

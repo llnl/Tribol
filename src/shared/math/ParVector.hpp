@@ -23,7 +23,8 @@
  * entries and validates matching memory spaces, communicators, and partitions without implicit data migration. In
  * host-only HYPRE builds, HYPRE allocations tagged as logical device memory reside on the host and are treated as
  * `MemorySpace::Host`. In GPU builds, HYPRE's logical device location represents either `Device` or `Unified` memory,
- * according to its build configuration. Operations on `Unified` vectors default to GPU execution.
+ * according to its build configuration. Configure MFEM with the matching CUDA or HIP backend before constructing or
+ * borrowing a `Device` or `Unified` vector. Operations on `Unified` vectors default to GPU execution.
  * - Adopting an MFEM vector requires ownership of its HYPRE object and entries. Adoption synchronizes the entries
  *   before setting the MFEM device preference for the vector's memory space.
  * - `view()` references the vector without copying. For a kernel, use a local `shared::Array1DView` in

@@ -371,7 +371,9 @@ TEST_F( MfemResidualAndJacobianAssemblyTest, assembles_prescribed_residual_and_n
   residual_difference -= *residual_reference;
   EXPECT_LT( norm( residual_difference ), assembly_tolerance );
   mfem::Vector jacobian_action( coordinate_space_->GetTrueVSize() );
-  ( *assembled_result.df_dx * true_direction ).evalTo( jacobian_action );
+  // MFEM can allocate the projected direction on the GPU even when this test assembles the Jacobian on the host.
+  const shared::ParVector jacobian_direction( assembled_result.df_dx->memorySpace(), true_direction );
+  ( *assembled_result.df_dx * jacobian_direction ).evalTo( jacobian_action );
   jacobian_action -= *action_reference;
   EXPECT_LT( norm( jacobian_action ), assembly_tolerance );
   int rank = 0;
@@ -690,9 +692,11 @@ INSTANTIATE_TEST_SUITE_P( host_backends, MfemMatrixAssemblyTest,
 int main( int argc, char** argv )
 {
   MPI_Init( &argc, &argv );
+  mfem::Hypre::Init();
   testing::InitGoogleTest( &argc, argv );
   axom::slic::SimpleLogger logger;
   const int test_status = RUN_ALL_TESTS();
+  mfem::Hypre::Finalize();
   MPI_Finalize();
   return test_status;
 }

@@ -24,7 +24,8 @@
  * `Unified`), compatible MPI communicators, and matching partitions. For `y = A * x`, `x` uses the column partition
  * and `y` uses the row partition. Transposition exchanges these roles. Checks compare global sizes and each
  * rank's own interval without gathering every rank's partition. GPU-enabled HYPRE provides either `Device` or `Unified`
- * storage depending on its build configuration. Operations on `Unified` matrices default to GPU execution.
+ * storage depending on its build configuration. Configure MFEM with the matching CUDA or HIP backend before
+ * constructing or borrowing a `Device` or `Unified` matrix. Operations on `Unified` matrices default to GPU execution.
  * - `cloneTo(space)` creates an independent `ParSparseMat` copy (even when `space == memorySpace()`).
  * - `copyToMfem()` returns an independent `mfem::HypreParMatrix` copy in the caller's active HYPRE memory space, owned
  *   by a `HypreMatrixHandle` (`std::unique_ptr` with a custom deleter that ensures HYPRE data is deleted under its

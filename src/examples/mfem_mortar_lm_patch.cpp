@@ -64,7 +64,7 @@
 int main( int argc, char** argv )
 {
   // initialize MPI
-  MPI_Init( &argc, &argv );
+  mfem::Mpi::Init( argc, argv );
   int rank;
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
 
@@ -114,6 +114,7 @@ int main( int argc, char** argv )
 
   // configure the devices available for MFEM kernel launches
   mfem::Device device( device_config );
+  mfem::Hypre::Init();
   if ( rank == 0 ) {
     device.Print();
   }
@@ -422,7 +423,6 @@ int main( int argc, char** argv )
 
   // Tribol cleanup: deletes the coupling schemes and clears associated memory.
   tribol::finalize();
-  MPI_Finalize();
 
   return 0;
 }

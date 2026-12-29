@@ -11,6 +11,7 @@ set(shared_headers
     common/ExecModel.hpp
     infrastructure/Profiling.hpp
     math/detail/HypreMemory.hpp
+    math/detail/HypreOwnership.hpp
     math/ParSparseMat.hpp
     math/ParVector.hpp
     mesh/MeshBuilder.hpp

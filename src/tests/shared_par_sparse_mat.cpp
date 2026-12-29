@@ -108,6 +108,46 @@ class ParSparseMatTest : public ::testing::Test {
 class ParSparseMatMemorySpaceTest : public ParSparseMatTest,
                                     public ::testing::WithParamInterface<shared::MemorySpace> {};
 
+TEST_F( ParSparseMatTest, MfemBackendForAlgebra )
+{
+  HYPRE_BigInt starts[] = { 0, 1 };
+  shared::ParVector host( HostMemorySpace(), MPI_COMM_SELF, 1, starts );
+  host.fill( 3.0 );
+  EXPECT_EQ( host.globalSum(), 3.0 );
+
+#if TRIBOL_HYPRE_UMPIRE_DEVICE_INTEROP_ENABLED
+  const auto space = test_utils::acceleratorMemorySpace();
+  if ( mfem::Device::Allows( mfem::Backend::CUDA | mfem::Backend::RAJA_CUDA | mfem::Backend::HIP |
+                             mfem::Backend::RAJA_HIP ) ) {
+    shared::ParVector vector( space, MPI_COMM_SELF, 1, starts );
+    vector.fill( 3.0 );
+    EXPECT_EQ( vector.globalSum(), 3.0 );
+    return;
+  }
+
+  EXPECT_SLIC_ERROR( shared::ParVector( space, MPI_COMM_SELF, 1, starts ) );
+  EXPECT_SLIC_ERROR( shared::ParSparseMat::diagonalMatrix( space, MPI_COMM_SELF, 1, starts, 1.0 ) );
+
+  // HYPRE can allocate GPU entries even when MFEM will run its loops on the CPU.
+  test_utils::ScopedHypreSettings gpu_storage( space );
+  auto vector = std::make_unique<mfem::HypreParVector>( MPI_COMM_SELF, 1, starts );
+  ASSERT_EQ( shared::ParVector::memorySpaceOf( *vector ), space );
+  EXPECT_SLIC_ERROR( shared::ConstParVectorView{ *vector } );
+  EXPECT_SLIC_ERROR( shared::ParVectorView{ *vector } );
+  EXPECT_SLIC_ERROR( shared::ParVector{ std::move( vector ) } );
+
+  const int row_offsets[] = { 0, 1 };
+  const HYPRE_BigInt columns[] = { 0 };
+  const shared::RealT values[] = { 1.0 };
+  auto matrix =
+      std::make_unique<mfem::HypreParMatrix>( MPI_COMM_SELF, 1, 1, 1, row_offsets, columns, values, starts, starts );
+  ASSERT_EQ( shared::ParSparseMat::memorySpaceOf( *matrix ), space );
+  EXPECT_SLIC_ERROR( shared::ConstParSparseMatView{ *matrix } );
+  EXPECT_SLIC_ERROR( shared::ParSparseMatView{ *matrix } );
+  EXPECT_SLIC_ERROR( shared::ParSparseMat{ std::move( matrix ) } );
+#endif
+}
+
 // MFEM must be able to use the released matrix under the caller's policy. Matching locations preserve the object.
 TEST_P( ParSparseMatMemorySpaceTest, ReleaseUsesCallerMemorySpace )
 {

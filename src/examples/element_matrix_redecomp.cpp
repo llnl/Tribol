@@ -48,7 +48,7 @@
 int main( int argc, char** argv )
 {
   // initialize MPI
-  MPI_Init( &argc, &argv );
+  mfem::Mpi::Init( argc, argv );
   int np, rank;
   MPI_Comm_size( MPI_COMM_WORLD, &np );
   MPI_Comm_rank( MPI_COMM_WORLD, &rank );
@@ -87,6 +87,7 @@ int main( int argc, char** argv )
 
   // configure the devices available for MFEM kernel launches
   mfem::Device device( device_config );
+  mfem::Hypre::Init();
   if ( rank == 0 ) {
     device.Print();
   }
@@ -174,9 +175,6 @@ int main( int argc, char** argv )
   redecomp::MPIUtility mpi_util( MPI_COMM_WORLD );
   diff = mpi_util.AllreduceValue( diff, MPI_MAX );
   SLIC_INFO_ROOT( axom::fmt::format( "max |M_diff| = {0:e}", diff ) );
-
-  // cleanup
-  MPI_Finalize();
 
   return 0;
 }

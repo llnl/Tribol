@@ -312,6 +312,7 @@ INSTANTIATE_TEST_SUITE_P( HigherOrder, HigherOrderMfemDataTest, testing::Values(
 int main( int argc, char* argv[] )
 {
   MPI_Init( &argc, &argv );
+  mfem::Hypre::Init();
   ::testing::InitGoogleTest( &argc, argv );
 
 #ifdef TRIBOL_USE_UMPIRE
@@ -320,6 +321,7 @@ int main( int argc, char* argv[] )
 
   axom::slic::SimpleLogger logger;
   const int result = RUN_ALL_TESTS();
+  mfem::Hypre::Finalize();
   MPI_Finalize();
   return result;
 }

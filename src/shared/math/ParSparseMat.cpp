@@ -29,6 +29,7 @@ mfem::HypreParMatrix& RequireMatrix( mfem::HypreParMatrix* matrix )
 ConstParSparseMatView::ConstParSparseMatView( const mfem::HypreParMatrix& matrix )
     : ConstParSparseMatView( &matrix, memorySpaceOf( matrix ) )
 {
+  detail::HypreMemory::validateForAlgebra( memory_space_ );
 }
 
 ConstParSparseMatView::ConstParSparseMatView( const mfem::HypreParMatrix* mat, MemorySpace memory_space )
@@ -40,6 +41,7 @@ ConstParSparseMatView::ConstParSparseMatView( const mfem::HypreParMatrix* mat, M
 ParSparseMatView::ParSparseMatView( mfem::HypreParMatrix& object )
     : ParSparseMatView( &object, memorySpaceOf( object ) )
 {
+  detail::HypreMemory::validateForAlgebra( memory_space_ );
 }
 
 HYPRE_MemoryLocation ConstParSparseMatView::getMemoryLocation( const mfem::HypreParMatrix* mat )
@@ -692,11 +694,11 @@ ParSparseMat ParSparseMat::fromCSR( MemorySpace space, MPI_Comm comm, HYPRE_BigI
 {
   detail::requireHypre( comm != MPI_COMM_NULL, "CSR matrix construction requires a valid MPI communicator." );
   // MFEM constructs the matrix collectively. If one rank rejects its input, its peers must also skip construction.
-  int all_inputs_valid = detail::HypreMemory::supported( space ) &&
+  int all_inputs_valid = detail::HypreMemory::supported( space ) && detail::HypreMemory::hasMfemBackend( space ) &&
                          validCSR( comm, global_rows, global_cols, csr, row_starts, col_starts );
   MPI_Allreduce( MPI_IN_PLACE, &all_inputs_valid, 1, MPI_INT, MPI_LAND, comm );
   detail::requireHypre( all_inputs_valid != 0,
-                        "At least one rank supplied invalid CSR data or an unsupported destination memory space." );
+                        "At least one rank has invalid CSR data, unsupported storage, or a missing MFEM backend." );
   return ParSparseMat( space, comm, csr.offsets.size() - 1, global_rows, global_cols, csr.offsets.data(),
                        csr.columns.data(), csr.values.data(), row_starts, col_starts );
 }
@@ -705,9 +707,10 @@ ParSparseMat ParSparseMat::fromLocalBlock( MemorySpace space, MPI_Comm comm, HYP
                                            HYPRE_BigInt global_cols, HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts,
                                            mfem::SparseMatrix&& block )
 {
-  detail::requireHypre( detail::HypreMemory::supported( space ) && comm != MPI_COMM_NULL && row_starts && col_starts &&
-                            block.Finalized() && block.OwnsGraph() && block.OwnsData(),
-                        "Expected an independently owned, finalized local sparse block." );
+  detail::HypreMemory::validateForAlgebra( space );
+  detail::requireHypre(
+      comm != MPI_COMM_NULL && row_starts && col_starts && block.Finalized() && block.OwnsGraph() && block.OwnsData(),
+      "Expected an independently owned, finalized local sparse block." );
   int rank = 0;
   if ( !HYPRE_AssumedPartitionCheck() ) {
     MPI_Comm_rank( comm, &rank );

@@ -1104,7 +1104,8 @@ TEST_P( MfemEnergyMortarFormulationTest, assembled_residual_and_jacobian_match_d
     EXPECT_NEAR( directional_residual, finite_difference_energy, 1.0e-5 );
 
     mfem::Vector jacobian_action( coordinate_space_->GetTrueVSize() );
-    ( *base_result.df_dx * coordinate_true_direction ).evalTo( jacobian_action );
+    const shared::ParVector jacobian_direction( base_result.df_dx->memorySpace(), coordinate_true_direction );
+    ( *base_result.df_dx * jacobian_direction ).evalTo( jacobian_action );
     auto finite_difference_residual = *forward_result.residual - *backward_result.residual;
     finite_difference_residual *= 1.0 / ( 2.0 * step );
     finite_difference_residual.addTo( jacobian_action, -1.0 );
@@ -1117,7 +1118,7 @@ TEST_P( MfemEnergyMortarFormulationTest, assembled_residual_and_jacobian_match_d
       ASSERT_TRUE( base_result.pressure_jacobian );
       EXPECT_GT( base_result.pressure->dot( *base_result.pressure ), 0.0 );
       mfem::Vector pressure_change( base_result.pressure->localSize() );
-      ( *base_result.pressure_jacobian * coordinate_true_direction ).evalTo( pressure_change );
+      ( *base_result.pressure_jacobian * jacobian_direction ).evalTo( pressure_change );
       auto finite_difference_pressure = *forward_result.pressure - *backward_result.pressure;
       finite_difference_pressure *= 1.0 / ( 2.0 * step );
       finite_difference_pressure.addTo( pressure_change, -1.0 );
@@ -1195,9 +1196,11 @@ INSTANTIATE_TEST_SUITE_P( enforcement, MfemEnergyMortarRegistrationTest,
 int main( int argc, char** argv )
 {
   MPI_Init( &argc, &argv );
+  mfem::Hypre::Init();
   ::testing::InitGoogleTest( &argc, argv );
   axom::slic::SimpleLogger logger;
   const int test_status = RUN_ALL_TESTS();
+  mfem::Hypre::Finalize();
   MPI_Finalize();
   return test_status;
 }

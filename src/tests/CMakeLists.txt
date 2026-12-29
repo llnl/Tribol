@@ -129,6 +129,14 @@ if ( TRIBOL_USE_MPI )
 
   endforeach()
 
+  if(ENABLE_CUDA OR ENABLE_HIP)
+    # MFEM selects its backend once per process. Run the same one-entry algebra test with its CPU backend.
+    blt_add_test(NAME shared_algebra_mfem_cpu
+                 COMMAND shared_par_sparse_mat_test --gtest_filter=ParSparseMatTest.MfemBackendForAlgebra
+                 NUM_MPI_TASKS 1)
+    set_tests_properties(shared_algebra_mfem_cpu PROPERTIES ENVIRONMENT "MFEM_DEVICE=cpu")
+  endif()
+
 endif()
 
 #------------------------------------------------------------------------------
