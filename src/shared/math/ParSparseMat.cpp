@@ -68,27 +68,32 @@ HYPRE_MemoryLocation ConstParSparseMatView::getMemoryLocation( const mfem::Hypre
   return hypre_mat == nullptr ? HYPRE_MEMORY_UNDEFINED : hypre_ParCSRMatrixMemoryLocation( hypre_mat );
 }
 
+bool ConstParSparseMatView::hasValidMemorySpace() const
+{
+  return mat_ && detail::HypreMemory::supported( memory_space_ ) &&
+         detail::HypreMemory::spaceOfLocation( getMemoryLocation( mat_ ) ) == memory_space_;
+}
+
 void ConstParSparseMatView::validateMemorySpace() const
 {
-  detail::requireHypre( mat_ && detail::HypreMemory::supported( memory_space_ ) &&
-                            detail::HypreMemory::spaceOfLocation( getMemoryLocation( mat_ ) ) == memory_space_,
-                        "ParSparseMat requires live storage in the recorded memory space." );
+  detail::requireHypre( hasValidMemorySpace(), "ParSparseMat requires live storage in the recorded memory space." );
 }
 
-void ConstParSparseMatView::validateMatchingMemorySpace( const ConstParSparseMatView& other ) const
+bool ConstParSparseMatView::hasMatchingMemorySpace( const ConstParSparseMatView& other ) const
 {
-  validateMemorySpace();
-  other.validateMemorySpace();
-  detail::requireHypre( memory_space_ == other.memory_space_,
-                        "ParSparseMat operands require identical memory spaces." );
+  return memory_space_ == other.memory_space_ && hasValidMemorySpace() && other.hasValidMemorySpace();
 }
 
-void ConstParSparseMatView::validateMatchingMemorySpace( const ConstParVectorView& vector ) const
+bool ConstParSparseMatView::checkCollectiveOperands( bool locally_valid ) const
 {
-  validateMemorySpace();
-  vector.validateMemorySpace();
-  detail::requireHypre( memory_space_ == vector.memorySpace(),
-                        "ParSparseMat and ParVector require identical memory spaces." );
+#ifdef TRIBOL_DEBUG
+  // When one rank rejects an operand, its peers must also stop before MFEM starts exchanging matrix entries.
+  int valid = locally_valid;
+  MPI_Allreduce( MPI_IN_PLACE, &valid, 1, MPI_INT, MPI_LAND, mat_->GetComm() );
+  return valid != 0;
+#else
+  return locally_valid;
+#endif
 }
 
 void ConstParSparseMatView::normalizeHostMatrixOwnership( mfem::HypreParMatrix* mat, bool preserve_diag )
@@ -151,8 +156,9 @@ ParSparseMat ConstParSparseMatView::operator*( RealT scalar ) const
 
 ParSparseMat operator*( const ConstParSparseMatView& lhs, const ConstParSparseMatView& rhs )
 {
-  lhs.validateMatchingMemorySpace( rhs );
-  detail::requireHypre( lhs.columnPartition() == rhs.rowPartition(), "Incompatible distributed matrix partitions." );
+  detail::requireHypre(
+      lhs.checkCollectiveOperands( lhs.hasMatchingMemorySpace( rhs ) && lhs.columnPartition() == rhs.rowPartition() ),
+      "Matrix product operands require matching memory spaces and inner partitions." );
   return ParSparseMat( lhs.memory_space_, ConstParSparseMatView::createOwnedHypreParMatrix( lhs.memory_space_, [&]() {
                          return mfem::ParMult( lhs.mat_, rhs.mat_, true );
                        } ) );
@@ -214,20 +220,19 @@ ParVector ConstParSparseMatView::reduceRows( bool diagonal_only ) const
   return result;
 }
 
-void ParSparseMatView::scaleDiagonal( const ConstParVectorView* left, const ConstParVectorView* right )
+void ParSparseMatView::scaleDiagonal( const ConstParVectorView* left, const ConstParVectorView* right,
+                                      bool feeds_matrix_product )
 {
-  if ( left ) {
-    asConst().validateMatchingMemorySpace( *left );
-    if ( left->memorySpace() != memory_space_ || left->partition() != asConst().rowPartition() ) {
-      detail::requireHypre( false, "Incompatible row factors." );
-    }
+  const auto matrix_view = asConst();
+  const bool row_factors_match =
+      !left || ( left->canAccess( memory_space_ ) && left->partition() == matrix_view.rowPartition() );
+  const bool column_factors_match =
+      !right || ( right->canAccess( memory_space_ ) && right->partition() == matrix_view.columnPartition() );
+  bool factors_match = row_factors_match && column_factors_match;
+  if ( right || feeds_matrix_product ) {
+    factors_match = matrix_view.checkCollectiveOperands( factors_match );
   }
-  if ( right ) {
-    asConst().validateMatchingMemorySpace( *right );
-    if ( right->memorySpace() != memory_space_ || right->partition() != asConst().columnPartition() ) {
-      detail::requireHypre( false, "Incompatible column factors." );
-    }
-  }
+  detail::requireHypre( factors_match, "Incompatible distributed diagonal factors." );
   ConstParSparseMatView::invokeWithHypreMemorySpace( memory_space_, [&]() {
     auto factors = []( const ConstParVectorView* v ) -> hypre_ParVector* {
       if ( !v ) {
@@ -260,9 +265,9 @@ ParSparseMat& ParSparseMat::operator=( const DiagonalProduct& p )
   p.scale( *this );
   return *this;
 }
-void DiagonalProduct::scale( ParSparseMat& result ) const
+void DiagonalProduct::scale( ParSparseMat& result, bool feeds_matrix_product ) const
 {
-  result.view().scaleDiagonal( left ? &*left : nullptr, right ? &*right : nullptr );
+  result.view().scaleDiagonal( left ? &*left : nullptr, right ? &*right : nullptr, feeds_matrix_product );
   if ( action.scale != 1.0 ) {
     result *= action.scale;
   }
@@ -275,17 +280,23 @@ DiagonalProduct operator*( DiagonalProduct p, Diagonal d )
 }
 ParSparseMat DiagonalProduct::eval() const
 {
+  constexpr bool feeds_matrix_product = false;
+  return scaledCopy( feeds_matrix_product );
+}
+ParSparseMat DiagonalProduct::scaledCopy( bool feeds_matrix_product ) const
+{
   auto result = action.transposed ? action.matrix.transpose() : action.matrix.cloneTo( action.matrix.memorySpace() );
-  scale( result );
+  scale( result, feeds_matrix_product );
   return result;
 }
 ParSparseMat DiagonalProduct::operator*( ConstParSparseMatView rhs ) const
 {
+  constexpr bool feeds_matrix_product = true;
   if ( action.transposed && right && !left ) {
-    ParSparseMat scaled = diag( *right ) * rhs;
+    auto scaled = ( diag( *right ) * rhs ).scaledCopy( feeds_matrix_product );
     return MatrixProduct{ action, scaled }.eval();
   }
-  return eval() * rhs;
+  return scaledCopy( feeds_matrix_product ) * rhs;
 }
 ParSparseMat operator/( ConstParSparseMatView matrix, RealT divisor )
 {
@@ -357,11 +368,10 @@ ParSparseMat ConstParSparseMatView::cloneTo( MemorySpace memory_space ) const
 ParSparseMat ConstParSparseMatView::rap( const ConstParSparseMatView& matrix,
                                          const ConstParSparseMatView& prolongation )
 {
-  matrix.validateMatchingMemorySpace( prolongation );
-  detail::requireHypre( matrix.columnPartition() == prolongation.rowPartition(),
-                        "Incompatible distributed matrix partitions." );
-  detail::requireHypre( matrix.rowPartition() == prolongation.rowPartition(),
-                        "Incompatible distributed matrix partitions." );
+  detail::requireHypre( matrix.checkCollectiveOperands( matrix.hasMatchingMemorySpace( prolongation ) &&
+                                                        matrix.columnPartition() == prolongation.rowPartition() &&
+                                                        matrix.rowPartition() == prolongation.rowPartition() ),
+                        "Galerkin product operands require matching memory spaces and inner partitions." );
   if ( detail::HypreMemory::usesDevice( matrix.memorySpace() ) ) {
     auto matrix_times_prolongation = matrix * prolongation;
     auto prolongation_transpose = prolongation.transpose();
@@ -376,12 +386,11 @@ ParSparseMat ConstParSparseMatView::rap( const ConstParSparseMatView& restrictio
                                          const ConstParSparseMatView& matrix,
                                          const ConstParSparseMatView& prolongation )
 {
-  matrix.validateMatchingMemorySpace( restriction_transpose );
-  detail::requireHypre( matrix.rowPartition() == restriction_transpose.rowPartition(),
-                        "Incompatible distributed matrix partitions." );
-  matrix.validateMatchingMemorySpace( prolongation );
-  detail::requireHypre( matrix.columnPartition() == prolongation.rowPartition(),
-                        "Incompatible distributed matrix partitions." );
+  detail::requireHypre( matrix.checkCollectiveOperands( matrix.hasMatchingMemorySpace( restriction_transpose ) &&
+                                                        matrix.hasMatchingMemorySpace( prolongation ) &&
+                                                        matrix.rowPartition() == restriction_transpose.rowPartition() &&
+                                                        matrix.columnPartition() == prolongation.rowPartition() ),
+                        "Triple product operands require matching memory spaces and inner partitions." );
   if ( detail::HypreMemory::usesDevice( matrix.memorySpace() ) ) {
     auto matrix_times_prolongation = matrix * prolongation;
     auto restriction = restriction_transpose.transpose();
@@ -433,63 +442,55 @@ ParSparseMat MatrixAction::eval() const
 
 MatVecProduct::MatVecProduct( MatrixAction action, LocalEntries input ) : action_( action ), input_( &input.vector )
 {
+#ifndef TRIBOL_DEBUG
+  // Debug builds report input errors at collective evaluation so binding a deferred expression stays local.
   const auto& matrix = action.matrix;
   matrix.validateMemorySpace();
   if ( input.vector.Size() != ( action.transposed ? matrix.localHeight() : matrix.localWidth() ) ) {
     SLIC_ERROR( "Matrix-vector input has the wrong local size." );
     input_ = nullptr;
   }
+#endif
 }
 
 MatVecProduct::MatVecProduct( MatrixAction action, ConstParVectorView input )
     : MatVecProduct( action, localEntries( input.get() ) )
 {
-  action.matrix.validateMatchingMemorySpace( input );
+  distributed_input_ = input;
+#ifndef TRIBOL_DEBUG
+  detail::requireHypre( input.canAccess( action.matrix.memorySpace() ),
+                        "ParSparseMat and ParVector require identical memory spaces." );
   const auto expected = action.transposed ? action.matrix.rowPartition() : action.matrix.columnPartition();
   if ( input.partition() != expected ) {
     SLIC_ERROR( "Matrix-vector input has the wrong partition." );
     input_ = nullptr;
   }
-  distributed_input_ = &input.get();
+#endif
 }
 
-bool MatVecProduct::validInput() const
+bool MatVecProduct::validForEvaluation( bool output_matches ) const
 {
-  if ( !input_ ) {
-    return false;
-  }
   const auto& matrix = action_.matrix;
-  matrix.validateMemorySpace();
-  if ( input_->Size() != ( action_.transposed ? matrix.localHeight() : matrix.localWidth() ) ) {
-    return false;
-  }
-  if ( distributed_input_ ) {
-    const ConstParVectorView input( *distributed_input_ );
-    return input.canAccess( matrix.memorySpace() ) &&
-           input.partition() == ( action_.transposed ? matrix.rowPartition() : matrix.columnPartition() );
-  }
-  return true;
+  const bool input_matches =
+      matrix.hasValidMemorySpace() && input_ &&
+      input_->Size() == ( action_.transposed ? matrix.localHeight() : matrix.localWidth() ) &&
+      ( !distributed_input_ || ( distributed_input_->canAccess( matrix.memorySpace() ) &&
+                                 distributed_input_->partition() ==
+                                     ( action_.transposed ? matrix.rowPartition() : matrix.columnPartition() ) ) );
+  return matrix.checkCollectiveOperands( input_matches && output_matches );
 }
 
-bool MatVecProduct::compatible( ConstParVectorView output ) const
+bool MatVecProduct::outputMatches( ConstParVectorView output ) const
 {
-  const auto expected = action_.transposed ? action_.matrix.columnPartition() : action_.matrix.rowPartition();
-  return validInput() && output.canAccess( action_.matrix.memorySpace() ) && output.partition() == expected;
+  const auto& matrix = action_.matrix;
+  const int rows = action_.transposed ? matrix.localWidth() : matrix.localHeight();
+  return output.canAccess( matrix.memorySpace() ) && output.localSize() == rows &&
+         output.partition() == ( action_.transposed ? matrix.columnPartition() : matrix.rowPartition() );
 }
 
 void MatVecProduct::apply( mfem::Vector& output, RealT alpha, RealT beta ) const
 {
   const auto& matrix = action_.matrix;
-  matrix.validateMemorySpace();
-  if ( !validInput() ) {
-    SLIC_ERROR( "Matrix-vector input size changed before evaluation." );
-    return;
-  }
-  const int rows = action_.transposed ? matrix.localWidth() : matrix.localHeight();
-  if ( output.Size() != rows ) {
-    SLIC_ERROR( "Matrix-vector output has the wrong local size." );
-    return;
-  }
   ConstParSparseMatView::invokeWithHypreMemorySpace( matrix.memorySpace(), [&]() {
     // MFEM requires disjoint input and output. Copy only when the same vector appears on both sides.
     mfem::Vector saved;
@@ -507,43 +508,57 @@ void MatVecProduct::apply( mfem::Vector& output, RealT alpha, RealT beta ) const
 
 void MatVecProduct::evalTo( mfem::HypreParVector& output ) const
 {
-  if ( !compatible( ConstParVectorView( output ) ) ) {
-    SLIC_ERROR( "Incompatible distributed output vector." );
+  if ( !validForEvaluation( outputMatches( ConstParVectorView( output ) ) ) ) {
+    SLIC_ERROR( "Incompatible distributed matrix-vector operands." );
     return;
   }
   apply( output, 1.0, 0.0 );
 }
 
-void MatVecProduct::evalTo( mfem::Vector& output ) const { apply( output, 1.0, 0.0 ); }
+void MatVecProduct::evalTo( mfem::Vector& output ) const
+{
+  const int rows = action_.transposed ? action_.matrix.localWidth() : action_.matrix.localHeight();
+  if ( !validForEvaluation( output.Size() == rows ) ) {
+    SLIC_ERROR( "Incompatible matrix-vector input or output size." );
+    return;
+  }
+  apply( output, 1.0, 0.0 );
+}
+
+ParVector MatVecProduct::evalWithValidInput() const
+{
+  auto result = action_.transposed ? action_.matrix.domainVector() : action_.matrix.rangeVector();
+  apply( *result.owned_vec_, 1.0, 0.0 );
+  return result;
+}
 
 ParVector MatVecProduct::eval() const
 {
-  detail::requireHypre( validInput(), "Invalid matrix-vector input." );
-  auto result = action_.transposed ? action_.matrix.domainVector() : action_.matrix.rangeVector();
-  evalTo( *result.owned_vec_ );
-  return result;
+  detail::requireHypre( validForEvaluation(), "Invalid matrix-vector input." );
+  return evalWithValidInput();
 }
 
 ParVector::ParVector( const MatVecProduct& product ) : ParVector( product.eval() ) {}
 
 ParVector& ParVector::operator=( const MatVecProduct& product )
 {
-  if ( !product.validInput() ) {
+  if ( !product.validForEvaluation() ) {
     SLIC_ERROR( "Invalid matrix-vector input." );
     return *this;
   }
-  if ( !owned_vec_ || !product.compatible( *this ) ) {
-    return *this = product.eval();
+  if ( !owned_vec_ || !product.outputMatches( *this ) ) {
+    return *this = product.evalWithValidInput();
   }
-  product.evalTo( *owned_vec_ );
+  product.apply( *owned_vec_, 1.0, 0.0 );
   return *this;
 }
 
 ParVector MatVecUpdate::eval() const
 {
-  detail::requireHypre( product.compatible( addend.vector ), "Incompatible matrix-vector update." );
+  detail::requireHypre( product.validForEvaluation( product.outputMatches( addend.vector ) ),
+                        "Incompatible matrix-vector update." );
   auto result = addend.vector.cloneTo( addend.vector.memorySpace() );
-  result.accumulate( *this );
+  product.apply( *result.owned_vec_, 1.0, addend.scale );
   return result;
 }
 ParVector& ParVector::operator=( const MatVecUpdate& update )
@@ -556,7 +571,7 @@ ParVector& ParVector::operator=( const MatVecUpdate& update )
 }
 void ParVector::accumulate( const MatVecUpdate& update )
 {
-  if ( !update.product.compatible( *this ) ) {
+  if ( !update.product.validForEvaluation( update.product.outputMatches( *this ) ) ) {
     SLIC_ERROR( "Incompatible update destination." );
     return;
   }
@@ -565,7 +580,7 @@ void ParVector::accumulate( const MatVecUpdate& update )
 
 ParVector& ParVector::operator+=( const MatVecProduct& product )
 {
-  if ( !product.compatible( *this ) ) {
+  if ( !product.validForEvaluation( product.outputMatches( *this ) ) ) {
     SLIC_ERROR( "Incompatible product destination." );
     return *this;
   }
@@ -575,7 +590,7 @@ ParVector& ParVector::operator+=( const MatVecProduct& product )
 
 ParVector& ParVector::operator-=( const MatVecProduct& product )
 {
-  if ( !product.compatible( *this ) ) {
+  if ( !product.validForEvaluation( product.outputMatches( *this ) ) ) {
     SLIC_ERROR( "Incompatible product destination." );
     return *this;
   }
@@ -618,9 +633,10 @@ ParVector operator-( const MatVecProduct& lhs, ConstParVectorView rhs ) { return
 ParSparseMat ConstParSparseMatView::add( RealT alpha, const ConstParSparseMatView& lhs, RealT beta,
                                          const ConstParSparseMatView& rhs )
 {
-  lhs.validateMatchingMemorySpace( rhs );
-  detail::requireHypre( lhs.rowPartition() == rhs.rowPartition(), "Incompatible distributed matrix partitions." );
-  detail::requireHypre( lhs.columnPartition() == rhs.columnPartition(), "Incompatible distributed matrix partitions." );
+  detail::requireHypre(
+      lhs.checkCollectiveOperands( lhs.hasMatchingMemorySpace( rhs ) && lhs.rowPartition() == rhs.rowPartition() &&
+                                   lhs.columnPartition() == rhs.columnPartition() ),
+      "Matrix addition requires matching memory spaces and row and column partitions." );
   return ParSparseMat( lhs.memory_space_, createOwnedHypreParMatrix( lhs.memory_space_, [&]() {
                          return mfem::Add( alpha, *lhs.mat_, beta, *rhs.mat_ );
                        } ) );
@@ -711,9 +727,33 @@ ParSparseMat ParSparseMat::fromCSR( MemorySpace space, MPI_Comm comm, HYPRE_BigI
   // MFEM constructs the matrix collectively. If one rank rejects its input, its peers must also skip construction.
   int all_inputs_valid = detail::HypreMemory::supported( space ) && detail::HypreMemory::hasMfemBackend( space ) &&
                          validCSR( comm, global_rows, global_cols, csr, row_starts, col_starts );
+#ifdef TRIBOL_DEBUG
+  int rank, ranks;
+  MPI_Comm_rank( comm, &rank );
+  MPI_Comm_size( comm, &ranks );
+  const int partition_index = HYPRE_AssumedPartitionCheck() ? 0 : rank;
+  HYPRE_BigInt ends[2] = {};
+  if ( all_inputs_valid ) {
+    ends[0] = row_starts[partition_index + 1];
+    ends[1] = col_starts[partition_index + 1];
+  }
+
+  // Even a rank with invalid input must take part so its neighbors can reach the allreduce.
+  // Rank zero receives from MPI_PROC_NULL, leaving its expected row and column starts at zero.
+  const int previous = rank == 0 ? MPI_PROC_NULL : rank - 1;
+  const int next = rank == ranks - 1 ? MPI_PROC_NULL : rank + 1;
+  constexpr int partition_tag = 29137;
+  HYPRE_BigInt expected_starts[2] = {};
+  MPI_Sendrecv( ends, 2, HYPRE_MPI_BIG_INT, next, partition_tag, expected_starts, 2, HYPRE_MPI_BIG_INT, previous,
+                partition_tag, comm, MPI_STATUS_IGNORE );
+  all_inputs_valid = all_inputs_valid && row_starts[partition_index] == expected_starts[0] &&
+                     col_starts[partition_index] == expected_starts[1] &&
+                     ( rank != ranks - 1 || ( ends[0] == global_rows && ends[1] == global_cols ) );
+#endif
   MPI_Allreduce( MPI_IN_PLACE, &all_inputs_valid, 1, MPI_INT, MPI_LAND, comm );
-  detail::requireHypre( all_inputs_valid != 0,
-                        "At least one rank has invalid CSR data, unsupported storage, or a missing MFEM backend." );
+  detail::requireHypre(
+      all_inputs_valid != 0,
+      "At least one rank has invalid CSR data or partitions, unsupported storage, or a missing MFEM backend." );
   return ParSparseMat( space, comm, csr.offsets.size() - 1, global_rows, global_cols, csr.offsets.data(),
                        csr.columns.data(), csr.values.data(), row_starts, col_starts );
 }

@@ -125,7 +125,7 @@ class ConstParVectorView {
   bool canAccess( MemorySpace space ) const;
 
   /// @param other Vector to compare.
-  /// @return Whether both operands have the same memory space and matching partitions across ranks.
+  /// @return Whether both operands have matching memory spaces, communicators, global sizes and this rank's interval.
   bool compatible( ConstParVectorView other ) const;
 
   /// @return Independent uninitialized vector with this partition and memory space.
@@ -165,7 +165,7 @@ class ConstParVectorView {
   MemorySpace memorySpace() const { return memory_space_; }
 
   /**
-   * @param other Vector in the same memory space.
+   * @param other Vector with the same memory space and partition. All ranks report an error if any rank disagrees.
    * @return Global dot product `this · other`.
    */
   RealT dot( const ConstParVectorView& other ) const;
@@ -256,6 +256,8 @@ class ConstParVectorView {
    * @param other Second vector in a vector operation.
    */
   void validateMatchingMemorySpace( const ConstParVectorView& other ) const;
+  /// @param reduction_comm Communicator over which to scale and sum squares, or MPI_COMM_NULL for a local norm.
+  RealT normL2( MPI_Comm reduction_comm ) const;
   /// Distribution of the vector entries.
   detail::HyprePartition partition() const { return { comm(), vec_->GlobalSize(), vec_->Partitioning() }; }
 

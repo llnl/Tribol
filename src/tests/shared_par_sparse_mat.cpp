@@ -363,6 +363,69 @@ TEST_F( ParSparseMatTest, FromCSRRejectsInvalidInputOnAnyRank )
   axom::slic::setAbortOnError( abort_on_error );
 }
 
+#ifdef TRIBOL_DEBUG
+TEST_F( ParSparseMatTest, FromCSRRejectsGapsAndOverlaps )
+{
+  int rank, ranks;
+  MPI_Comm_rank( MPI_COMM_WORLD, &rank );
+  MPI_Comm_size( MPI_COMM_WORLD, &ranks );
+  const int partition_index = HYPRE_AssumedPartitionCheck() ? 0 : rank;
+  auto starts = GetRowStarts( MPI_COMM_WORLD, ranks );
+  auto construct = [&]( const mfem::Array<HYPRE_BigInt>& rows, const mfem::Array<HYPRE_BigInt>& cols ) {
+    // Give each declared row zero entries so the local CSR is valid even when a rank changes its row range.
+    const int local_rows = rows[partition_index + 1] - rows[partition_index];
+    mfem::Array<int> offsets( local_rows + 1 );
+    offsets = 0;
+    return shared::ParSparseMat::fromCSR( HostMemorySpace(), MPI_COMM_WORLD, ranks, ranks,
+                                          { { offsets.GetData(), offsets.Size() }, {}, {} }, rows.GetData(),
+                                          cols.GetData() );
+  };
+  auto check_both_partitions = [&]( const mfem::Array<HYPRE_BigInt>& invalid ) {
+    EXPECT_SLIC_ERROR( construct( invalid, starts ) );
+    EXPECT_SLIC_ERROR( construct( starts, invalid ) );
+  };
+
+  auto invalid = starts;
+  if ( rank == 0 ) {
+    ++invalid[partition_index];
+  }
+  check_both_partitions( invalid );
+
+  invalid = starts;
+  if ( rank == ranks - 1 ) {
+    --invalid[partition_index + 1];
+  }
+  check_both_partitions( invalid );
+
+  if ( ranks > 1 ) {
+    // Keep both outer boundaries valid. Only the boundary shared by ranks zero and one has a gap or overlap.
+    for ( int shift : { -1, 1 } ) {
+      invalid = starts;
+      if ( rank == 0 ) {
+        invalid[partition_index + 1] += shift;
+      }
+      check_both_partitions( invalid );
+    }
+  }
+}
+#endif
+
+TEST_F( ParSparseMatTest, FromCSRAcceptsEmptyOwnershipRanges )
+{
+  int rank, ranks;
+  MPI_Comm_rank( MPI_COMM_WORLD, &rank );
+  MPI_Comm_size( MPI_COMM_WORLD, &ranks );
+  // Rank zero owns the only row. The other ranks still own columns and participate in construction.
+  auto rows = GetRowStarts( MPI_COMM_WORLD, 1 );
+  auto cols = GetRowStarts( MPI_COMM_WORLD, ranks );
+  const int local_rows = rank == 0 ? 1 : 0;
+  const int offsets[] = { 0, 0 };
+  auto matrix =
+      shared::ParSparseMat::fromCSR( HostMemorySpace(), MPI_COMM_WORLD, 1, ranks,
+                                     { { offsets, local_rows + 1 }, {}, {} }, rows.GetData(), cols.GetData() );
+  EXPECT_EQ( matrix.localHeight(), local_rows );
+}
+
 // A finalized local block can be consumed, and its input owner can be destroyed before multiplication.
 TEST_P( ParSparseMatMemorySpaceTest, LocalBlockFactory )
 {
@@ -836,10 +899,56 @@ TEST_P( ParSparseMatMemorySpaceTest, DistributedMfemOperands )
   if ( ranks > 1 ) {
     auto local = GetRowStarts( MPI_COMM_SELF, 1 );
     mfem::HypreParVector wrong( MPI_COMM_SELF, 1, local.GetData() );
-    EXPECT_SLIC_ERROR( A * wrong );
-    EXPECT_SLIC_ERROR( transpose( A ) * wrong );
+    EXPECT_SLIC_ERROR( ( A * wrong ).eval() );
+    EXPECT_SLIC_ERROR( ( transpose( A ) * wrong ).eval() );
     EXPECT_SLIC_ERROR( ( A * x ).evalTo( wrong ) );
   }
+}
+
+TEST_F( ParSparseMatTest, CollectiveOperandMismatch )
+{
+  int rank, ranks;
+  MPI_Comm_rank( MPI_COMM_WORLD, &rank );
+  MPI_Comm_size( MPI_COMM_WORLD, &ranks );
+  if ( ranks != 3 ) {
+    GTEST_SKIP() << "This partition pair requires three ranks.";
+  }
+
+  // Both partitions cover all four entries. Only ranks one and two see that the middle boundary moved.
+  constexpr int global_size = 4;
+  HYPRE_BigInt first[] = { 0, 1, 2, global_size };
+  HYPRE_BigInt second[] = { 0, 1, 3, global_size };
+  const int start = HYPRE_AssumedPartitionCheck() ? rank : 0;
+  auto A = shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, global_size, first + start, 2.0 );
+  auto B = shared::ParSparseMat::diagonalMatrix( HostMemorySpace(), MPI_COMM_WORLD, global_size, second + start, 3.0 );
+  auto x = A.domainVector();
+  auto y = B.domainVector();
+  x.fill( 2.0 );
+  y.fill( 1.0 );
+  EXPECT_EQ( x.compatible( y ), rank == 0 );
+  EXPECT_SLIC_ERROR( x.dot( y ) );
+  EXPECT_EQ( x.dot( x ), 16.0 );
+
+#ifdef TRIBOL_DEBUG
+  EXPECT_SLIC_ERROR( A * B );
+  EXPECT_SLIC_ERROR( A + B );
+  EXPECT_SLIC_ERROR( transpose( A ) * B * A );
+  EXPECT_SLIC_ERROR( transpose( A ) * A * B );
+  EXPECT_SLIC_ERROR( A *= diag( y ) );
+  EXPECT_SLIC_ERROR( diag( y ) * A * A );
+  EXPECT_SLIC_ERROR( transpose( A ) * diag( y ) * A );
+  const auto wrong_input = A * y;
+  EXPECT_SLIC_ERROR( wrong_input.eval() );
+  auto Ax = A * x;
+  EXPECT_SLIC_ERROR( y += Ax );
+  EXPECT_SLIC_ERROR( ( Ax + 2.0 * y ).eval() );
+  EXPECT_EQ( y.globalSum(), 4.0 );
+
+  // Assignment can reuse rank zero's output and replace the other ranks' storage. All ranks still multiply once.
+  y = Ax;
+  EXPECT_TRUE( y.compatible( x ) );
+  EXPECT_EQ( y.globalSum(), 16.0 );
+#endif
 }
 
 // Eager operators must preserve their results across changes to A. Temporary products must finish before destruction.
@@ -1060,7 +1169,7 @@ TEST_P( ParSparseMatMemorySpaceTest, RebindAndValidatePartitions )
   EXPECT_EQ( ( b * x ).eval().globalSum(), 10.0 );
   auto other_starts = GetRowStarts( MPI_COMM_WORLD, 6 );
   shared::ParVector wrong( GetParam(), MPI_COMM_WORLD, 6, other_starts.GetData() );
-  EXPECT_SLIC_ERROR( a * wrong );
+  EXPECT_SLIC_ERROR( ( a * wrong ).eval() );
   EXPECT_SLIC_ERROR( a = diag( wrong ) * a );
 }
 

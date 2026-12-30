@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <type_traits>
 
@@ -415,6 +416,39 @@ TEST_P( ParVectorMemorySpaceTest, Reductions )
   EXPECT_NEAR( vector.localNormL2(), std::sqrt( 4.0 * vector.localSize() ), 1.0e-12 );
   EXPECT_NEAR( vector.globalNormL2(), std::sqrt( 4.0 * global_size ), 1.0e-12 );
   EXPECT_EQ( vector.globalSum(), -10.0 );
+}
+
+TEST_F( ParVectorTest, ScaledGlobalNormL2 )
+{
+  using Real = shared::RealT;
+  int rank;
+  MPI_Comm_rank( MPI_COMM_WORLD, &rank );
+  constexpr int global_size = 2;
+  auto starts = GetRowStarts( MPI_COMM_WORLD, global_size );
+  const auto first_entry = starts[HYPRE_AssumedPartitionCheck() ? 0 : rank];
+  shared::ParVector vector( HostMemorySpace(), MPI_COMM_WORLD, global_size, starts.GetData() );
+
+  // The norm of (-3, 4) is 5. At either scale the norm fits in Real, even though squaring the entries loses it.
+  const Real large = std::numeric_limits<Real>::max() / 8;
+  const Real small = std::numeric_limits<Real>::min();
+  for ( Real scale : { large, small } ) {
+    auto entries = vector.write();
+    for ( int i = 0; i < vector.localSize(); ++i ) {
+      entries[i] = ( first_entry + i == 0 ? -3 : 4 ) * scale;
+    }
+    EXPECT_NEAR( vector.globalNormL2() / scale, 5, 8 * std::numeric_limits<Real>::epsilon() );
+  }
+
+  vector.fill( 0 );
+  EXPECT_EQ( vector.globalNormL2(), 0 );
+  if ( rank == 0 ) {
+    vector.readWrite()[0] = std::numeric_limits<Real>::infinity();
+  }
+  EXPECT_EQ( vector.globalNormL2(), std::numeric_limits<Real>::infinity() );
+  if ( rank == 0 ) {
+    vector.readWrite()[0] = std::numeric_limits<Real>::quiet_NaN();
+  }
+  EXPECT_TRUE( std::isnan( vector.globalNormL2() ) );
 }
 
 // Only standalone views may be rebound. Rebinding one must leave both owners attached to their original entries.

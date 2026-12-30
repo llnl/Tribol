@@ -524,31 +524,47 @@ ParVector& ParVector::operator*=( RealT s )
 
 RealT ConstParVectorView::dot( const ConstParVectorView& other ) const
 {
-  validateMatchingMemorySpace( other );
-  auto x = read();
-  auto y = other.read();
-  RealT result = sumEntries( detail::HypreMemory::usesDevice( memory_space_ ), localSize(),
-                             [=] TRIBOL_HOST_DEVICE( int i ) { return x[i] * y[i]; } );
-  MPI_Allreduce( MPI_IN_PLACE, &result, 1, HYPRE_MPI_REAL, MPI_SUM, comm() );
-  return result;
+  // A rank with mismatched operands must skip the local reads but still join the sum with its peers.
+  RealT totals[2] = {};
+  auto& [product, mismatched_ranks] = totals;
+  if ( compatible( other ) ) {
+    auto x = read();
+    auto y = other.read();
+    product = sumEntries( detail::HypreMemory::usesDevice( memory_space_ ), localSize(),
+                          [=] TRIBOL_HOST_DEVICE( int i ) { return x[i] * y[i]; } );
+  } else {
+    mismatched_ranks = 1;
+  }
+  MPI_Allreduce( MPI_IN_PLACE, totals, 2, HYPRE_MPI_REAL, MPI_SUM, comm() );
+  detail::requireHypre( mismatched_ranks == 0,
+                        "ParVector dot operands require matching memory spaces and partitions." );
+  return product;
 }
 
-RealT ConstParVectorView::globalNormL2() const { return std::sqrt( dot( *this ) ); }
+RealT ConstParVectorView::globalNormL2() const { return normL2( comm() ); }
 
-RealT ConstParVectorView::localNormL2() const
+RealT ConstParVectorView::localNormL2() const { return normL2( MPI_COMM_NULL ); }
+
+RealT ConstParVectorView::normL2( MPI_Comm reduction_comm ) const
 {
-  validateMemorySpace();
   const auto x = read();
   const bool use_device = detail::HypreMemory::usesDevice( memory_space_ );
-  const RealT scale =
-      maxEntry( use_device, localSize(), 0.0, [=] TRIBOL_HOST_DEVICE( int i ) { return std::abs( x[i] ); } );
-  if ( scale == 0.0 || !std::isfinite( scale ) ) {
-    return scale;
+  RealT scale = maxEntry( use_device, localSize(), 0.0, [=] TRIBOL_HOST_DEVICE( int i ) { return std::abs( x[i] ); } );
+  if ( reduction_comm != MPI_COMM_NULL ) {
+    // Every rank must divide by the same magnitude before its squared entries can be added to the global sum.
+    MPI_Allreduce( MPI_IN_PLACE, &scale, 1, HYPRE_MPI_REAL, MPI_MAX, reduction_comm );
   }
-  const RealT squared = sumEntries( use_device, localSize(), [=] TRIBOL_HOST_DEVICE( int i ) {
+  // With zero or infinite scale, dividing by one preserves zeros, infinities and any NaNs in the sum.
+  if ( scale == 0.0 || !std::isfinite( scale ) ) {
+    scale = 1.0;
+  }
+  RealT squared = sumEntries( use_device, localSize(), [=] TRIBOL_HOST_DEVICE( int i ) {
     const RealT normalized = x[i] / scale;
     return normalized * normalized;
   } );
+  if ( reduction_comm != MPI_COMM_NULL ) {
+    MPI_Allreduce( MPI_IN_PLACE, &squared, 1, HYPRE_MPI_REAL, MPI_SUM, reduction_comm );
+  }
   return scale * std::sqrt( squared );
 }
 

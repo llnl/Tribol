@@ -129,6 +129,12 @@ if ( TRIBOL_USE_MPI )
 
   endforeach()
 
+  blt_add_test(NAME shared_algebra_operand_partitions
+               COMMAND shared_par_sparse_mat_test --gtest_filter=ParSparseMatTest.CollectiveOperandMismatch
+               NUM_MPI_TASKS 3)
+  # With the old validation, the rank whose operands match waits indefinitely in MPI.
+  set_tests_properties(shared_algebra_operand_partitions PROPERTIES TIMEOUT 120)
+
   if(ENABLE_CUDA OR ENABLE_HIP)
     # MFEM selects its backend once per process. Run the same one-entry algebra test with its CPU backend.
     blt_add_test(NAME shared_algebra_mfem_cpu

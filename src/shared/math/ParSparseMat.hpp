@@ -18,8 +18,8 @@
  * ### Memory spaces and MFEM interoperability
  * Precondition violations report a SLIC error and throw `std::invalid_argument` if SLIC returns, unless the operation
  * explicitly documents a return.
- * `fromCSR()` checks input validity across ranks. Other collective operations require callers to agree on
- * input validity before calling.
+ * `fromCSR()` checks input validity across ranks. Debug builds also check operand compatibility across ranks before
+ * distributed matrix products, matrix sums, matrix-vector evaluation and column scaling.
  * Operands in every matrix and matrix-vector operation must share the same `shared::MemorySpace` (`Host`, `Device`, or
  * `Unified`), compatible MPI communicators, and matching partitions. For `y = A * x`, `x` uses the column partition
  * and `y` uses the row partition. Transposition exchanges these roles. Checks compare global sizes and each
@@ -239,18 +239,15 @@ class ConstParSparseMatView {
    * @return HYPRE host, device, or undefined memory location.
    */
   static HYPRE_MemoryLocation getMemoryLocation( const mfem::HypreParMatrix* mat );
+  /// @return Whether the matrix still has live storage in its recorded memory space.
+  bool hasValidMemorySpace() const;
   /** @brief Report an error when the matrix's actual memory location differs from memory_space_. */
   void validateMemorySpace() const;
-  /**
-   * @brief Validate both matrices and require identical memory spaces.
-   * @param other Second matrix in a matrix operation.
-   */
-  void validateMatchingMemorySpace( const ConstParSparseMatView& other ) const;
-  /**
-   * @brief Validate a matrix and vector and require identical memory spaces.
-   * @param vector Vector in a matrix-vector operation.
-   */
-  void validateMatchingMemorySpace( const ConstParVectorView& vector ) const;
+  /// @param other Matrix whose storage must be accessible in the same memory space.
+  bool hasMatchingMemorySpace( const ConstParSparseMatView& other ) const;
+  /// @param locally_valid Whether this rank's operands satisfy the operation's requirements.
+  /// @return In debug builds, agreement across the matrix communicator. In other builds, this rank's result.
+  bool checkCollectiveOperands( bool locally_valid ) const;
   /// Row partition of this matrix (matching `y` in `y = A * x`).
   detail::HyprePartition rowPartition() const
   {
@@ -440,7 +437,9 @@ class ParSparseMatView {
   /// Apply left and right factors together. A null factor represents the identity.
   /// @param left Row factors or null for no row scaling.
   /// @param right Column factors or null for no column scaling.
-  void scaleDiagonal( const ConstParVectorView* left, const ConstParVectorView* right );
+  /// @param feeds_matrix_product Whether the scaled matrix is an operand of a collective multiplication.
+  void scaleDiagonal( const ConstParVectorView* left, const ConstParVectorView* right,
+                      bool feeds_matrix_product = false );
   friend class MatVecProduct;
   mfem::HypreParMatrix& get() const { return *mat_; }
   ParSparseMatView( mfem::HypreParMatrix* mat, MemorySpace space ) : mat_( mat ), memory_space_( space )
@@ -491,6 +490,9 @@ class ParSparseMat {
 
   /**
    * @brief Collectively construct a matrix from each rank's host CSR entries.
+   *
+   * Row and column ownership ranges must each cover their global dimension in rank order without gaps or overlaps.
+   * Debug builds check the boundaries between ranks. Empty ranges are valid.
    * @param space Destination memory space (`Host`, `Device`, or `Unified`).
    * @param comm Matrix communicator. All ranks in this communicator must participate.
    * @param global_rows Global row count.
@@ -899,7 +901,10 @@ struct DiagonalProduct {
   friend class ParSparseMat;
   /// Apply both factors to @p result once the matrix has the requested orientation.
   /// @param result Matrix to scale in place.
-  void scale( ParSparseMat& result ) const;
+  /// @param feeds_matrix_product Whether all ranks must finish scaling before a matrix multiplication.
+  void scale( ParSparseMat& result, bool feeds_matrix_product = false ) const;
+  /// @param feeds_matrix_product Whether the scaled copy will be used immediately in a matrix multiplication.
+  ParSparseMat scaledCopy( bool feeds_matrix_product ) const;
 };
 /// Scale rows.
 /// @param d Diagonal factors.
@@ -948,7 +953,8 @@ LocalEntries localEntries( const mfem::Vector&& ) = delete;
  * @brief Lazy scaled matrix-vector product. Operand values are read at evaluation time.
  *
  * Keep the matrix and vector alive until evaluation. Use eval() or initialize a ParVector to retain a snapshot.
- * Evaluation is collective on the matrix communicator. Local MFEM inputs must follow the matrix partition.
+ * Evaluation is collective on the matrix communicator. Debug builds report operand mismatches at evaluation.
+ * Local MFEM inputs must follow the matrix partition.
  */
 class MatVecProduct {
  public:
@@ -985,15 +991,18 @@ class MatVecProduct {
  private:
   friend class ParVector;
   friend struct MatVecUpdate;
-  /// Return whether output has the matrix output partition and memory space.
-  bool compatible( ConstParVectorView output ) const;
+  /// @param output Vector whose length, partition and memory space must match the matrix output.
+  bool outputMatches( ConstParVectorView output ) const;
+  /// @param output_matches Whether this rank's destination is suitable when evaluating into existing storage.
+  /// @return Whether evaluation can proceed. Debug builds check the operands on every rank before MFEM runs.
+  bool validForEvaluation( bool output_matches = true ) const;
+  /// Allocate and evaluate after the ranks have checked the input, including when only some ranks need new storage.
+  ParVector evalWithValidInput() const;
   /// Apply output = alpha * product + beta * output, protecting self-assignment.
   void apply( mfem::Vector& output, RealT alpha, RealT beta ) const;
-  MatrixAction action_;                                      ///< Matrix, orientation and coefficient.
-  const mfem::Vector* input_;                                ///< Entries referenced until evaluation.
-  const mfem::HypreParVector* distributed_input_ = nullptr;  ///< Keep the distributed layout for revalidation.
-  /// @return Whether the input still has the required size and distribution.
-  bool validInput() const;
+  MatrixAction action_;                                  ///< Matrix, orientation and coefficient.
+  const mfem::Vector* input_;                            ///< Entries referenced until evaluation.
+  std::optional<ConstParVectorView> distributed_input_;  ///< Distributed operand, if supplied.
 };
 
 /// Bind a matrix and a distributed vector for deferred multiplication.
