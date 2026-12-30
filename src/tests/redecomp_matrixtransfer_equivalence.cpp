@@ -143,6 +143,82 @@ TEST( MatrixTransfer, signed_edge_dofs_match_mfem_assembly )
   EXPECT_EQ( MaxAbsDiff( transfer.TransferToParallel( elements, elements, flat_element, offsets ), expected ), 0.0 );
 }
 
+TEST( MatrixTransfer, quadratic_tetrahedron_face_dofs_match_mfem_assembly )
+{
+  mfem::Mesh mesh = mfem::Mesh::MakeCartesian3D( 2, 2, 1, mfem::Element::TETRAHEDRON );
+  mfem::ParMesh parent_mesh( MPI_COMM_WORLD, mesh );
+  // Put all element contributions on rank zero. Test elements on other parent ranks couple to a remote trial element.
+  RedecompMesh redecomp_mesh( parent_mesh, RedecompMesh::RCB, 1 );
+  mfem::ND_FECollection test_edges( 3, mesh.Dimension() );
+  mfem::ND_FECollection trial_edges( 2, mesh.Dimension() );
+  mfem::ParFiniteElementSpace parent_test( &parent_mesh, &test_edges );
+  constexpr int trial_fields = 2;
+  mfem::ParFiniteElementSpace parent_trial( &parent_mesh, &trial_edges, trial_fields, mfem::Ordering::byVDIM );
+  mfem::FiniteElementSpace redecomp_test( &redecomp_mesh, &test_edges );
+  mfem::FiniteElementSpace redecomp_trial( &redecomp_mesh, &trial_edges, trial_fields, mfem::Ordering::byVDIM );
+  const int width = trial_fields * trial_edges.FiniteElementForGeometry( mfem::Geometry::TETRAHEDRON )->GetDof();
+  mfem::DenseMatrix element( test_edges.FiniteElementForGeometry( mfem::Geometry::TETRAHEDRON )->GetDof(), width );
+  for ( int j = 0; j < width; ++j ) {
+    for ( int i = 0; i < element.Height(); ++i ) {
+      element( i, j ) = 1 + i + j * element.Height();
+    }
+  }
+
+  mfem::DenseMatrix trial_oriented( element );
+  mfem::Array<int> trial_cols( width );
+  int trial_index = 0;
+  if ( parent_mesh.GetMyRank() == 0 ) {
+    // Select a rank-zero trial element whose face orientation actually mixes columns. Its local DOFs are global IDs.
+    const auto& parent_elements = redecomp_mesh.getParentToRedecompElems().first[0];
+    bool mixed_columns = false;
+    for ( int i = 0; i < parent_elements.Size(); ++i ) {
+      trial_index = i;
+      trial_oriented = element;
+      auto* transform = parent_trial.GetElementVDofs( parent_elements[trial_index], trial_cols );
+      transform->TransformDualRows( trial_oriented );
+      mixed_columns = !std::equal( element.Data(), element.Data() + element.Height() * width, trial_oriented.Data() );
+      if ( mixed_columns ) {
+        break;
+      }
+    }
+    EXPECT_TRUE( mixed_columns );
+  }
+  MPI_Bcast( trial_oriented.Data(), element.Height() * width, HYPRE_MPI_REAL, 0, MPI_COMM_WORLD );
+  MPI_Bcast( trial_cols.GetData(), width, MPI_INT, 0, MPI_COMM_WORLD );
+
+  HYPRE_BigInt global_cols = parent_trial.GetVSize();
+  MPI_Allreduce( MPI_IN_PLACE, &global_cols, 1, HYPRE_MPI_BIG_INT, MPI_SUM, MPI_COMM_WORLD );
+  mfem::SparseMatrix block( parent_test.GetVSize(), global_cols );
+  mfem::Array<int> test_rows;
+  for ( int e = 0; e < parent_mesh.GetNE(); ++e ) {
+    mfem::DenseMatrix oriented( trial_oriented );
+    parent_test.GetElementVDofs( e, test_rows )->TransformDualCols( oriented );
+    block.AddSubMatrix( test_rows, trial_cols, oriented );
+  }
+  block.Finalize();
+  mfem::Array<HYPRE_BigInt> columns( block.NumNonZeroElems() );
+  std::copy_n( block.HostReadJ(), columns.Size(), columns.GetData() );
+  const auto expected =
+      shared::ParSparseMat::fromCSR( shared::MemorySpace::Host, MPI_COMM_WORLD, parent_test.GlobalVSize(), global_cols,
+                                     { { block.HostReadI(), block.Height() + 1 },
+                                       { columns.GetData(), columns.Size() },
+                                       { block.HostReadData(), columns.Size() } },
+                                     parent_test.GetDofOffsets(), parent_trial.GetDofOffsets() );
+
+  MatrixTransfer transfer( parent_test, parent_trial, redecomp_test, redecomp_trial );
+  auto tests = ArrayUtility::IndexArray<int>( redecomp_mesh.GetNE() );
+  axom::Array<int> trials( tests.size() );
+  trials.fill( trial_index );
+  axom::Array<mfem::DenseMatrix> matrices( tests.size() );
+  matrices.fill( element );
+  EXPECT_EQ( MaxAbsDiff( transfer.TransferToParallel( tests, trials, matrices ), expected ), 0.0 );
+  axom::Array<shared::RealT> flat_element( element.Height() * width );
+  std::copy_n( element.Data(), flat_element.size(), flat_element.data() );
+  axom::Array<int> offsets( tests.size() );
+  offsets.fill( 0 );
+  EXPECT_EQ( MaxAbsDiff( transfer.TransferToParallel( tests, trials, flat_element, offsets ), expected ), 0.0 );
+}
+
 }  // namespace redecomp
 
 //------------------------------------------------------------------------------

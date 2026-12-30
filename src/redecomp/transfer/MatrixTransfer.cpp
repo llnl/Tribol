@@ -16,6 +16,58 @@
 #include <vector>
 
 namespace redecomp {
+namespace {
+
+/// @brief Append a length-prefixed record of signed global trial DOFs and any parent face orientation data.
+/// @param space Parent trial space on the rank that owns the element.
+/// @param element Parent trial element index.
+/// @param first_dof First global trial DOF on the parent rank.
+/// @param records Buffer to append to.
+void packTrialElement( const mfem::ParFiniteElementSpace& space, int element, HYPRE_BigInt first_dof,
+                       mfem::Array<HYPRE_BigInt>& records )
+{
+  mfem::Array<int> dofs;
+  const auto* transform = space.GetElementVDofs( element, dofs );
+  const int start = records.Size();
+  records.Append( 0 );
+  for ( int local : dofs ) {
+    const auto global = first_dof + mfem::FiniteElementSpace::DecodeDof( local );
+    records.Append( local < 0 ? -1 - global : global );
+  }
+  if ( transform && !transform->IsIdentity() ) {
+    records.Append( space.GetFE( element )->GetGeomType() );
+    records.Append( space.GetElementOrder( element ) );
+    for ( int orientation : transform->GetFaceOrientations() ) {
+      records.Append( orientation );
+    }
+  }
+  records[start] = records.Size() - start;
+}
+
+/// @brief Apply the parent trial basis transformation to the rows of an element matrix.
+/// @param space Parent trial space, possibly on a different rank from the trial element.
+/// @param metadata Packed geometry, element order and face orientations following the signed trial DOFs.
+/// @param size Number of packed metadata entries.
+/// @param matrix Element matrix to transform in place.
+void transformTrialRows( const mfem::ParFiniteElementSpace& space, const HYPRE_BigInt* metadata, int size,
+                         mfem::DenseMatrix& matrix )
+{
+  const auto geometry = static_cast<mfem::Geometry::Type>( metadata[0] );
+  const int order = metadata[1];
+  const auto* collection = space.FEColl();
+  const auto* stateless = order == collection->GetOrder()
+                              ? collection->DofTransformationForGeometry( geometry )
+                              : collection->GetFE( geometry, order )->GetDofTransformation();
+  MFEM_VERIFY( stateless, "Missing parent trial DOF transformation." );
+  mfem::DofTransformation transform( *stateless, space.GetVDim(), space.GetOrdering() );
+  constexpr int header_size = 2;  // Geometry and order precede the face orientations.
+  mfem::Array<int> orientations( size - header_size );
+  std::copy_n( metadata + header_size, orientations.Size(), orientations.GetData() );
+  transform.SetFaceOrientations( orientations );
+  transform.TransformDualRows( matrix );
+}
+
+}  // namespace
 
 void MatrixTransfer::validateTransferInputs( const axom::Array<int>& test_elem_idx,
                                              const axom::Array<int>& trial_elem_idx, int data_size,
@@ -208,16 +260,30 @@ shared::ParSparseMat MatrixTransfer::transferToHostMatrix(
         if ( comm_data.recv_trial_elem_dofs[src].IsEmpty() ) {
           return;
         }
-        auto trial_dof_ct = 0;
+        int trial_offset = 0;
         auto dof_ct = 0;
         for ( int e{ 0 }; e < comm_data.recv_test_elem_offsets[src].Size(); ++e ) {
           auto test_elem_id =
               test_redecomp->getParentToRedecompElems().first[src][comm_data.recv_test_elem_offsets[src][e]];
           auto test_elem_dofs = mfem::Array<int>();
-          parent_test_fes_.GetElementVDofs( test_elem_id, test_elem_dofs );
-          auto trial_elem_dofs = mfem::Array<HYPRE_BigInt>( &comm_data.recv_trial_elem_dofs[src][trial_dof_ct],
-                                                            comm_data.recv_mat_sizes[src]( e, 1 ) );
-          for ( int j{ 0 }; j < trial_elem_dofs.Size(); ++j ) {
+          const auto* test_transform = parent_test_fes_.GetElementVDofs( test_elem_id, test_elem_dofs );
+          const auto* record = &comm_data.recv_trial_elem_dofs[src][trial_offset];
+          const int record_size = record[0];
+          const int trial_size = comm_data.recv_mat_sizes[src]( e, 1 );
+          trial_offset += record_size;
+          if ( trial_size == 0 || test_elem_dofs.Size() == 0 ) {
+            continue;
+          }
+          const auto* trial_elem_dofs = record + 1;
+          mfem::DenseMatrix element_matrix( &send_vals[dof_ct], test_elem_dofs.Size(), trial_size );
+          if ( test_transform && !test_transform->IsIdentity() ) {
+            test_transform->TransformDualCols( element_matrix );
+          }
+          const int metadata_size = record_size - 1 - trial_size;
+          if ( metadata_size > 0 ) {
+            transformTrialRows( parent_trial_fes_, trial_elem_dofs + trial_size, metadata_size, element_matrix );
+          }
+          for ( int j{ 0 }; j < trial_size; ++j ) {
             const HYPRE_BigInt signed_col = trial_elem_dofs[j];
             const HYPRE_BigInt col = signed_col < 0 ? -1 - signed_col : signed_col;
             for ( int i{ 0 }; i < test_elem_dofs.Size(); ++i ) {
@@ -225,12 +291,11 @@ shared::ParSparseMat MatrixTransfer::transferToHostMatrix(
               const int row = mfem::FiniteElementSpace::DecodeDof( signed_row );
               // Reversing either basis function changes the entry's sign. Reversing both leaves it unchanged.
               const bool opposite_orientations = ( signed_row < 0 ) != ( signed_col < 0 );
-              const RealT value = send_vals[dof_ct + i + j * test_elem_dofs.Size()];
+              const RealT value = element_matrix( i, j );
               triplets.push_back( { row, col, opposite_orientations ? -value : value } );
             }
           }
-          trial_dof_ct += comm_data.recv_mat_sizes[src]( e, 1 );
-          dof_ct += comm_data.recv_mat_sizes[src]( e, 0 ) * comm_data.recv_mat_sizes[src]( e, 1 );
+          dof_ct += element_matrix.Height() * element_matrix.Width();
         }
       } );
   TRIBOL_MARK_END( "SendRecvEach" );
@@ -285,9 +350,23 @@ shared::ParSparseMat MatrixTransfer::transferToHostMatrix(
 
   const shared::HostCSRView csr{
       { I_ptr.data(), I_ptr.size() }, { J_ptr.data(), J_ptr.size() }, { data_ptr.data(), data_ptr.size() } };
-  return shared::ParSparseMat::fromCSR( shared::MemorySpace::Host, getMPIUtility().MPIComm(),
-                                        parent_test_fes_.GlobalVSize(), parent_trial_fes_.GlobalVSize(), csr,
-                                        parent_test_fes_.GetDofOffsets(), parent_trial_fes_.GetDofOffsets() );
+  // MFEM's GlobalVSize() builds a true-DOF matrix, which MFEM 4.10 assembles incorrectly for multiple copies of a
+  // Nédélec field. The last rank's local partition ends give both global L-DOF dimensions directly.
+  auto has_multiple_edge_fields = []( const mfem::ParFiniteElementSpace& space ) {
+    return space.GetVDim() > 1 && space.FEColl()->GetContType() == mfem::FiniteElementCollection::TANGENTIAL;
+  };
+  HYPRE_BigInt dimensions[2];
+  if ( has_multiple_edge_fields( parent_test_fes_ ) || has_multiple_edge_fields( parent_trial_fes_ ) ) {
+    dimensions[0] = parent_test_fes_.GetMyDofOffset() + parent_test_fes_.GetVSize();
+    dimensions[1] = parent_trial_fes_.GetMyDofOffset() + parent_trial_fes_.GetVSize();
+    MPI_Bcast( dimensions, 2, HYPRE_MPI_BIG_INT, getMPIUtility().NRanks() - 1, getMPIUtility().MPIComm() );
+  } else {
+    dimensions[0] = parent_test_fes_.GlobalVSize();
+    dimensions[1] = parent_trial_fes_.GlobalVSize();
+  }
+  return shared::ParSparseMat::fromCSR( shared::MemorySpace::Host, getMPIUtility().MPIComm(), dimensions[0],
+                                        dimensions[1], csr, parent_test_fes_.GetDofOffsets(),
+                                        parent_trial_fes_.GetDofOffsets() );
 }
 
 axom::Array<int> MatrixTransfer::buildRedecomp2ParentElemRank( const RedecompMesh& redecomp, bool mark_ghost )
@@ -439,18 +518,6 @@ MPIArray<HYPRE_BigInt> MatrixTransfer::buildRecvTrialElemDofs( const RedecompMes
   // Used to order the trial vdofs by element in the same order as received test
   // elements.  Stores the ordered trial rank of the vdofs.
   auto send_trial_elem_rank = MPIArray<int>( &getMPIUtility() );
-  // Used to order the trial vdofs by element in the same order as received test
-  // elements.  Stores the start index and length of the vdofs for each element.
-  auto send_trial_dof_extents = MPIArray<int, axom::Array<int, 2>>( &getMPIUtility() );
-  // Total trial element vdofs to be sent to each parent test space rank
-  auto send_trial_dof_sizes = axom::Array<int>( n_ranks, n_ranks );
-  // Running count of number of DOFs in each send test/trial rank combo.  Used
-  // in send_trial_dof_extents.
-  auto trial_elem_offsets_dof_ct = MPIArray<int>( &getMPIUtility() );
-  // List of signed global trial vdofs corresponding to the element matrix
-  // entries to send to parent ranks.  The second column of send_mat_sizes
-  // determines the offset for each trial element.  MPI communication is used
-  // to turn this array into recv_trial_elem_dofs.
   auto send_trial_elem_dofs = MPIArray<HYPRE_BigInt>( &getMPIUtility() );
 
   // allocate space for the above arrays
@@ -461,9 +528,6 @@ MPIArray<HYPRE_BigInt> MatrixTransfer::buildRecvTrialElemDofs( const RedecompMes
       send_trial_elem_offsets_rank.Reserve( est_max_elems / n_ranks );
     }
     send_trial_elem_rank[r].Reserve( est_max_elems );
-    send_trial_dof_extents[r].reserve( 2 * est_max_elems );
-    trial_elem_offsets_dof_ct[r].SetSize( n_ranks );
-    trial_elem_offsets_dof_ct[r] = 0;
   }
 
   const auto& trial_r2p_elem_offsets = trial_redecomp.getRedecompToParentElemOffsets();
@@ -471,8 +535,6 @@ MPIArray<HYPRE_BigInt> MatrixTransfer::buildRecvTrialElemDofs( const RedecompMes
   for ( int i{ 0 }; i < test_elem_idx.size(); ++i ) {
     auto test_e = test_elem_idx[i];
     auto trial_e = trial_elem_idx[i];
-
-    auto n_trial_elem_vdofs = redecomp_trial_fes_.GetFE( trial_e )->GetDof() * redecomp_trial_fes_.GetVDim();
 
     // rank is selected by the test element space
     auto r = test_r2p_elem_rank_[test_e];
@@ -482,21 +544,11 @@ MPIArray<HYPRE_BigInt> MatrixTransfer::buildRecvTrialElemDofs( const RedecompMes
       auto trial_r = trial_r2p_elem_rank_[trial_e];
       send_trial_elem_offsets[r][trial_r].push_back( trial_e - trial_r2p_elem_offsets[trial_r] );
       send_trial_elem_rank[r].push_back( trial_r );
-      auto row = send_trial_dof_extents[r].shape()[0];
-      send_trial_dof_extents[r].resize( row + 1, 2 );
-      send_trial_dof_extents[r]( row, 0 ) = trial_elem_offsets_dof_ct[r][trial_r];
-      send_trial_dof_extents[r]( row, 1 ) = n_trial_elem_vdofs;
-      trial_elem_offsets_dof_ct[r][trial_r] += n_trial_elem_vdofs;
-      send_trial_dof_sizes[r] += n_trial_elem_vdofs;
     }
   }
 
-  // grab test DOFs from the parent rank and return them to the redecomp rank
-  auto unsorted_trial_dofs = std::vector<std::vector<mfem::Array<HYPRE_BigInt>>>( n_ranks );
-  for ( auto& test_dof_rank : unsorted_trial_dofs ) {
-    test_dof_rank = std::vector<mfem::Array<HYPRE_BigInt>>( n_ranks );
-  }
   const auto& trial_p2r_elems = trial_redecomp.getParentToRedecompElems();
+  const auto first_dof = parent_trial_fes_.GetMyDofOffset();
   for ( int dst_test_r{ 0 }; dst_test_r < n_ranks; ++dst_test_r ) {
     // send parent trial element offsets to parent trial rank
     auto recv_trial_elem_offsets = MPIArray<int>( &getMPIUtility() );
@@ -509,50 +561,23 @@ MPIArray<HYPRE_BigInt> MatrixTransfer::buildRecvTrialElemDofs( const RedecompMes
           recv_trial_elem_offsets[src_trial_r] = std::move( send_vals );
         } );
     // send parent trial vdofs back to test redecomp rank
-    auto first_dof = parent_trial_fes_.GetMyDofOffset();
     auto trial_dofs_by_rank = MPIArray<HYPRE_BigInt>( &getMPIUtility() );
     trial_dofs_by_rank.SendRecvEach(
         [this, &trial_p2r_elems, &recv_trial_elem_offsets, first_dof]( axom::IndexType src_trial_r ) {
-          auto trial_dofs = MPIArray<HYPRE_BigInt>::ArrayT();
-
-          const auto& rank_elem_offsets = recv_trial_elem_offsets[src_trial_r];
-          auto n_elems = rank_elem_offsets.Size();
-          if ( n_elems > 0 ) {
-            auto elem_id = trial_p2r_elems.first[src_trial_r][rank_elem_offsets[0]];
-            auto est_n_dofs = n_elems * parent_trial_fes_.GetFE( elem_id )->GetDof() * parent_trial_fes_.GetVDim();
-            trial_dofs.Reserve( est_n_dofs );
-            for ( auto elem_offset : rank_elem_offsets ) {
-              elem_id = trial_p2r_elems.first[src_trial_r][elem_offset];
-              auto n_elem_dofs = parent_trial_fes_.GetFE( elem_id )->GetDof() * parent_trial_fes_.GetVDim();
-              trial_dofs.SetSize( trial_dofs.Size() + n_elem_dofs );
-              auto dof_array = mfem::Array<HYPRE_BigInt>( &trial_dofs[trial_dofs.Size() - n_elem_dofs], n_elem_dofs );
-              auto int_dof_array = mfem::Array<int>( n_elem_dofs );
-              parent_trial_fes_.GetElementVDofs( elem_id, int_dof_array );
-              for ( int i{ 0 }; i < n_elem_dofs; ++i ) {
-                // MFEM encodes a reversed DOF as -1 - index. Apply the rank offset to the decoded index so
-                // the receiving rank can recover both the global column and its orientation.
-                const int local_dof = int_dof_array[i];
-                const HYPRE_BigInt global_dof = first_dof + mfem::FiniteElementSpace::DecodeDof( local_dof );
-                dof_array[i] = local_dof < 0 ? -1 - global_dof : global_dof;
-              }
-            }
+          mfem::Array<HYPRE_BigInt> records;
+          for ( int offset : recv_trial_elem_offsets[src_trial_r] ) {
+            packTrialElement( parent_trial_fes_, trial_p2r_elems.first[src_trial_r][offset], first_dof, records );
           }
-
-          return trial_dofs;
+          return records;
         } );
-    for ( int dst_trial_r{ 0 }; dst_trial_r < n_ranks; ++dst_trial_r ) {
-      unsorted_trial_dofs[dst_test_r][dst_trial_r] = std::move( trial_dofs_by_rank[dst_trial_r] );
-    }
-  }
-  // construct trial vdof vectors for each test rank
-  for ( int test_r{ 0 }; test_r < n_ranks; ++test_r ) {
-    send_trial_elem_dofs[test_r].Reserve( send_trial_dof_sizes[test_r] );
-    auto n_trial_elems = send_trial_elem_rank[test_r].Size();
-    for ( int e{ 0 }; e < n_trial_elems; ++e ) {
-      auto trial_elem_dofs = mfem::Array<HYPRE_BigInt>(
-          &unsorted_trial_dofs[test_r][send_trial_elem_rank[test_r][e]][send_trial_dof_extents[test_r]( e, 0 )],
-          send_trial_dof_extents[test_r]( e, 1 ) );
-      send_trial_elem_dofs[test_r].Append( trial_elem_dofs );
+
+    // Merge the replies in the same element order as the dense matrix entries sent to this test rank.
+    std::vector<int> cursor( n_ranks );
+    for ( int trial_rank : send_trial_elem_rank[dst_test_r] ) {
+      const auto* record = &trial_dofs_by_rank[trial_rank][cursor[trial_rank]];
+      const int length = record[0];
+      send_trial_elem_dofs[dst_test_r].Append( record, length );
+      cursor[trial_rank] += length;
     }
   }
   recv_trial_elem_dofs.SendRecvArrayEach( send_trial_elem_dofs );
