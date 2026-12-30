@@ -762,17 +762,21 @@ ParSparseMat ParSparseMat::fromLocalBlock( MemorySpace space, MPI_Comm comm, HYP
                                            HYPRE_BigInt global_cols, HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts,
                                            mfem::SparseMatrix&& block )
 {
-  detail::HypreMemory::validateForAlgebra( space );
-  detail::requireHypre(
-      comm != MPI_COMM_NULL && row_starts && col_starts && block.Finalized() && block.OwnsGraph() && block.OwnsData(),
-      "Expected an independently owned, finalized local sparse block." );
+  detail::requireHypre( comm != MPI_COMM_NULL, "Local block construction requires a valid MPI communicator." );
   int rank = 0;
   if ( !HYPRE_AssumedPartitionCheck() ) {
     MPI_Comm_rank( comm, &rank );
   }
-  detail::requireHypre( row_starts[rank + 1] - row_starts[rank] == block.Height() &&
-                            col_starts[rank + 1] - col_starts[rank] == block.Width(),
-                        "Incompatible local block dimensions." );
+  int valid = detail::HypreMemory::supported( space ) && detail::HypreMemory::hasMfemBackend( space ) && row_starts &&
+              col_starts && block.Finalized() && block.OwnsGraph() && block.OwnsData() && row_starts[rank] >= 0 &&
+              row_starts[rank + 1] >= row_starts[rank] && row_starts[rank + 1] <= global_rows &&
+              col_starts[rank] >= 0 && col_starts[rank + 1] >= col_starts[rank] &&
+              col_starts[rank + 1] <= global_cols && row_starts[rank + 1] - row_starts[rank] == block.Height() &&
+              col_starts[rank + 1] - col_starts[rank] == block.Width();
+#ifdef TRIBOL_DEBUG
+  MPI_Allreduce( MPI_IN_PLACE, &valid, 1, MPI_INT, MPI_LAND, comm );
+#endif
+  detail::requireHypre( valid, "Expected supported storage and a finalized, owned block matching its partitions." );
   return ParSparseMat( space, comm, global_rows, global_cols, row_starts, col_starts, std::move( block ) );
 }
 

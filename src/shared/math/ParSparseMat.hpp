@@ -516,6 +516,7 @@ class ParSparseMat {
    * @param col_starts Column partition.
    * @param block Local diagonal block.
    * @return Independent matrix. Reports a SLIC error and throws `std::invalid_argument` if local validation fails.
+   * In debug builds all ranks reject the construction if validation fails on any rank.
    */
   static ParSparseMat fromLocalBlock( MemorySpace space, MPI_Comm comm, HYPRE_BigInt global_rows,
                                       HYPRE_BigInt global_cols, HYPRE_BigInt* row_starts, HYPRE_BigInt* col_starts,

@@ -364,6 +364,23 @@ TEST_F( ParSparseMatTest, FromCSRRejectsInvalidInputOnAnyRank )
 }
 
 #ifdef TRIBOL_DEBUG
+TEST_F( ParSparseMatTest, LocalBlockCollectivelyRejectsWrongHeight )
+{
+  int rank, ranks;
+  MPI_Comm_rank( MPI_COMM_WORLD, &rank );
+  MPI_Comm_size( MPI_COMM_WORLD, &ranks );
+  auto starts = GetRowStarts( MPI_COMM_WORLD, ranks );
+  auto construct = [&]( int height ) {
+    mfem::SparseMatrix block( height, 1 );
+    block.Set( 0, 0, 1.0 );
+    block.Finalize();
+    return shared::ParSparseMat::fromLocalBlock( HostMemorySpace(), MPI_COMM_WORLD, ranks, ranks, starts.GetData(),
+                                                 starts.GetData(), std::move( block ) );
+  };
+  EXPECT_SLIC_ERROR( construct( rank == 0 ? 2 : 1 ) );
+  EXPECT_EQ( construct( 1 ).localHeight(), 1 );
+}
+
 TEST_F( ParSparseMatTest, FromCSRRejectsGapsAndOverlaps )
 {
   int rank, ranks;
