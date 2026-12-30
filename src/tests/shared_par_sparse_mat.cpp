@@ -1056,6 +1056,34 @@ TEST_P( ParSparseMatMemorySpaceTest, DistributedScaling )
   EXPECT_EQ( pointwise.globalMax(), 2.0 * ranks );
 }
 
+TEST_P( ParSparseMatMemorySpaceTest, SingleLocalOutputAccumulatesNeighborAndPreviousValue )
+{
+  int rank, ranks;
+  MPI_Comm_rank( MPI_COMM_WORLD, &rank );
+  MPI_Comm_size( MPI_COMM_WORLD, &ranks );
+  if ( ranks < 2 ) {
+    GTEST_SKIP() << "The off-diagonal block requires a neighboring rank.";
+  }
+  auto starts = GetRowStarts( MPI_COMM_WORLD, ranks );
+  const int next = ( rank + 1 ) % ranks;
+  const int previous = ( rank + ranks - 1 ) % ranks;
+  const int offsets[] = { 0, 2 };
+  const HYPRE_BigInt columns[] = { rank, next };
+  const shared::RealT entries[] = { 2.0, 3.0 };
+  auto A = shared::ParSparseMat::fromCSR( GetParam(), MPI_COMM_WORLD, ranks, ranks,
+                                          { { offsets, 2 }, { columns, 2 }, { entries, 2 } }, starts.GetData(),
+                                          starts.GetData() );
+  auto y = A.domainVector();
+  y.fill( rank + 1.0 );
+  y = A * y + 4.0 * y;
+  auto forward = y.cloneTo( HostMemorySpace() );
+  EXPECT_EQ( forward.read()[0], 6.0 * ( rank + 1 ) + 3.0 * ( next + 1 ) );
+  y.fill( rank + 1.0 );
+  y = transpose( A ) * y + 4.0 * y;
+  auto transposed = y.cloneTo( HostMemorySpace() );
+  EXPECT_EQ( transposed.read()[0], 6.0 * ( rank + 1 ) + 3.0 * ( previous + 1 ) );
+}
+
 // Unequal coefficients distinguish the product and addend, including when all vectors alias.
 TEST_P( ParSparseMatMemorySpaceTest, ScaledExpressions )
 {

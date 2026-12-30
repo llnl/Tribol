@@ -9,6 +9,10 @@
 #include <limits>
 
 #include <_hypre_parcsr_mv.h>
+#if defined( TRIBOL_USE_CUDA ) && defined( HYPRE_USING_CUSPARSE ) && defined( hypre_HandleSpMVUseVendor )
+#include <_hypre_utilities.hpp>
+#include <cusparse.h>
+#endif
 
 #include "axom/slic.hpp"
 
@@ -17,6 +21,46 @@ namespace shared {
 #ifdef TRIBOL_USE_MPI
 
 namespace {
+
+#if defined( TRIBOL_USE_CUDA ) && defined( HYPRE_USING_CUSPARSE ) && defined( hypre_HandleSpMVUseVendor )
+/// @return Whether the loaded cuSPARSE version has the one-row CSR ALG2 accumulation bug.
+bool hasSingleRowSpMVError()
+{
+  static const bool affected = []() {
+    int major, minor, patch;
+    return cusparseGetProperty( MAJOR_VERSION, &major ) == CUSPARSE_STATUS_SUCCESS && major == 12 &&
+           cusparseGetProperty( MINOR_VERSION, &minor ) == CUSPARSE_STATUS_SUCCESS && minor == 5 &&
+           cusparseGetProperty( PATCH_LEVEL, &patch ) == CUSPARSE_STATUS_SUCCESS && patch == 10;
+  }();
+  return affected;
+}
+
+/// Use HYPRE's native GPU kernel for a one-entry output, including the off-rank accumulation inside a forward matvec.
+class ScopedSingleRowSpMV {
+ public:
+  /// @param space Matrix memory space.
+  /// @param output_size Local length of the forward or transpose result.
+  ScopedSingleRowSpMV( MemorySpace space, int output_size )
+  {
+    if ( space != MemorySpace::Host && output_size == 1 && hasSingleRowSpMVError() ) {
+      previous_vendor_ = hypre_HandleSpMVUseVendor( hypre_handle() );
+      if ( previous_vendor_ ) {
+        HYPRE_SetSpMVUseVendor( 0 );
+      }
+    }
+  }
+  /// Restore the caller's process-wide HYPRE setting on exit.
+  ~ScopedSingleRowSpMV()
+  {
+    if ( previous_vendor_ ) {
+      HYPRE_SetSpMVUseVendor( previous_vendor_ );
+    }
+  }
+
+ private:
+  HYPRE_Int previous_vendor_ = 0;  ///< Nonzero when this call disabled vendor SpMV.
+};
+#endif
 
 /// @param begin First locally owned global index.
 /// @param end One past the last locally owned global index.
@@ -509,6 +553,9 @@ void MatVecProduct::apply( mfem::Vector& output, RealT alpha, RealT beta ) const
       saved = output;
     }
     const auto& input = input_ == &output ? saved : *input_;
+#if defined( TRIBOL_USE_CUDA ) && defined( HYPRE_USING_CUSPARSE ) && defined( hypre_HandleSpMVUseVendor )
+    ScopedSingleRowSpMV spmv( matrix.memorySpace(), output.Size() );
+#endif
     if ( action_.transposed ) {
       matrix.mat_->MultTranspose( alpha * action_.scale, input, beta, output );
     } else {
