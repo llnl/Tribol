@@ -100,6 +100,10 @@ Converting between Tribol and MFEM
 - **Wrap an existing MFEM object without copying:** construct ``ConstParVectorView(vec)``, ``ParVectorView(vec)``,
   ``ConstParSparseMatView(mat)``, or ``ParSparseMatView(mat)``. The view detects where the MFEM object already lives
   without moving its data.
+- **Borrow an assembled HYPRE IJ matrix:** all ranks call ``auto wrapper = shared::borrowIJMatrix(ij);`` and
+  construct ``ConstParSparseMatView(*wrapper)`` or ``ParSparseMatView(*wrapper)``. Import computes the global
+  stored-entry count once. Destroy the views and wrapper before destroying the IJ matrix or changing its structure.
+  Import again after reassembly changes the sparsity pattern.
 - **Build an owned matrix from CSR data or a local sparse block:** call ``ParSparseMat::fromCSR(...)`` with host CSR
   arrays or ``ParSparseMat::fromLocalBlock(...)`` to take ownership of a local ``mfem::SparseMatrix``. Both give the
   new matrix full ownership of its arrays and copies of its partition arrays.
@@ -184,7 +188,9 @@ ranks:
   ``ParVector``; ``localHeight()``, ``localWidth()`` on ``ParSparseMat``. If a rank owns zero entries,
   ``localMin()`` returns ``+infinity`` and ``localMax()`` returns ``-infinity``.
 - **All ranks combined (MPI collective):** ``globalMax()``, ``globalMin()``, ``globalNormL2()``, ``globalSum()``, and
-  ``dot()`` on ``ParVector``; ``globalNonzeros()`` on ``ParSparseMat``.
+  ``dot()`` on ``ParVector``.
+- ``globalNonzeros()`` reads the matrix's cached global stored-entry count locally. An external matrix producer must
+  initialize the count after assembly. Ordinary MFEM view construction and repeated queries perform no reduction.
 
 
 Math expressions and when they run

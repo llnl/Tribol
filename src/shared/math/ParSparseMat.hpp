@@ -101,6 +101,10 @@
 #include "shared/math/detail/HypreOwnership.hpp"
 #include "shared/math/ParVector.hpp"
 
+#ifdef TRIBOL_USE_MPI
+#include <HYPRE_IJ_mv.h>
+#endif
+
 namespace shared {
 
 #ifdef TRIBOL_USE_MPI
@@ -112,6 +116,14 @@ struct MatrixAction;
 struct MatrixProduct;
 class ParSparseMat;
 class ParSparseMatView;
+
+/**
+ * @brief Wrap an assembled HYPRE IJ matrix and initialize its cached global stored-entry count collectively.
+ * @param matrix Assembled ParCSR IJ matrix. All ranks on its communicator must participate.
+ * @return Owned MFEM wrapper borrowing the ParCSR object. Destroy the wrapper before changing the sparsity pattern
+ * or destroying the IJ matrix. Import again after a structural change.
+ */
+HypreMatrixHandle borrowIJMatrix( HYPRE_IJMatrix matrix );
 
 /// Local CSR entries with global column indices, copied during matrix construction.
 struct HostCSRView {
@@ -145,8 +157,8 @@ class ConstParSparseMatView {
   int localHeight() const { return mat_->Height(); }
   /** @return Number of locally stored matrix columns. */
   int localWidth() const { return mat_->Width(); }
-  /** @return Global number of nonzero entries. */
-  HYPRE_BigInt globalNonzeros() const { return mat_->NNZ(); }
+  /** @return Cached global number of stored entries. Reports an error if the producer has not initialized the count. */
+  HYPRE_BigInt globalNonzeros() const;
 
   /** @return Memory space of the wrapped matrix (`Host`, `Device`, or `Unified`; never `Dynamic`). */
   MemorySpace memorySpace() const { return memory_space_; }

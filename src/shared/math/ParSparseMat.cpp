@@ -96,6 +96,26 @@ mfem::HypreParMatrix& RequireMatrix( mfem::HypreParMatrix* matrix )
 
 }  // namespace
 
+HypreMatrixHandle borrowIJMatrix( HYPRE_IJMatrix matrix )
+{
+  void* object = nullptr;
+  detail::requireHypre( matrix && HYPRE_IJMatrixGetObject( matrix, &object ) == 0 && object,
+                        "Expected an assembled HYPRE IJ matrix." );
+  auto* parcsr = static_cast<hypre_ParCSRMatrix*>( object );
+  // Populate the same ParCSR field that MFEM's NNZ() reads. Every rank participates once at import.
+  detail::requireHypre( hypre_ParCSRMatrixSetNumNonzeros( parcsr ) == 0, "Could not count IJ matrix entries." );
+  return HypreMatrixHandle( new mfem::HypreParMatrix( parcsr, false ) );
+}
+
+HYPRE_BigInt ConstParSparseMatView::globalNonzeros() const
+{
+  const auto count = mat_->NNZ();
+  detail::requireHypre( count >= 0,
+                        "Unknown global stored-entry count. Initialize it collectively after assembly "
+                        "(use borrowIJMatrix for HYPRE IJ matrices)." );
+  return count;
+}
+
 ConstParSparseMatView::ConstParSparseMatView( const mfem::HypreParMatrix& matrix )
     : ConstParSparseMatView( &matrix, memorySpaceOf( matrix ) )
 {

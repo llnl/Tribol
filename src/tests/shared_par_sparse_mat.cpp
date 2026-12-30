@@ -15,6 +15,7 @@
 #include <type_traits>
 #include "SlicErrorTest.hpp"
 
+#include <HYPRE.h>
 #include <_hypre_parcsr_mv.h>
 
 #ifdef TRIBOL_USE_MPI
@@ -897,6 +898,53 @@ TEST_F( ParSparseMatTest, RejectBorrowedHypreMatrixHandle )
   EXPECT_EQ( rowSums( owner ).globalMin(), 3.0 );
   auto released = std::move( owner ).intoMfem();
   EXPECT_EQ( static_cast<hypre_ParCSRMatrix*>( *released ), raw );
+}
+
+TEST_F( ParSparseMatTest, BorrowIJMatrixInitializesSharedNonzeroCount )
+{
+  test_utils::ScopedHypreSettings policy( HostMemorySpace() );
+  int rank, ranks;
+  MPI_Comm_rank( MPI_COMM_WORLD, &rank );
+  MPI_Comm_size( MPI_COMM_WORLD, &ranks );
+  const HYPRE_BigInt row = rank;
+  HYPRE_IJMatrix ij = nullptr;
+  ASSERT_EQ( HYPRE_IJMatrixCreate( MPI_COMM_WORLD, row, row, row, row, &ij ), 0 );
+  ASSERT_EQ( HYPRE_IJMatrixSetObjectType( ij, HYPRE_PARCSR ), 0 );
+  ASSERT_EQ( HYPRE_IJMatrixInitialize( ij ), 0 );
+  // Give the last rank an empty row in a multi-rank run.
+  if ( rank == 0 || rank < ranks - 1 ) {
+    HYPRE_Int entries = 1;
+    const HYPRE_Complex value = 2.0;
+    ASSERT_EQ( HYPRE_IJMatrixSetValues( ij, 1, &entries, &row, &row, &value ), 0 );
+    if ( ranks > 1 ) {
+      const HYPRE_BigInt neighbor = rank + 1;
+      const HYPRE_Complex small_value = 0.25;
+      ASSERT_EQ( HYPRE_IJMatrixSetValues( ij, 1, &entries, &row, &neighbor, &small_value ), 0 );
+    }
+  }
+  ASSERT_EQ( HYPRE_IJMatrixAssemble( ij ), 0 );
+  void* object = nullptr;
+  ASSERT_EQ( HYPRE_IJMatrixGetObject( ij, &object ), 0 );
+  auto* parcsr = static_cast<hypre_ParCSRMatrix*>( object );
+  {
+    mfem::HypreParMatrix external( parcsr, false );
+    if ( external.NNZ() < 0 ) {
+      EXPECT_SLIC_ERROR( shared::ConstParSparseMatView( external ).globalNonzeros() );
+    }
+  }
+  {
+    auto wrapper = shared::borrowIJMatrix( ij );
+    EXPECT_EQ( wrapper->NNZ(), ranks == 1 ? 1 : 2 * ( ranks - 1 ) );
+    // A rank may create a new view and read the initialized count independently of its peers.
+    if ( rank == 0 ) {
+      EXPECT_EQ( shared::ParSparseMatView( *wrapper ).globalNonzeros(), wrapper->NNZ() );
+      EXPECT_EQ( shared::ConstParSparseMatView( *wrapper ).globalNonzeros(), wrapper->NNZ() );
+    }
+  }
+  // Drop the small off-diagonal entries on the owner and import the new pattern.
+  ASSERT_EQ( hypre_ParCSRMatrixDropSmallEntries( parcsr, 1.0, 0 ), 0 );
+  EXPECT_EQ( shared::borrowIJMatrix( ij )->NNZ(), std::max( ranks - 1, 1 ) );
+  EXPECT_EQ( HYPRE_IJMatrixDestroy( ij ), 0 );
 }
 
 #if defined( HYPRE_USING_HOST_MEMORY )
