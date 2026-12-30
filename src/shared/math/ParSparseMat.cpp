@@ -6,6 +6,7 @@
 #include "shared/math/ParSparseMat.hpp"
 
 #include <algorithm>
+#include <limits>
 
 #include <_hypre_parcsr_mv.h>
 
@@ -16,6 +17,16 @@ namespace shared {
 #ifdef TRIBOL_USE_MPI
 
 namespace {
+
+/// @param begin First locally owned global index.
+/// @param end One past the last locally owned global index.
+/// @param global_size Global extent along this matrix axis.
+/// @return Whether the interval lies in the partition and its extent fits MFEM and HYPRE local indices.
+bool validLocalInterval( HYPRE_BigInt begin, HYPRE_BigInt end, HYPRE_BigInt global_size )
+{
+  return begin >= 0 && end >= begin && end <= global_size && end - begin <= std::numeric_limits<int>::max() &&
+         end - begin <= std::numeric_limits<HYPRE_Int>::max();
+}
 
 /// @param matrix MFEM wrapper being adopted.
 /// @return Whether destroying the wrapper also destroys the HYPRE matrix handle.
@@ -700,8 +711,8 @@ bool ParSparseMat::validCSR( MPI_Comm comm, HYPRE_BigInt global_rows, HYPRE_BigI
   if ( !HYPRE_AssumedPartitionCheck() ) {
     MPI_Comm_rank( comm, &rank );
   }
-  if ( row_starts[rank] < 0 || row_starts[rank + 1] > global_rows || col_starts[rank] < 0 ||
-       col_starts[rank] > col_starts[rank + 1] || col_starts[rank + 1] > global_cols ||
+  if ( !validLocalInterval( row_starts[rank], row_starts[rank + 1], global_rows ) ||
+       !validLocalInterval( col_starts[rank], col_starts[rank + 1], global_cols ) ||
        row_starts[rank + 1] - row_starts[rank] != csr.offsets.size() - 1 || csr.offsets[0] != 0 ||
        csr.offsets[csr.offsets.size() - 1] != csr.values.size() ) {
     return false;
@@ -768,10 +779,10 @@ ParSparseMat ParSparseMat::fromLocalBlock( MemorySpace space, MPI_Comm comm, HYP
     MPI_Comm_rank( comm, &rank );
   }
   int valid = detail::HypreMemory::supported( space ) && detail::HypreMemory::hasMfemBackend( space ) && row_starts &&
-              col_starts && block.Finalized() && block.OwnsGraph() && block.OwnsData() && row_starts[rank] >= 0 &&
-              row_starts[rank + 1] >= row_starts[rank] && row_starts[rank + 1] <= global_rows &&
-              col_starts[rank] >= 0 && col_starts[rank + 1] >= col_starts[rank] &&
-              col_starts[rank + 1] <= global_cols && row_starts[rank + 1] - row_starts[rank] == block.Height() &&
+              col_starts && block.Finalized() && block.OwnsGraph() && block.OwnsData() &&
+              validLocalInterval( row_starts[rank], row_starts[rank + 1], global_rows ) &&
+              validLocalInterval( col_starts[rank], col_starts[rank + 1], global_cols ) &&
+              row_starts[rank + 1] - row_starts[rank] == block.Height() &&
               col_starts[rank + 1] - col_starts[rank] == block.Width();
 #ifdef TRIBOL_DEBUG
   MPI_Allreduce( MPI_IN_PLACE, &valid, 1, MPI_INT, MPI_LAND, comm );

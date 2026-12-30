@@ -11,6 +11,7 @@
 #include "shared/common/BasicTypes.hpp"
 
 #include <gtest/gtest.h>
+#include <limits>
 #include <type_traits>
 #include "SlicErrorTest.hpp"
 
@@ -441,6 +442,22 @@ TEST_F( ParSparseMatTest, FromCSRAcceptsEmptyOwnershipRanges )
       shared::ParSparseMat::fromCSR( HostMemorySpace(), MPI_COMM_WORLD, 1, ranks,
                                      { { offsets, local_rows + 1 }, {}, {} }, rows.GetData(), cols.GetData() );
   EXPECT_EQ( matrix.localHeight(), local_rows );
+}
+
+TEST_F( ParSparseMatTest, FromCSRRejectsOversizedLocalWidth )
+{
+  HYPRE_BigInt width = std::min<HYPRE_BigInt>( std::numeric_limits<int>::max(), std::numeric_limits<HYPRE_Int>::max() );
+  if ( width == std::numeric_limits<HYPRE_BigInt>::max() ) {
+    GTEST_SKIP() << "Global indices cannot represent an oversized local interval.";
+  }
+  ++width;
+  HYPRE_BigInt rows[] = { 0, 1 };
+  HYPRE_BigInt cols[] = { 0, width };
+  const int offsets[] = { 0, 1 };
+  const HYPRE_BigInt column = 0;
+  const shared::RealT value = 1.0;
+  const shared::HostCSRView csr{ { offsets, 2 }, { &column, 1 }, { &value, 1 } };
+  EXPECT_SLIC_ERROR( shared::ParSparseMat::fromCSR( HostMemorySpace(), MPI_COMM_SELF, 1, width, csr, rows, cols ) );
 }
 
 // A finalized local block can be consumed, and its input owner can be destroyed before multiplication.
