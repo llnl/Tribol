@@ -210,9 +210,8 @@ double measure( F& fn, int reps, MemorySpace memory_space )
     fn();
   }
   syncExecution( memory_space );
-  const double dt = ( MPI_Wtime() - begin ) * 1.0e6 / static_cast<double>( reps );
-  double slowest = 0.0;
-  MPI_Allreduce( &dt, &slowest, 1, MPI_DOUBLE, MPI_MAX, kComm );
+  double slowest = ( MPI_Wtime() - begin ) * 1.0e6 / static_cast<double>( reps );
+  MPI_Allreduce( MPI_IN_PLACE, &slowest, 1, MPI_DOUBLE, MPI_MAX, kComm );
   return slowest;
 }
 
